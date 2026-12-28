@@ -1,0 +1,1889 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CyberGirl Hub — Gemini Live + AiKoder S3 LCD</title>
+<style>
+  :root {
+    --bg: #070b14; --card: #0f1626; --border: #1f2b47;
+    --cyan: #00f0ff; --magenta: #ff2ab8; --red: #ff3b5c; --green: #22e58a;
+    --text: #e6edf7; --muted: #8a9bb8;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+  h1 { margin: 0 0 16px; font-size: 22px; color: var(--cyan); display: flex; align-items: center; gap: 12px; }
+  .badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+  .ok { background: rgba(34,229,138,.15); color: var(--green); border: 1px solid var(--green); }
+  .warn { background: rgba(255,59,92,.18); color: var(--red); border: 1px solid var(--red); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; max-width: 1360px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--cyan); text-transform: uppercase; letter-spacing: .05em; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input, select, textarea { width: 100%; background: #090e1a; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  textarea { min-height: 92px; resize: vertical; }
+  button { background: linear-gradient(135deg, #00bcd4, #ff2ab8); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.sec { background: #1a253d; color: var(--text); border: 1px solid var(--border); }
+  button.danger { background: var(--red); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .chk { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+  .chk input { width: auto; }
+  .log-box { height: 260px; overflow-y: auto; background: #060911; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: Consolas, monospace; font-size: 12px; }
+  .log-line { margin-bottom: 5px; }
+  .log-user { color: var(--cyan); }
+  .log-ai { color: #f7c6ff; }
+  .log-tool { color: #ffd166; }
+  .log-alert { color: var(--red); font-weight: 700; }
+  .log-system { color: var(--muted); }
+  .mem-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; background: #090e1a; border-radius: 6px; margin-bottom: 6px; font-size: 13px; }
+  .pill { display: inline-block; padding: 4px 10px; border-radius: 6px; background: #141e33; border: 1px solid var(--border); font-size: 12px; cursor: pointer; }
+  .pill:hover { border-color: var(--cyan); }
+</style>
+</head>
+<body>
+<div style="max-width:1360px;margin:0 auto;">
+  <h1>
+    CyberGirl Hub <span style="font-size:13px;color:var(--muted);font-weight:400;">Gemini Live API + AiKoder S3 LCD</span>
+    <span id="alertBadge" class="badge ok">Тревога: проверка...</span>
+    <span id="devBadge" class="badge ok">Устройств: 0</span>
+    <span id="telBadge" class="badge" style="background:rgba(8,145,178,0.18);color:#22d3ee;border:1px solid rgba(34,211,238,0.35);">⚡ LLM: — мс · KV: —% · Fast: 0</span>
+  </h1>
+
+  <div class="grid">
+    <!-- Gemini Settings -->
+    <div class="card">
+      <h2>Gemini Live API</h2>
+      <label>GEMINI_API_KEY</label>
+      <input id="apiKey" type="password" placeholder="AIzaSy...">
+      <label>Модель Live API</label>
+      <input id="model" type="text">
+      <label>Голос</label>
+      <select id="voice">
+        <option value="Aoede">Aoede (мягкий женский)</option>
+        <option value="Kore">Kore (уверенный женский)</option>
+        <option value="Leda">Leda (молодой женский)</option>
+        <option value="Zephyr">Zephyr (яркий женский)</option>
+        <option value="Callirrhoe">Callirrhoe (лёгкий женский)</option>
+        <option value="Autonoe">Autonoe (тёплый женский)</option>
+        <option value="Despina">Despina (плавный женский)</option>
+        <option value="Erinome">Erinome (чёткий женский)</option>
+        <option value="Laomedeia">Laomedeia (бодрый женский)</option>
+        <option value="Vindemiatrix">Vindemiatrix (нежный женский)</option>
+        <option value="Sulafat">Sulafat (бархатный женский)</option>
+        <option value="Puck">Puck (живой)</option>
+        <option value="Umbriel">Umbriel (спокойный)</option>
+        <option value="Gacrux">Gacrux (зрелый)</option>
+        <option value="Charon">Charon (глубокий)</option>
+      </select>
+      <label style="color:var(--cyan);">Голосовой движок AiKoder S3 LCD</label>
+      <div class="row" style="margin-top:2px;">
+        <select id="voiceProvider" style="flex:1.4;" onchange="toggleVoiceProvider(); saveConfig()">
+          <option value="gemini">Google Gemini Live (облако)</option>
+          <option value="local">Локальный голос (GigaAM STT + Gallery GPU + Silero v5)</option>
+        </select>
+        <button class="sec" id="sttTestBtn" style="display:none;" onclick="testSttApi()">Проверить STT</button>
+      </div>
+      <div id="sttStatus" style="display:none;font-size:12px;color:var(--muted);margin-top:4px;margin-bottom:6px;"></div>
+      <label>Уровень размышлений (Gemini 4 Live thinkingLevel)</label>
+      <select id="thinkingLevel" onchange="saveConfig()">
+        <option value="default">По умолчанию модели</option>
+        <option value="minimal">Minimal — мгновенный живой диалог</option>
+        <option value="low">Low — лёгкое мышление</option>
+        <option value="medium">Medium — баланс скорости и ума</option>
+        <option value="high">High — глубокий анализ и сложные задачи</option>
+      </select>
+      <label>Громкость голоса Софии (усиление): <span id="voiceGainVal">220</span>%</label>
+      <input id="voiceGain" type="range" min="50" max="350" step="10" value="220" oninput="document.getElementById('voiceGainVal').textContent=this.value" onchange="saveConfig()">
+      <label>Характер (System Prompt)</label>
+      <textarea id="sysPrompt"></textarea>
+      <div class="chk"><input id="enSearch" type="checkbox"><span>Google Search в реальном времени</span></div>
+      <div class="chk"><input id="enPc" type="checkbox"><span>Управление ПК + просмотр экрана (скриншоты)</span></div>
+      <div class="row" style="margin-top:8px;align-items:center;">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+          <input id="copilotEn" type="checkbox" onchange="setCopilot()" style="width:auto;">
+          <span style="color:var(--cyan);">Живой Screen Co-Pilot («смотри мой экран»)</span>
+        </label>
+        <select id="copilotFps" onchange="setCopilot()" style="width:120px;margin-left:auto;">
+          <option value="1000">1 FPS</option>
+          <option value="2000" selected>0.5 FPS</option>
+          <option value="4000">0.25 FPS</option>
+        </select>
+      </div>
+      <label>Авто-выключение микрофона после тишины (сек)</label>
+      <input id="idleTimeout" type="number" min="5" max="300" placeholder="20">
+      <div class="row">
+        <button onclick="saveConfig()">Сохранить настройки</button>
+        <span id="saveMsg" style="font-size:12px;color:var(--green);"></span>
+      </div>
+    </div>
+
+    <!-- Air Raid Alerts -->
+    <div class="card">
+      <h2>Воздушные тревоги и отбои</h2>
+      <div class="chk"><input id="alertsEn" type="checkbox"><span>Мониторинг тревог активен</span></div>
+      <label>Регион (область для режима без токена)</label>
+      <input id="alertOblast" type="text" placeholder="Запорізька область">
+      <label>Токен alerts.in.ua (опционально — без него работает резервный API)</label>
+      <input id="alertToken" type="password" placeholder="Оставь пустым или вставь токен с alerts.in.ua">
+      <label>UID региона alerts.in.ua (564 = м. Запоріжжя, 12 = Запорізька обл.)</label>
+      <input id="alertUid" type="text" placeholder="564">
+      <div id="alertInfo" style="margin-top:10px;font-size:12px;color:var(--muted);"></div>
+      <div class="row">
+        <button class="danger" onclick="testAlert(true)">Тест: ТРИВОГА</button>
+        <button class="sec" onclick="testAlert(false)">Тест: ВІДБІЙ</button>
+      </div>
+      <div class="chk" style="margin-top:12px;"><input id="tgChanEn" type="checkbox" onchange="saveConfig()"><span>Мониторинг Telegram-канала угроз (озвучка)</span></div>
+      <label>Канал(ы) без @ или с @ (через запятую)</label>
+      <div class="row">
+        <input id="tgChanUser" style="flex:1;" type="text" placeholder="eyes_everywhere_ua" onchange="saveConfig()">
+        <button class="sec" onclick="testChannel()">Проверить</button>
+      </div>
+      <label>Фильтр региона для канала</label>
+      <input id="tgChanReg" type="text" placeholder="Запоріжжя, Запорізька область" onchange="saveConfig()">
+      <label style="margin-top:6px;">Модель анализа угроз канала</label>
+      <select id="tgChanLlmMode" onchange="saveConfig()">
+        <option value="auto">Авто (Облако Gemini → Локальная 4K)</option>
+        <option value="local">Только локальная (оптимизирована под 4096 токенов)</option>
+        <option value="cloud">Только облачная (Gemini)</option>
+      </select>
+      <div id="skyLevelBadge" style="font-size:12px;margin-top:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.04);color:var(--muted);">🛡️ Дежурный по небу: ожидание</div>
+      <div class="row" style="margin-top:8px;align-items:center;gap:8px;">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+          <input id="dailyReflEn" type="checkbox" onchange="saveConfig()"> 🪞 Вечерние итоги дня Софии в Telegram
+        </label>
+        <select id="dailyReflHour" style="width:92px;" onchange="saveConfig()">
+          <option value="18">18:00</option>
+          <option value="19">19:00</option>
+          <option value="20">20:00</option>
+          <option value="21">21:00</option>
+          <option value="22">22:00</option>
+          <option value="23">23:00</option>
+        </select>
+      </div>
+      <div class="row" style="margin-top:6px;gap:6px;">
+        <button class="danger" style="padding:5px 8px;font-size:11px;" onclick="testSkyLevel('critical')">🔴 Город</button>
+        <button class="sec" style="padding:5px 8px;font-size:11px;border-color:#ffcc30;color:#ffe082;" onclick="testSkyLevel('warning')">🟡 Область</button>
+        <button class="sec" style="padding:5px 8px;font-size:11px;border-color:#40ee90;color:#80ffb4;" onclick="testSkyLevel('clear')">🟢 Отбой</button>
+      </div>
+      <div id="tgChanStatus" style="font-size:11px;color:var(--muted);margin-top:4px;">
+      </div>
+    </div>
+
+    <!-- Music yt-dlp + ffmpeg -->
+    <div class="card">
+      <h2>Музыка (yt-dlp + ffmpeg)</h2>
+      <div id="musicDeps" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
+      <label>Путь к yt-dlp / ffmpeg</label>
+      <div class="row" style="margin-top:0;">
+        <input id="ytPath" style="flex:1;" placeholder="yt-dlp">
+        <input id="ffPath" style="flex:1;" placeholder="ffmpeg"></div>
+      <label>Inbrowse headless-браузер (<span id="ibStatus">проверка...</span>)</label>
+      <div class="row"><input id="inbrowsePath" type="text" placeholder="inbrowse (или путь к inbrowse.exe)" onchange="saveConfig()">
+      </div>
+      <label>Вывод звука (музыка и голос)</label>
+      <select id="musicOut" onchange="saveConfig()">
+        <option value="pc">Колонки ПК (Windows)</option>
+        <option value="phone">Телефон (AI Edge Gallery :8770)</option>
+        <option value="esp32">Динамик AiKoder S3 LCD</option>
+      </select>
+      <label>Громкость музыки: <span id="volVal">65</span>%</label>
+      <input id="musicVol" type="range" min="0" max="100" value="65" oninput="volVal.textContent=this.value" onchange="fetch('/api/music/volume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({volume:parseInt(this.value,10)})})">
+      <label>Быстрый поиск и запуск (ПК / плата)</label>
+      <div class="row" style="margin-top:4px;">
+        <input id="musicQuery" style="flex:1;" placeholder="Название трека или YouTube URL">
+        <button onclick="playMusic()">Play</button>
+        <button class="sec" onclick="nextMusic()">⏭</button>
+        <button class="sec" onclick="stopMusic()">Stop</button>
+      </div>
+      <div id="nowPlaying" style="margin-top:10px;font-size:13px;color:var(--cyan);"></div>
+    </div>
+
+    <!-- Connected Devices & Visual Controls -->
+    <div class="card">
+      <h2>Устройства AiKoder S3 LCD</h2>
+      <div id="devList" style="font-size:13px;color:var(--muted);margin-bottom:10px;">Нет подключённых плат</div>
+      <label>Скин анимаций (microSD /skins/)</label>
+      <div class="row" id="skinRow" style="margin-bottom:8px;">
+        <button class="sec" onclick="setSkin('default')">default</button>
+        <button class="sec" onclick="setSkin('cyberpunk')">cyberpunk</button>
+      </div>
+      <label>Виртуальная квартира (в простое)</label>
+      <div class="row" id="lifeRow" style="margin-bottom:8px;">
+        <button class="sec" onclick="setActivity('auto')">Авто</button>
+        <button class="sec" onclick="setActivity('desk_work')">ПК</button>
+        <button class="sec" onclick="setActivity('tinkering')">Пайка</button>
+        <button class="sec" onclick="setActivity('reading')">Книга</button>
+        <button class="sec" onclick="setActivity('coffee')">Кофе</button>
+        <button class="sec" onclick="setActivity('cooking')">Кухня</button>
+        <button class="sec" onclick="setActivity('gaming')">Игры</button>
+        <button class="sec" onclick="setActivity('relax_sofa')">Диван</button>
+        <button class="sec" onclick="setActivity('balcony')">Балкон</button>
+        <button class="sec" onclick="setActivity('workout')">Йога</button>
+        <button class="sec" onclick="setActivity('sleeping')">Сон</button>
+        <button class="sec" onclick="setActivity('drone_bench')">FPV-дрон</button>
+        <button class="sec" onclick="setActivity('printer_3d')">3D-принтер</button>
+        <button class="sec" onclick="setActivity('cyber_cat')">Кибер-кот</button>
+        <button class="sec" onclick="setActivity('vr_dive')">VR-шлем</button>
+        <button class="sec" onclick="setActivity('vinyl_dj')">DJ-пульт</button>
+        <button class="sec" onclick="setActivity('ramen_night')">Перекус</button>
+        <button class="sec" onclick="setActivity('synth_guitar')">Гитара</button>
+        <button class="sec" onclick="setActivity('mirror_makeup')">Зеркало</button>
+        <button class="sec" onclick="setActivity('rooftop_rain')">Крыша</button>
+        <button class="sec" onclick="setActivity('bath_neon')">Джакузи</button>
+        <button class="sec" onclick="setActivity('off')">Выкл</button>
+      </div>
+      <label>Тест эмоций на экране</label>
+      <div class="row" id="emoRow"></div>
+      <label>Яркость экрана: <span id="brVal">100</span>%</label>
+      <input type="range" min="10" max="100" value="100" oninput="brVal.textContent=this.value" onchange="setDisplay(this.value, null)">
+      <div class="row">
+        <button class="sec" onclick="setDisplay(null, true)">Ночной режим</button>
+        <button class="sec" onclick="setDisplay(null, false)">Обычный режим</button>
+      </div>
+      <label style="margin-top:10px;">DJ-режим (WASAPI Loopback — эквалайзер со звука ПК)</label>
+      <div class="row" style="align-items:center;">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+          <input id="djToggle" type="checkbox" checked onchange="setDjConfig()" style="width:auto;">
+          <span>Включён</span>
+        </label>
+        <span style="font-size:12px;color:var(--muted);margin-left:auto;">Чувствительность: <span id="djSensVal">1.0</span>x</span>
+      </div>
+      <input id="djSens" type="range" min="0.4" max="2.5" step="0.1" value="1.0" oninput="djSensVal.textContent=Number(this.value).toFixed(1)" onchange="setDjConfig()">
+      <label style="margin-top:10px;">Живая погода и атмосфера на экране: <span id="weatherInfo" style="color:var(--accent);">Запорожье</span></label>
+      <div class="row" style="flex-wrap:wrap;gap:6px;">
+        <button class="sec" onclick="setWeatherMode('auto')">Авто</button>
+        <button class="sec" onclick="setWeatherMode('clear')">Ясно</button>
+        <button class="sec" onclick="setWeatherMode('rain')">Дождь</button>
+        <button class="sec" onclick="setWeatherMode('storm')">Гроза</button>
+        <button class="sec" onclick="setWeatherMode('snow')">Снег</button>
+        <button class="sec" onclick="setWeatherMode('fog')">Туман</button>
+        <button class="sec" onclick="setWeatherMode('off')">Выкл</button>
+      </div>
+      <label style="margin-top:10px;">Обновление прошивки по Wi-Fi (OTA — P4-V3 / AiKoder, до 8 МБ)</label>
+      <div class="row">
+        <input id="otaFile" type="file" accept=".bin" style="flex:1;padding:6px;">
+        <button onclick="uploadOta()">Прошить по Wi-Fi</button>
+      </div>
+      <div id="otaStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
+    </div>
+
+    <!-- Telegram Bot -->
+    <div class="card">
+      <h2>Telegram-бот (общение + тревоги)</h2>
+      <label>Bot Token (от @BotFather)</label>
+      <input id="tgToken" type="password" placeholder="123456789:AAH...">
+      <label>Разрешённые Chat ID (оставь пустым — привяжется к первому написавшему)</label>
+      <input id="tgChats" type="text" placeholder="123456789">
+      <label>Провайдер ИИ для Telegram</label>
+      <select id="tgProvider" onchange="toggleTgProvider()">
+        <option value="gemini">Google Gemini API</option>
+        <option value="nvidia">NVIDIA Build (Free Endpoints — build.nvidia.com)</option>
+        <option value="gallery">Телефон (AI Edge Gallery GPU — Gemma 4 E4B)</option>
+      </select>
+      <div id="tgGeminiBox">
+        <label>Модель Gemini для Telegram</label>
+        <input id="chatModel" type="text" placeholder="gemini-3.5-flash-lite">
+      </div>
+      <div id="tgGalleryBox" style="display:none;">
+        <label>Адрес основного локального LLM (AI Edge Gallery :8770 или Tarkh LAN API)</label>
+        <input id="galleryUrl" type="text" placeholder="http://192.168.1.174:8770">
+        <label>Bearer-токен / API-ключ основного узла (опционально — для Tarkh Wi-Fi/LAN)</label>
+        <input id="galleryApiKey" type="password" autocomplete="off" placeholder="Пусто = без авторизации (для Tarkh вставь Bearer-токен)">
+        <label>Модель (.litertlm, пусто = авто-выбор Gemma 4 E4B)</label>
+        <div class="row">
+          <select id="galleryModelSelect" style="flex:1;" onchange="document.getElementById('galleryModel').value=this.value">
+            <option value="">Авто (Gemma 4 E4B)</option>
+          </select>
+          <button class="sec" onclick="testGalleryApi()">Проверить</button>
+          <button class="sec" onclick="unloadGalleryGpu()">Выгрузить GPU</button>
+        </div>
+        <div class="row" style="gap:8px; margin-top:6px;">
+          <div style="flex:1;">
+            <label>Контекст Gallery (токены)</label>
+            <select id="galleryMaxContext">
+              <option value="4096">4096 (4K — 12 ГБ эконом)</option>
+              <option value="6144">6144 (6K — 12 ГБ баланс)</option>
+              <option value="8192">8192 (8K — стандарт)</option>
+              <option value="12288">12288 (12K — 16 ГБ)</option>
+              <option value="16384">16384 (16K — 16 ГБ макс)</option>
+            </select>
+          </div>
+          <div style="flex:1;">
+            <label>Активации GPU</label>
+            <select id="galleryActivation">
+              <option value="default">По умолчанию (FP16 на телефоне)</option>
+              <option value="fp16">FP16 (меньше RAM)</option>
+              <option value="fp32">FP32 (для 16 ГБ)</option>
+            </select>
+          </div>
+        </div>
+        <input id="galleryModel" type="text" placeholder="Пусто = авто (Gemma 4 E4B)" style="margin-top:6px;">
+        <div id="galleryStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
+      </div>
+      <div id="bgLlmBox" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+        <label>Фоновый LLM-узел (опционально: пульт / 2-й телефон — Tarkh / PocketPal / OpenAI API)</label>
+        <input id="bgLlmUrl" type="text" placeholder="Пусто = основной узел (напр. http://192.168.1.81:8080)">
+        <label>Bearer-токен / API-ключ фонового узла (опционально — для Tarkh Wi-Fi/LAN)</label>
+        <input id="bgLlmApiKey" type="password" autocomplete="off" placeholder="Пусто = без авторизации (для Tarkh вставь Bearer-токен)">
+        <label>Модель фонового узла (пусто = авто; берётся для памяти, мыслей, новостей, веб-агента, промптов)</label>
+        <div class="row">
+          <select id="bgLlmModelSelect" style="flex:1;" onchange="document.getElementById('bgLlmModel').value=this.value">
+            <option value="">Авто (активная модель сервера)</option>
+          </select>
+          <button class="sec" onclick="testBgLlmApi()">Проверить</button>
+        </div>
+        <input id="bgLlmModel" type="text" placeholder="Пусто = авто (текущая модель PocketPal / llama.cpp)" style="margin-top:6px;">
+        <div id="bgLlmStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
+      </div>
+      <div id="tgNvidiaBox" style="display:none;">
+        <label>NVIDIA API Key (с build.nvidia.com, начинается на nvapi-...)</label>
+        <input id="nvKey" type="password" placeholder="nvapi-...">
+        <label>Free Endpoint модель (build.nvidia.com)</label>
+        <div class="row">
+          <select id="nvModelSelect" style="flex:1;" onchange="document.getElementById('nvModel').value=this.value">
+            <option value="meta/llama-3.3-70b-instruct">meta/llama-3.3-70b-instruct</option>
+            <option value="deepseek-ai/deepseek-v4.1-flash">deepseek-ai/deepseek-v4.1-flash</option>
+            <option value="nvidia/nemotron-3-ultra-550b-a55b">nvidia/nemotron-3-ultra-550b-a55b</option>
+            <option value="nvidia/nemotron-3.5-super-vl-120b-a12b">nvidia/nemotron-3.5-super-vl-120b-a12b</option>
+            <option value="qwen/qwen2.5-72b-instruct">qwen/qwen2.5-72b-instruct</option>
+            <option value="mistralai/mistral-large-2-instruct">mistralai/mistral-large-2-instruct</option>
+          </select>
+          <button class="sec" onclick="loadNvidiaModels()">Загрузить</button>
+        </div>
+        <input id="nvModel" style="margin-top:6px;" type="text" placeholder="Или впиши ID модели вручную">
+        <div id="nvStatus" style="font-size:11px;color:var(--muted);margin-top:4px;"></div>
+      </div>
+      <div class="chk"><input id="tgAlerts" type="checkbox"><span>Дублировать тревоги и отбои в Telegram</span></div>
+            <label style="margin-top:8px;">Формат ответов Софии в Telegram</label>
+      <select id="tgReplyMode" onchange="saveConfig()">
+        <option value="text">Текст</option>
+        <option value="voice">Голосовые сообщения (sendVoice)</option>
+        <option value="circle">Живые видео-кружочки (sendVideoNote)</option>
+      </select>
+      <label style="margin-top:8px;">Синтез голоса (TTS для голосовых, кружков и /call)</label>
+      <select id="ttsProvider" onchange="toggleTtsProvider(); saveConfig()">
+        <option value="gemini">Google Gemini Live (облако, Aoede)</option>
+        <option value="silero">Silero TTS v5 ONNX локально (без Python, ПК CPU)</option>
+      </select>
+      <div id="sileroBox" style="display:none;margin-top:6px;">
+        <div class="row">
+          <input id="sileroUrl" type="text" placeholder="http://127.0.0.1:8788" style="flex:1.4;">
+          <select id="sileroSpeaker" style="flex:0.8;" onchange="saveConfig()">
+            <option value="xenia">xenia (девушка)</option>
+            <option value="baya">baya (девушка мягкая)</option>
+            <option value="kseniya">kseniya (девушка звонкая)</option>
+            <option value="aidar">aidar (мужской)</option>
+            <option value="eugene">eugene (мужской)</option>
+          </select>
+          <button class="sec" onclick="testSileroApi()">Проверить</button>
+        </div>
+        <div id="sileroStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
+      </div>
+      <div class="chk" style="margin-top:8px;"><input id="tgSpontEn" type="checkbox" onchange="saveConfig()"><span>Спонтанные живые сообщения первой в Telegram</span></div>
+      <div class="row" style="align-items:center;">
+        <span id="relBadge" style="font-size:12px;color:var(--pink);">❤️ Близость: --</span>
+      </div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <a href="/call" target="_blank" style="text-decoration:none;background:linear-gradient(135deg,#00b4d8,#ff3cac);color:#fff;padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:600;">📞 Видеозвонок (/call)</a>
+        <button type="button" onclick="launchDesktopPet()" style="background:#1e264a;border:1px solid rgba(0,240,255,0.35);color:#dff8ff;padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:600;cursor:pointer;">🧚 Запустить Desktop Pet</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cde7ff;cursor:pointer;">
+          <input type="checkbox" id="watchTogEn" onchange="toggleWatchTogether()"> 👀 Смотрим и кодим (E4B)
+        </label>
+        <select id="watchTogInt" onchange="toggleWatchTogether()" style="width:auto;padding:5px 8px;font-size:12px;">
+          <option value="25">25с</option>
+          <option value="45" selected>45с</option>
+          <option value="60">60с</option>
+          <option value="120">2м</option>
+          <option value="180">3м</option>
+        </select>
+      </div>
+      <div id="p4CamBox" style="margin-top:10px;padding:10px;border-radius:10px;background:rgba(10,16,36,0.65);border:1px solid rgba(0,240,255,0.22);display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <img id="p4CamPreview" src="" alt="ESP32-P4 OV02C10" style="width:112px;height:112px;object-fit:cover;border-radius:8px;background:#0a0f22;border:1px solid rgba(255,255,255,0.12);display:none;">
+        <div style="flex:1;min-width:180px;">
+          <div style="font-size:12.5px;font-weight:600;color:#8be9fd;">📷 Камера ESP32-P4 (OV02C10 → Local Gemma)</div>
+          <div id="p4CamMeta" style="font-size:11.5px;color:#9ab;margin-top:3px;">Ожидание кадра (нажми CAM на экране P4)</div>
+          <div id="p4CamDesc" style="font-size:12px;color:#e8f4ff;margin-top:5px;"></div>
+          <button type="button" onclick="analyzeP4Camera()" style="margin-top:7px;background:#1d3b5a;border:1px solid rgba(0,240,255,0.4);color:#dff8ff;padding:5px 10px;border-radius:8px;font-size:12px;font-weight:600;cursor:pointer;">👁️ Описать кадр (Gemma)</button>
+        </div>
+        <button type="button" onclick="triggerWatchNow()" style="padding:6px 10px;font-size:12px;">👀 Глянуть сейчас</button>
+        <button type="button" onclick="triggerLifeBeat()" style="padding:6px 10px;font-size:12px;">📓 Событие дня</button>
+      </div>
+      <div id="lifeJournalBox" style="margin-top:8px;font-size:11.5px;color:#a9b8dc;line-height:1.45;">📓 Сюжет дня загружается...
+        <button class="sec" style="margin-left:auto;" onclick="testTgSpontaneous()">Написать первой сейчас</button>
+      </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
+        <div style="font-size:13px;font-weight:600;color:var(--cyan);margin-bottom:6px;">📱 Nightmare Mobile API (фото и селфи на Android NPU)</div>
+        <div class="row">
+          <input id="nightmareUrl" placeholder="http://192.168.1.50:8820" style="flex:1.4;" />
+          <input id="nightmareToken" type="password" placeholder="Bearer токен из Nightmare Mobile" style="flex:1.2;" />
+        </div>
+        <div class="row">
+          <input id="nightmareModel" placeholder="absolutereality" style="flex:1.2;" title="ID модели в Nightmare Mobile (для /img)" />
+          <input id="nightmareSteps" type="number" min="1" max="60" value="20" style="width:76px;" title="Шаги (steps)" />
+          <input id="nightmareCfg" type="number" step="0.5" min="0.5" max="20" value="7.0" style="width:76px;" title="CFG scale" />
+          <button type="button" class="sec" onclick="testNightmareApi()">Проверить связь и модели</button>
+        </div>
+        <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(10,18,40,0.55);border:1px solid rgba(0,240,255,0.2);">
+          <div class="row" style="align-items:center;margin-bottom:6px;">
+            <label class="chk" style="margin:0;"><input id="nightmareSelfieKleinUpscale" type="checkbox" onchange="saveConfig()"><span>🔍 Постобработка (авто-апскейл для AbsoluteReality + Klein)</span></label>
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <select id="nightmareUpscaler" style="flex:1.2;" onchange="saveConfig()" title="Модель апскейлера в Nightmare Mobile">
+              <option value="upscaler_realistic">Реалистичный (фото, рекомендуется)</option>
+              <option value="upscaler_anime">Аниме (сглаженный)</option>
+            </select>
+            <select id="nightmareUpscaleScale" style="width:155px;" onchange="saveConfig()" title="Кратность увеличения">
+              <option value="2x">2× (оптим. для TG)</option>
+              <option value="3x">3×</option>
+              <option value="4x">4×</option>
+            </select>
+          </div>
+          <div class="row" style="align-items:center;margin-bottom:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+            <label class="chk" style="margin:0;"><input id="nightmareSelfieKleinEnabled" type="checkbox" onchange="saveConfig()"><span>✨ Селфи Софии через FLUX.2 Klein Edit (с эталонным фото)</span></label>
+          </div>
+          <div class="row">
+            <input id="nightmareSelfieKleinModel" placeholder="flux2_klein_4b" style="flex:1.1;" title="ID модели FLUX.2 Klein в Nightmare Mobile" />
+            <select id="nightmareSelfieKleinSize" style="width:140px;" title="Размер рендера до апскейла">
+              <option value="512">512×512 (~35с)</option>
+              <option value="640">640×640 (~50с)</option>
+              <option value="768">768×768 (~1м09с)</option>
+            </select>
+            <input id="nightmareSelfieKleinSteps" type="number" min="1" max="20" value="4" style="width:72px;" title="Шаги Klein (обычно 4)" />
+          </div>
+          <div class="row" style="margin-top:5px;">
+            <input id="nightmareSelfieRefPath" placeholder="Путь к своему референс-фото (пусто = встроенная София 1:1)" style="flex:1;" title="Опциональный путь к JPG/PNG файлу на ПК" />
+          </div>
+        </div>
+        <div style="margin-top:6px;">
+          <label style="font-size:11.5px;color:#9eb3d6;">Базовый промпт для /selfie (внешность Софии, добавляется в начало):</label>
+          <textarea id="nightmareSelfiePrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
+        </div>
+        <div style="margin-top:6px;">
+          <label style="font-size:11.5px;color:#9eb3d6;">Негативный промпт (Negative prompt):</label>
+          <textarea id="nightmareNegPrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
+        </div>
+        <div class="row" style="align-items:center;margin-top:6px;">
+          <label class="chk" style="margin:0;"><input id="nightmareLiveCircle" type="checkbox" onchange="saveConfig()"><span>🎥 Живой кружок на каждый ответ (фото → LivePortrait)</span></label>
+          <input id="nightmareCircleFlow" placeholder="saved:circle" style="width:135px;" title="Имя сохранённого флоу в Nightmare Mobile" />
+        </div>
+        <div id="nightmareStatus" style="font-size:11.5px;color:#9eb3d6;margin-top:4px;">Команды в Telegram: /selfie [описание], /img &lt;промпт&gt; (или просто попроси Софию)</div>
+      </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
+        <div style="font-size:13px;font-weight:600;color:var(--cyan);margin-bottom:6px;">🗣️ FaceFusion Mobile API (EDTalk липсинк на порту 8760)</div>
+        <div class="row">
+          <input id="facefusionUrl" placeholder="http://192.168.1.174:8760" style="flex:1.5;" />
+          <button type="button" class="sec" onclick="testFaceFusionApi()">Проверить FaceFusion API</button>
+        </div>
+        <div class="row" style="align-items:center;margin-top:6px;">
+          <label class="chk" style="margin:0;"><input id="facefusionCircles" type="checkbox" onchange="saveConfig()"><span>🗣️ Живые кружочки (Nightmare + Gemini TTS → FaceFusion EDTalk)</span></label>
+          <select id="facefusionMode" onchange="saveConfig()" style="width:270px;">
+            <option value="animate_driver">Уникальное фото + circle_driver.mp4 + EDTalk (/animate)</option>
+            <option value="unique_selfie">Уникальное фото Nightmare → EDTalk (/swap_video)</option>
+            <option value="driver_swap">Видео circle_driver.mp4 + лицо Nightmare + EDTalk</option>
+          </select>
+        </div>
+        <div style="margin-top:6px;">
+          <label style="font-size:11.5px;color:#9eb3d6;">Отдельный промпт для кружочков (не влияет на /selfie):</label>
+          <textarea id="nightmareCirclePrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
+        </div>
+        <div style="margin-top:6px;">
+          <label style="font-size:11.5px;color:#9eb3d6;">Негативный промпт для кружочков:</label>
+          <textarea id="nightmareCircleNegPrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
+        </div>
+        <div id="facefusionStatus" style="font-size:11.5px;color:#9eb3d6;margin-top:4px;">Режим /animate: уникальное фото из Nightmare + моргание/движения из circle_driver.mp4 + EDTalk липсинк</div>
+      </div>
+      <div class="row">
+        <button onclick="saveConfig()">Сохранить Telegram</button>
+        <span id="saveTgMsg" style="font-size:12px;color:var(--green);"></span>
+      </div>
+    </div>
+
+    <!-- Memory & Proactive Companion -->
+    <div class="card">
+      <h2>Авто-память и живой компаньон</h2>
+      <div class="chk"><input id="autoMemEn" type="checkbox"><span>Авто-память после диалога</span></div>
+      <div class="row">
+        <input id="autoMemModel" style="flex:1;" type="text" placeholder="gemini-3.5-flash-lite">
+        <button onclick="saveConfig()">Сохранить</button>
+      </div>
+      <div class="chk"><input id="proMorningEn" type="checkbox"><span>Утреннее приветствие (погода + тревоги)</span></div>
+      <div class="row">
+        <input id="proMorningTime" style="width:90px;" type="text" placeholder="09:00">
+        <button class="sec" onclick="testMorning()">Тест приветствия</button>
+      </div>
+      <div class="chk"><input id="proPcEn" type="checkbox"><span>Предупреждать о высокой нагрузке ПК (&gt;93%)</span></div>
+      <div class="chk"><input id="livingEn" type="checkbox" onchange="saveConfig()"><span>Живой характер и мягкая проактивность</span></div>
+      <div class="row" style="align-items:center;">
+        <span style="font-size:12px;color:var(--muted);">Настроение: <b id="moodVal" style="color:var(--cyan);">...</b></span>
+        <button class="sec" style="margin-left:auto;" onclick="testLiving()">Тест живой реплики</button>
+      </div>
+      <div id="livingCoreCard" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(18,26,46,0.72);border:1px solid rgba(0,229,255,0.22);font-size:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <b style="color:var(--cyan);">🧬 Живое Ядро (Living Core)</b>
+          <span id="lcPauseBadge" style="font-size:11px;color:#9fb2d9;">активно</span>
+        </div>
+        <div id="lcBars" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:11.5px;color:#cfe0ff;">Загрузка биометрии...</div>
+        <div id="lcMeta" style="margin-top:6px;font-size:11px;color:#9eb3d6;line-height:1.45;"></div>
+        <div id="selfArchBox" style="margin-top:6px;font-size:11px;color:#c8dcff;line-height:1.45;"></div>
+        <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('coffee')">☕ Кофе</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('soothe')">💛 Успокоить</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('toggle_audit')">🧠 Критик</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('toggle_pause')">🤫 Пауза</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('next_routine')">🔄 Занятие</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('dmn_now')">💭 DMN</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('new_dream')">🌙 NREM/REM</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('arc_step')">📅 День</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('research_now')">🔬 Исслед.</button>
+          <button type="button" class="sec" style="padding:4px 8px;font-size:11px;" onclick="lcAction('reflect_now')">🪞 Рефлексия</button>
+        </div>
+      </div>
+      <label style="margin-top:8px;">Сохранённые факты</label>
+      <div id="memList" style="max-height:190px;overflow-y:auto;"></div>
+      <div class="row">
+        <input id="newFact" style="flex:1;" placeholder="Добавить факт (например: Живу в Запорожье)">
+        <button onclick="addMem()">Добавить</button>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:10px;">
+        <label style="margin:0;">Живой дневник (сегодня / вчера)</label>
+        <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="clearDiary()">Очистить</button>
+      </div>
+      <div id="diaryList" style="max-height:130px;overflow-y:auto;font-size:12px;color:var(--muted);margin-top:4px;"></div>
+    </div>
+
+    <!-- Tuya / Smart Life Outage-Aware Scheduler -->
+    <div class="card">
+      <h2>🔌 Tuya / Smart Life (дожим после света)</h2>
+      <div class="row" style="gap:6px;">
+        <input id="tuyaAccessId" placeholder="Access ID (из iot.tuya.com)" style="flex:1;" />
+        <input id="tuyaAccessSecret" type="password" placeholder="Access Secret" style="flex:1;" />
+      </div>
+      <div class="row" style="gap:6px;margin-top:6px;">
+        <select id="tuyaRegion" style="width:140px;">
+          <option value="eu">Central Europe (EU)</option>
+          <option value="us">America (US)</option>
+          <option value="cn">China (CN)</option>
+          <option value="in">India (IN)</option>
+        </select>
+        <input id="tuyaUid" placeholder="User UID (опционально, eu...)" style="flex:1;" />
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:6px;">
+        <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="tuyaNotifyTg" type="checkbox" checked /> Уведомлять в Telegram о дожиме
+        </label>
+        <div class="row" style="gap:6px;">
+          <button class="sec" onclick="loadTuyaDevices()">📡 Обновить LAN</button>
+          <button class="sec" onclick="saveConfig().then(syncTuyaCloud)">☁️ Ключи из облака</button>
+        </div>
+      </div>
+      <div id="tuyaStatus" style="font-size:11.5px;color:var(--muted);margin-top:6px;"></div>
+      <div id="tuyaDevList" style="margin-top:6px;display:flex;flex-direction:column;gap:4px;"></div>
+
+      <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);">
+        <label style="margin:0 0 6px 0;display:block;font-size:12px;color:var(--cyan);">⏰ Добавить расписание с авто-дожимом</label>
+        <div class="row" style="gap:6px;flex-wrap:wrap;">
+          <select id="tuyaRuleDev" style="flex:1;min-width:140px;">
+            <option value="">— сначала нажми «Подтянуть устройства» —</option>
+          </select>
+          <input id="tuyaRuleTime" type="time" value="08:00" style="width:92px;" />
+          <select id="tuyaRuleAction" style="width:92px;">
+            <option value="on">ВКЛ</option>
+            <option value="off">ВЫКЛ</option>
+          </select>
+          <select id="tuyaRuleDays" style="width:118px;">
+            <option value="all">Каждый день</option>
+            <option value="work">Будни (Пн-Пт)</option>
+            <option value="wknd">Выходные</option>
+          </select>
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:6px;">
+          <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);">
+            <input id="tuyaRuleStrict" type="checkbox" /> Жёстко держать состояние (даже после ручного переключения)
+          </label>
+          <button onclick="addTuyaRule()">+ Добавить</button>
+        </div>
+        <div id="tuyaRulesList" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;font-size:12px;"></div>
+      </div>
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;color:var(--accent);">🔋 Авто-цикл зарядки (без ручного расписания)</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;">
+          <select id="tuyaCycleDev" style="flex:1;min-width:130px;">
+            <option value="">— сначала «Подтянуть устройства» —</option>
+          </select>
+          <input id="tuyaCycleOn" type="number" min="5" max="1440" value="60" style="width:76px;" title="Минут ВКЛ (зарядка)" />
+          <span style="font-size:11.5px;color:var(--muted);">мин ВКЛ /</span>
+          <input id="tuyaCycleOff" type="number" min="5" max="1440" value="180" style="width:76px;" title="Минут ВЫКЛ (разряд)" />
+          <span style="font-size:11.5px;color:var(--muted);">мин ВЫКЛ</span>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+          <input id="tuyaCycleMonUrl" type="text" placeholder="AI Node Monitor URL (напр. http://192.168.1.83:8790/metrics — пусто = таймер)" style="flex:1;min-width:220px;" />
+          <input id="tuyaCycleMinPct" type="number" min="10" max="90" value="40" style="width:58px;" title="Включить зарядку при % <=" />
+          <span style="font-size:11px;color:var(--muted);">% →</span>
+          <input id="tuyaCycleMaxPct" type="number" min="20" max="100" value="80" style="width:58px;" title="Выключить зарядку при % >=" />
+          <span style="font-size:11px;color:var(--muted);">% | макс</span>
+          <input id="tuyaCycleMaxTemp" type="number" min="35" max="55" value="43" style="width:56px;" title="Аварийное выключение при температуре АКБ °C" />
+          <span style="font-size:11px;color:var(--muted);">°C</span>
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:6px;gap:6px;flex-wrap:wrap;">
+          <select id="tuyaCycleStart" style="flex:1;min-width:150px;">
+            <option value="off">Начать с ВЫКЛ (разряд)</option>
+            <option value="on">Начать с ВКЛ (зарядка)</option>
+          </select>
+          <button onclick="addTuyaCycle()">+ Включить цикл</button>
+        </div>
+        <div id="tuyaCyclesList" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;font-size:12px;"></div>
+      </div>
+    </div>
+
+    <!-- UserSide ERP Task Monitor -->
+    <div class="card">
+      <h2>📋 UserSide ERP (Журнал заданий)</h2>
+      <div class="row" style="gap:8px;flex-wrap:wrap;">
+        <input id="usUrl" placeholder="URL UserSide (http://us.msh.zp.ua)" style="flex:1;min-width:170px;" />
+        <input id="usKey" type="password" placeholder="API-ключ UserSide" style="flex:1;min-width:170px;" />
+      </div>
+      <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap;">
+        <input id="usEmp" placeholder="Исполнитель (фамилия или ID, напр. Березняк)" style="flex:1;min-width:170px;" />
+        <input id="usPoll" type="number" min="20" max="3600" value="60" style="width:88px;" title="Интервал проверки (сек)" />
+      </div>
+      <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap;">
+        <input id="usWebLogin" placeholder="Логин оператора (для Блокнота)" style="flex:1;min-width:150px;" />
+        <input id="usWebPass" type="password" placeholder="Пароль оператора" style="flex:1;min-width:150px;" />
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+        <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="usEnabled" type="checkbox" /> Мониторить новые заявки в Telegram
+        </label>
+        <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="usSyncPower" type="checkbox" /> ⚡ Писать статус света (ЗОЭ) в Описание заявок
+        </label>
+        <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="usNotepadSync" type="checkbox" /> 📓 Автообновлять Блокнот (Графики + Плановые/Аварийные)
+        </label>
+      </div>
+      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;">
+        <button class="sec" onclick="testUserSide()">Проверить UserSide</button>
+        <button class="sec" onclick="syncUserSideNotepad()">📓 Обновить Блокнот</button>
+        <button class="sec" onclick="window.open('/map', '_blank')">🗺 Карта заявок</button>
+      </div>
+      <div id="usStatus" style="font-size:11.5px;color:var(--muted);margin-top:6px;"></div>
+    </div>
+
+
+    <!-- Telegram MTProto (@zoe_alarm .xlsx) -->
+    <div class="card">
+      <h2>📡 Telegram MTProto (@zoe_alarm .xlsx)</h2>
+      <div class="row" style="gap:8px;margin-top:6px;">
+        <input id="tgMtApiId" type="number" placeholder="API ID (my.telegram.org)" style="flex:1;" />
+        <input id="tgMtApiHash" type="password" placeholder="API Hash" style="flex:2;" />
+      </div>
+      <div class="row" style="gap:8px;margin-top:6px;">
+        <input id="tgMtPhone" type="text" placeholder="Телефон (+380...)" style="flex:1.5;" />
+        <button class="sec" onclick="tgMtSendCode()">Отправить код</button>
+      </div>
+      <div class="row" style="gap:8px;margin-top:6px;">
+        <input id="tgMtCode" type="text" placeholder="Код из Telegram" style="flex:1;" />
+        <input id="tgMtPass" type="password" placeholder="Пароль 2FA (если есть)" style="flex:1.2;" />
+        <button class="sec" onclick="tgMtSignIn()">Войти</button>
+      </div>
+      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap;">
+        <button class="sec" onclick="tgMtSyncXlsx()">🔄 Проверить @zoe_alarm (.xlsx)</button>
+        <span id="tgMtStatus" style="font-size:11.5px;color:var(--muted);align-self:center;">Проверка статуса...</span>
+      </div>
+    </div>
+
+    <!-- Live Log -->
+    <div class="card">
+      <h2>Живой лог диалога и событий</h2>
+      <div id="logBox" class="log-box"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const EMOTIONS = ['neutral','happy','sad','angry','surprised','thinking','loving','wink','sleepy'];
+document.getElementById('emoRow').innerHTML = EMOTIONS.map(e =>
+  `<span class="pill" onclick="setEmo('${e}')">${e}</span>`
+).join('');
+
+let cfgCache = null;
+
+async function loadConfig() {
+  const r = await fetch('/api/config');
+  cfgCache = await r.json();
+  document.getElementById('apiKey').value = cfgCache.gemini_api_key || '';
+  document.getElementById('model').value = cfgCache.gemini_model || '';
+  document.getElementById('voice').value = cfgCache.gemini_voice || 'Aoede';
+  document.getElementById('thinkingLevel').value = cfgCache.gemini_thinking_level || 'default';
+  document.getElementById('voiceGain').value = cfgCache.voice_gain_pct || 220;
+  document.getElementById('voiceGainVal').textContent = cfgCache.voice_gain_pct || 220;
+  document.getElementById('sysPrompt').value = cfgCache.system_prompt || '';
+  document.getElementById('enSearch').checked = !!cfgCache.enable_google_search;
+  document.getElementById('enPc').checked = !!cfgCache.enable_pc_control;
+  document.getElementById('idleTimeout').value = cfgCache.session_idle_timeout_secs || 20;
+  document.getElementById('alertsEn').checked = !!cfgCache.alerts_enabled;
+  document.getElementById('alertOblast').value = cfgCache.alerts_oblast_name || '';
+  document.getElementById('alertToken').value = cfgCache.alerts_in_ua_token || '';
+  document.getElementById('alertUid').value = cfgCache.alerts_region_uid || '564';
+  document.getElementById('tgChanEn').checked = cfgCache.tg_channel_monitor_enabled !== false;
+  document.getElementById('tgChanUser').value = cfgCache.tg_channel_username || 'eyes_everywhere_ua';
+  document.getElementById('tgChanReg').value = cfgCache.tg_channel_region_filter || 'Запоріжжя, Запорізька область';
+  document.getElementById('tgChanLlmMode').value = cfgCache.tg_channel_llm_mode || 'auto';
+  document.getElementById('dailyReflEn').checked = cfgCache.daily_reflection_enabled !== false;
+  document.getElementById('dailyReflHour').value = String(cfgCache.daily_reflection_hour || 22);
+  document.getElementById('ytPath').value = cfgCache.yt_dlp_path || 'yt-dlp';
+  document.getElementById('ffPath').value = cfgCache.ffmpeg_path || 'ffmpeg';
+  document.getElementById('inbrowsePath').value = cfgCache.inbrowse_path || 'inbrowse';
+  document.getElementById('musicVol').value = cfgCache.music_volume || 65;
+  document.getElementById('musicOut').value = cfgCache.music_output || 'pc';
+  document.getElementById('volVal').textContent = cfgCache.music_volume || 65;
+  document.getElementById('tgToken').value = cfgCache.telegram_bot_token || '';
+  document.getElementById('tgChats').value = cfgCache.telegram_allowed_chat_ids || '';
+  document.getElementById('chatModel').value = cfgCache.gemini_chat_model || 'gemini-3.5-flash-lite';
+  document.getElementById('tgProvider').value = cfgCache.telegram_provider || 'gemini';
+  document.getElementById('nvKey').value = cfgCache.nvidia_api_key || '';
+  document.getElementById('nvModel').value = cfgCache.nvidia_model || 'meta/llama-3.3-70b-instruct';
+  document.getElementById('galleryUrl').value = cfgCache.gallery_llm_url || 'http://192.168.1.174:8770';
+  document.getElementById('galleryApiKey').value = cfgCache.gallery_llm_api_key || '';
+  document.getElementById('galleryModel').value = cfgCache.gallery_llm_model || '';
+  document.getElementById('galleryMaxContext').value = String(cfgCache.gallery_max_context || 6144);
+  document.getElementById('galleryActivation').value = cfgCache.gallery_activation || 'default';
+  document.getElementById('bgLlmUrl').value = cfgCache.bg_llm_url || '';
+  document.getElementById('bgLlmApiKey').value = cfgCache.bg_llm_api_key || '';
+  document.getElementById('bgLlmModel').value = cfgCache.bg_llm_model || '';
+  toggleTgProvider();
+  if ((cfgCache.telegram_provider || '') === 'nvidia') loadNvidiaModels(true);
+  if ((cfgCache.telegram_provider || '') === 'gallery') testGalleryApi(true);
+  if ((cfgCache.bg_llm_url || '').trim()) testBgLlmApi(true);
+  document.getElementById('tgAlerts').checked = !!cfgCache.telegram_send_alerts;
+  document.getElementById('tgReplyMode').value = cfgCache.telegram_reply_mode || (cfgCache.telegram_voice_replies ? 'voice' : 'text');
+  document.getElementById('voiceProvider').value = cfgCache.voice_provider || 'gemini';
+  toggleVoiceProvider();
+  if ((cfgCache.voice_provider || '') === 'local') testSttApi();
+  document.getElementById('ttsProvider').value = cfgCache.tts_provider || 'gemini';
+  document.getElementById('sileroUrl').value = cfgCache.silero_tts_url || 'http://127.0.0.1:8788';
+  document.getElementById('sileroSpeaker').value = cfgCache.silero_speaker || 'xenia';
+  toggleTtsProvider();
+  if ((cfgCache.tts_provider || '') === 'silero') testSileroApi(true);
+  document.getElementById('tgSpontEn').checked = cfgCache.telegram_spontaneous_enabled !== false;
+  document.getElementById('nightmareUrl').value = cfgCache.nightmare_api_url || '';
+  document.getElementById('nightmareToken').value = cfgCache.nightmare_api_token || '';
+  document.getElementById('nightmareModel').value = cfgCache.nightmare_model || 'absolutereality';
+  document.getElementById('nightmareSteps').value = cfgCache.nightmare_steps || 20;
+  document.getElementById('nightmareCfg').value = (cfgCache.nightmare_cfg ?? 7.0);
+  document.getElementById('nightmareSelfiePrompt').value = cfgCache.nightmare_selfie_prompt || '';
+  document.getElementById('nightmareNegPrompt').value = cfgCache.nightmare_negative_prompt || '';
+  document.getElementById('nightmareLiveCircle').checked = cfgCache.nightmare_live_circle_enabled !== false;
+  document.getElementById('nightmareCircleFlow').value = cfgCache.nightmare_circle_flow || 'saved:circle';
+  document.getElementById('nightmareSelfieKleinEnabled').checked = cfgCache.nightmare_selfie_klein_enabled !== false;
+  document.getElementById('nightmareSelfieKleinUpscale').checked = cfgCache.nightmare_selfie_klein_upscale !== false;
+  document.getElementById('nightmareUpscaler').value = cfgCache.nightmare_upscaler || 'upscaler_realistic';
+  document.getElementById('nightmareUpscaleScale').value = cfgCache.nightmare_upscale_scale || '2x';
+  document.getElementById('nightmareSelfieKleinModel').value = cfgCache.nightmare_selfie_klein_model || 'flux2_klein_4b';
+  document.getElementById('nightmareSelfieKleinSize').value = String(cfgCache.nightmare_selfie_klein_size || 512);
+  document.getElementById('nightmareSelfieKleinSteps').value = cfgCache.nightmare_selfie_klein_steps || 4;
+  document.getElementById('nightmareSelfieRefPath').value = cfgCache.nightmare_selfie_ref_path || '';
+  document.getElementById('facefusionUrl').value = cfgCache.facefusion_api_url || '';
+  document.getElementById('facefusionCircles').checked = !!cfgCache.facefusion_lipsync_circles;
+  document.getElementById('facefusionMode').value = cfgCache.facefusion_circle_mode || 'animate_driver';
+  const taid = document.getElementById('tuyaAccessId'); if (taid) taid.value = cfgCache.tuya_access_id || '';
+  const tsec = document.getElementById('tuyaAccessSecret'); if (tsec) tsec.value = cfgCache.tuya_access_secret || '';
+  const treg = document.getElementById('tuyaRegion'); if (treg) treg.value = cfgCache.tuya_region || 'eu';
+  const tuid = document.getElementById('tuyaUid'); if (tuid) tuid.value = cfgCache.tuya_uid || '';
+  const tntg = document.getElementById('tuyaNotifyTg'); if (tntg) tntg.checked = cfgCache.tuya_notify_telegram !== false;
+  const usUrl = document.getElementById('usUrl'); if (usUrl) usUrl.value = cfgCache.userside_url || 'http://us.msh.zp.ua';
+  const usKey = document.getElementById('usKey'); if (usKey) usKey.value = cfgCache.userside_api_key || '';
+  const usEmp = document.getElementById('usEmp'); if (usEmp) usEmp.value = cfgCache.userside_employee_filter ?? 'Березняк';
+  const usPoll = document.getElementById('usPoll'); if (usPoll) usPoll.value = cfgCache.userside_poll_secs || 60;
+  const usEn = document.getElementById('usEnabled'); if (usEn) usEn.checked = !!cfgCache.userside_enabled;
+  const usSp = document.getElementById('usSyncPower'); if (usSp) usSp.checked = cfgCache.userside_sync_power_to_tasks !== false;
+  const usWl = document.getElementById('usWebLogin'); if (usWl) usWl.value = cfgCache.userside_web_login || '';
+  const usWp = document.getElementById('usWebPass'); if (usWp) usWp.value = cfgCache.userside_web_password || '';
+  const usNp = document.getElementById('usNotepadSync'); if (usNp) usNp.checked = !!cfgCache.userside_notepad_sync;
+  const mtId = document.getElementById('tgMtApiId'); if (mtId) mtId.value = cfgCache.tg_mtproto_api_id || '';
+  const mtHash = document.getElementById('tgMtApiHash'); if (mtHash) mtHash.value = cfgCache.tg_mtproto_api_hash || '';
+  refreshTgMtStatus();
+  document.getElementById('nightmareCirclePrompt').value = cfgCache.nightmare_circle_prompt || '';
+  document.getElementById('nightmareCircleNegPrompt').value = cfgCache.nightmare_circle_negative_prompt || '';
+  document.getElementById('autoMemEn').checked = cfgCache.auto_memory_enabled !== false;
+  document.getElementById('autoMemModel').value = cfgCache.auto_memory_model || 'gemini-3.5-flash-lite';
+  document.getElementById('proMorningEn').checked = cfgCache.proactive_morning_enabled !== false;
+  document.getElementById('proMorningTime').value = cfgCache.proactive_morning_time || '09:00';
+  document.getElementById('proPcEn').checked = cfgCache.proactive_pc_alerts !== false;
+  document.getElementById('livingEn').checked = cfgCache.living_personality_enabled !== false;
+}
+
+async function saveConfig() {
+  if (!cfgCache) return;
+  cfgCache.gemini_api_key = document.getElementById('apiKey').value.trim();
+  cfgCache.gemini_model = document.getElementById('model').value.trim();
+  cfgCache.gemini_voice = document.getElementById('voice').value;
+  cfgCache.gemini_thinking_level = document.getElementById('thinkingLevel').value;
+  cfgCache.voice_gain_pct = parseInt(document.getElementById('voiceGain').value, 10) || 220;
+  cfgCache.system_prompt = document.getElementById('sysPrompt').value;
+  cfgCache.enable_google_search = document.getElementById('enSearch').checked;
+  cfgCache.enable_pc_control = document.getElementById('enPc').checked;
+  cfgCache.session_idle_timeout_secs = Math.max(5, parseInt(document.getElementById('idleTimeout').value, 10) || 20);
+  cfgCache.alerts_enabled = document.getElementById('alertsEn').checked;
+  cfgCache.alerts_oblast_name = document.getElementById('alertOblast').value.trim();
+  cfgCache.alerts_in_ua_token = document.getElementById('alertToken').value.trim();
+  cfgCache.alerts_region_uid = document.getElementById('alertUid').value.trim();
+  cfgCache.tg_channel_monitor_enabled = document.getElementById('tgChanEn').checked;
+  cfgCache.tg_channel_username = document.getElementById('tgChanUser').value.trim() || 'eyes_everywhere_ua';
+  cfgCache.tg_channel_region_filter = document.getElementById('tgChanReg').value.trim() || 'Запоріжжя, Запорізька область';
+  cfgCache.tg_channel_llm_mode = document.getElementById('tgChanLlmMode').value || 'auto';
+  cfgCache.daily_reflection_enabled = document.getElementById('dailyReflEn').checked;
+  cfgCache.daily_reflection_hour = parseInt(document.getElementById('dailyReflHour').value, 10) || 22;
+  cfgCache.yt_dlp_path = document.getElementById('ytPath').value.trim() || 'yt-dlp';
+  cfgCache.ffmpeg_path = document.getElementById('ffPath').value.trim() || 'ffmpeg';
+  cfgCache.inbrowse_path = document.getElementById('inbrowsePath').value.trim() || 'inbrowse';
+  cfgCache.music_volume = parseInt(document.getElementById('musicVol').value, 10);
+  cfgCache.music_output = document.getElementById('musicOut').value || 'pc';
+  cfgCache.telegram_bot_token = document.getElementById('tgToken').value.trim();
+  cfgCache.telegram_allowed_chat_ids = document.getElementById('tgChats').value.trim();
+  cfgCache.gemini_chat_model = document.getElementById('chatModel').value.trim() || 'gemini-3.5-flash-lite';
+  cfgCache.telegram_provider = document.getElementById('tgProvider').value || 'gemini';
+  cfgCache.nvidia_api_key = document.getElementById('nvKey').value.trim();
+  cfgCache.nvidia_model = document.getElementById('nvModel').value.trim() || 'meta/llama-3.3-70b-instruct';
+  cfgCache.gallery_llm_url = document.getElementById('galleryUrl').value.trim() || 'http://192.168.1.174:8770';
+  cfgCache.gallery_llm_api_key = document.getElementById('galleryApiKey').value.trim();
+  cfgCache.gallery_llm_model = document.getElementById('galleryModel').value.trim();
+  cfgCache.gallery_max_context = parseInt(document.getElementById('galleryMaxContext').value, 10) || 6144;
+  cfgCache.gallery_activation = document.getElementById('galleryActivation').value || 'default';
+  cfgCache.bg_llm_url = document.getElementById('bgLlmUrl').value.trim();
+  cfgCache.bg_llm_api_key = document.getElementById('bgLlmApiKey').value.trim();
+  cfgCache.bg_llm_model = document.getElementById('bgLlmModel').value.trim();
+  cfgCache.telegram_send_alerts = document.getElementById('tgAlerts').checked;
+  cfgCache.telegram_reply_mode = document.getElementById('tgReplyMode').value;
+  cfgCache.voice_provider = document.getElementById('voiceProvider').value || 'gemini';
+  cfgCache.tts_provider = document.getElementById('ttsProvider').value || 'gemini';
+  cfgCache.silero_tts_url = document.getElementById('sileroUrl').value.trim() || 'http://127.0.0.1:8788';
+  cfgCache.silero_speaker = document.getElementById('sileroSpeaker').value || 'xenia';
+  cfgCache.telegram_voice_replies = (cfgCache.telegram_reply_mode === 'voice');
+  cfgCache.telegram_spontaneous_enabled = document.getElementById('tgSpontEn').checked;
+  cfgCache.nightmare_api_url = document.getElementById('nightmareUrl').value.trim();
+  cfgCache.nightmare_api_token = document.getElementById('nightmareToken').value.trim();
+  cfgCache.nightmare_model = document.getElementById('nightmareModel').value.trim() || 'absolutereality';
+  cfgCache.nightmare_steps = parseInt(document.getElementById('nightmareSteps').value, 10) || 20;
+  cfgCache.nightmare_cfg = parseFloat(document.getElementById('nightmareCfg').value) || 7.0;
+  cfgCache.nightmare_selfie_prompt = document.getElementById('nightmareSelfiePrompt').value.trim();
+  cfgCache.nightmare_negative_prompt = document.getElementById('nightmareNegPrompt').value.trim();
+  cfgCache.nightmare_live_circle_enabled = document.getElementById('nightmareLiveCircle').checked;
+  cfgCache.nightmare_circle_flow = document.getElementById('nightmareCircleFlow').value.trim() || 'saved:circle';
+  cfgCache.nightmare_selfie_klein_enabled = document.getElementById('nightmareSelfieKleinEnabled').checked;
+  cfgCache.nightmare_selfie_klein_upscale = document.getElementById('nightmareSelfieKleinUpscale').checked;
+  cfgCache.nightmare_upscaler = document.getElementById('nightmareUpscaler').value || 'upscaler_realistic';
+  cfgCache.nightmare_upscale_scale = document.getElementById('nightmareUpscaleScale').value || '2x';
+  cfgCache.nightmare_selfie_klein_model = document.getElementById('nightmareSelfieKleinModel').value.trim() || 'flux2_klein_4b';
+  cfgCache.nightmare_selfie_klein_size = parseInt(document.getElementById('nightmareSelfieKleinSize').value, 10) || 512;
+  cfgCache.nightmare_selfie_klein_steps = parseInt(document.getElementById('nightmareSelfieKleinSteps').value, 10) || 4;
+  cfgCache.nightmare_selfie_ref_path = document.getElementById('nightmareSelfieRefPath').value.trim();
+  cfgCache.facefusion_api_url = document.getElementById('facefusionUrl').value.trim();
+  cfgCache.facefusion_lipsync_circles = document.getElementById('facefusionCircles').checked;
+  cfgCache.facefusion_circle_mode = document.getElementById('facefusionMode').value || 'animate_driver';
+  cfgCache.tuya_access_id = (document.getElementById('tuyaAccessId')?.value || '').trim();
+  cfgCache.tuya_access_secret = (document.getElementById('tuyaAccessSecret')?.value || '').trim();
+  cfgCache.tuya_region = document.getElementById('tuyaRegion')?.value || 'eu';
+  cfgCache.tuya_uid = (document.getElementById('tuyaUid')?.value || '').trim();
+  cfgCache.tuya_notify_telegram = !!document.getElementById('tuyaNotifyTg')?.checked;
+  cfgCache.userside_url = (document.getElementById('usUrl')?.value || 'http://us.msh.zp.ua').trim();
+  cfgCache.userside_api_key = (document.getElementById('usKey')?.value || '').trim();
+  cfgCache.userside_employee_filter = (document.getElementById('usEmp')?.value || '').trim();
+  cfgCache.userside_poll_secs = parseInt(document.getElementById('usPoll')?.value || '60', 10) || 60;
+  cfgCache.userside_enabled = !!document.getElementById('usEnabled')?.checked;
+  cfgCache.userside_sync_power_to_tasks = !!document.getElementById('usSyncPower')?.checked;
+  cfgCache.userside_web_login = (document.getElementById('usWebLogin')?.value || '').trim();
+  cfgCache.userside_web_password = (document.getElementById('usWebPass')?.value || '').trim();
+  cfgCache.userside_notepad_sync = !!document.getElementById('usNotepadSync')?.checked;
+  cfgCache.tg_mtproto_api_id = parseInt(document.getElementById('tgMtApiId')?.value || '0', 10) || 0;
+  cfgCache.tg_mtproto_api_hash = (document.getElementById('tgMtApiHash')?.value || '').trim();
+  cfgCache.nightmare_circle_prompt = document.getElementById('nightmareCirclePrompt').value.trim();
+  cfgCache.nightmare_circle_negative_prompt = document.getElementById('nightmareCircleNegPrompt').value.trim();
+  cfgCache.auto_memory_enabled = document.getElementById('autoMemEn').checked;
+  cfgCache.auto_memory_model = document.getElementById('autoMemModel').value.trim() || 'gemini-3.5-flash-lite';
+  cfgCache.proactive_morning_enabled = document.getElementById('proMorningEn').checked;
+  cfgCache.proactive_morning_time = document.getElementById('proMorningTime').value.trim() || '09:00';
+  cfgCache.proactive_pc_alerts = document.getElementById('proPcEn').checked;
+  cfgCache.living_personality_enabled = document.getElementById('livingEn').checked;
+
+  const r = await fetch('/api/config', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(cfgCache)
+  });
+  const res = await r.json();
+  const msgTxt = res.ok ? 'Сохранено!' : ('Ошибка: ' + res.error);
+  document.getElementById('saveMsg').textContent = msgTxt;
+  const tgEl = document.getElementById('saveTgMsg');
+  if (tgEl) tgEl.textContent = msgTxt;
+  setTimeout(() => {
+    document.getElementById('saveMsg').textContent = '';
+    if (tgEl) tgEl.textContent = '';
+  }, 2500);
+}
+
+async function loadDiary() {
+  const r = await fetch('/api/diary');
+  const d = await r.json();
+  const entries = (d.entries || []).slice().reverse();
+  document.getElementById('diaryList').innerHTML = entries.map(e =>
+    `<div class="mem-item"><span><b style="color:var(--cyan);">[${e.time}]</b> ${e.text}</span></div>`
+  ).join('') || '<div style="font-size:12px;color:var(--muted);">Дневник пока пуст — появится после первого диалога</div>';
+}
+
+async function clearDiary() {
+  await fetch('/api/diary', { method: 'DELETE' });
+  loadDiary();
+}
+
+async function loadMemory() {
+  const r = await fetch('/api/memory');
+  const d = await r.json();
+  document.getElementById('memList').innerHTML = (d.facts || []).map(f =>
+    `<div class="mem-item"><span>${f.fact}</span><button class="sec" style="padding:3px 8px;" onclick="delMem('${f.id}')">×</button></div>`
+  ).join('') || '<div style="font-size:12px;color:var(--muted);">Память пока пуста</div>';
+}
+
+function toggleTgProvider() {
+  const p = document.getElementById('tgProvider').value;
+  document.getElementById('tgGeminiBox').style.display = p === 'gemini' ? 'block' : 'none';
+  document.getElementById('tgNvidiaBox').style.display = p === 'nvidia' ? 'block' : 'none';
+  document.getElementById('tgGalleryBox').style.display = p === 'gallery' ? 'block' : 'none';
+}
+
+async function testBgLlmApi(skipSave) {
+  if (!skipSave) await saveConfig();
+  const st = document.getElementById('bgLlmStatus');
+  if (!document.getElementById('bgLlmUrl').value.trim()) {
+    st.textContent = 'Не задан — фоновые задачи идут на основной узел.';
+    return;
+  }
+  st.textContent = 'Проверяю фоновый LLM-узел...';
+  try {
+    const r = await fetch('/api/bg_llm/health');
+    const d = await r.json();
+    if (!d.ok) {
+      st.textContent = 'Ошибка: ' + (d.error || 'нет ответа');
+      return;
+    }
+    const sel = document.getElementById('bgLlmModelSelect');
+    const cur = document.getElementById('bgLlmModel').value.trim();
+    const list = d.available_models || [];
+    sel.innerHTML = '<option value="">Авто (активная модель сервера)</option>' +
+      list.map(m => `<option value="${m}"${m===cur?' selected':''}>${m}</option>`).join('');
+    st.textContent = `OK (${d.backend || 'openai-api'}) • моделей: ${list.length}` + (d.loaded_model ? ` • активна: ${d.loaded_model}` : '');
+  } catch (e) {
+    st.textContent = 'Ошибка сети: ' + e;
+  }
+}
+
+async function testGalleryApi(skipSave) {
+  if (!skipSave) await saveConfig();
+  const st = document.getElementById('galleryStatus');
+  st.textContent = 'Проверяю AI Edge Gallery API на телефоне...';
+  try {
+    const r = await fetch('/api/gallery/health');
+    const d = await r.json();
+    if (!d.ok) {
+      st.textContent = 'Ошибка: ' + (d.error || 'нет ответа');
+      return;
+    }
+    const sel = document.getElementById('galleryModelSelect');
+    const cur = document.getElementById('galleryModel').value.trim();
+    const list = d.available_models || [];
+    sel.innerHTML = '<option value="">Авто (Gemma 4 E4B)</option>' +
+      list.map(m => `<option value="${m}"${m===cur?' selected':''}>${m}</option>`).join('');
+    st.textContent = `OK (${d.backend || 'gpu'}) • моделей: ${list.length}` + (d.loaded_model ? ` • активна: ${d.loaded_model}` : '');
+  } catch (e) {
+    st.textContent = 'Ошибка сети: ' + e;
+  }
+}
+
+function toggleVoiceProvider() {
+  const isLocal = document.getElementById('voiceProvider').value === 'local';
+  document.getElementById('sttTestBtn').style.display = isLocal ? 'inline-block' : 'none';
+  document.getElementById('sttStatus').style.display = isLocal ? 'block' : 'none';
+}
+
+async function testSttApi() {
+  const st = document.getElementById('sttStatus');
+  st.textContent = 'Проверяю GigaAM v2 ONNX STT...';
+  try {
+    const r = await fetch('/api/stt/health');
+    const d = await r.json();
+    if (d.mode === 'gigaam-v2-onnx' && d.ok) {
+      st.textContent = `OK (100% оффлайн GigaAM v2 ONNX • ORT ${d.ort_version || ''})`;
+    } else if (d.mode === 'gemini-flash-fallback') {
+      st.textContent = 'Фолбэк: Gemini Flash STT (положи v2_ctc.int8.onnx в C:\\mcp\\ для 100% оффлайна)';
+    } else {
+      st.textContent = 'Ошибка STT: ' + (d.error || 'нет модели');
+    }
+  } catch (e) {
+    st.textContent = 'Ошибка сети: ' + e;
+  }
+}
+
+function toggleTtsProvider() {
+  const isSilero = document.getElementById('ttsProvider').value === 'silero';
+  document.getElementById('sileroBox').style.display = isSilero ? 'block' : 'none';
+}
+
+async function testSileroApi(skipSave) {
+  if (!skipSave) await saveConfig();
+  const st = document.getElementById('sileroStatus');
+  st.textContent = 'Проверяю локальный Silero TTS...';
+  try {
+    const r = await fetch('/api/silero/health');
+    const d = await r.json();
+    if (!d.ok) {
+      st.textContent = 'Ошибка: ' + (d.error || 'сервер не запущен');
+      return;
+    }
+    st.textContent = d.mode === 'native-onnx' ? `OK (Native ONNX • ORT ${d.ort_version || ''}) • ударений: ${d.stress_dict || 0} • голосов: ${(d.speakers || []).length}` : `OK • модель: ${d.model || 'v5_5_ru.pt'} • голосов: ${(d.speakers || []).length}`;
+  } catch (e) {
+    st.textContent = 'Ошибка сети: ' + e;
+  }
+}
+
+async function unloadGalleryGpu() {
+  const st = document.getElementById('galleryStatus');
+  st.textContent = 'Выгружаю модель из GPU...';
+  try {
+    const r = await fetch('/api/gallery/unload', { method: 'POST' });
+    const d = await r.json();
+    st.textContent = d.ok ? 'GPU/RAM очищены (модель выгружена)' : ('Ошибка: ' + (d.error || 'fail'));
+  } catch (e) {
+    st.textContent = 'Ошибка: ' + e;
+  }
+}
+
+async function loadNvidiaModels(skipSave) {
+  if (!skipSave) await saveConfig();
+  const st = document.getElementById('nvStatus');
+  st.textContent = 'Загружаю free endpoints с build.nvidia.com...';
+  try {
+    const r = await fetch('/api/nvidia/models');
+    const d = await r.json();
+    const sel = document.getElementById('nvModelSelect');
+    const cur = document.getElementById('nvModel').value.trim();
+    const list = d.models || [];
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    sel.innerHTML = list.map(m => `<option value="${m}">${m}</option>`).join('');
+    if (cur) sel.value = cur;
+    else if (list.length) { sel.value = list[0]; document.getElementById('nvModel').value = list[0]; }
+    st.textContent = d.live
+      ? `Загружено ${d.count} моделей с build.nvidia.com`
+      : `Базовый список (${d.count} моделей)`;
+  } catch (e) {
+    st.textContent = 'Ошибка загрузки: ' + e;
+  }
+}
+
+async function testChannel() {
+  await saveConfig();
+  const st = document.getElementById('tgChanStatus');
+  st.textContent = 'Проверяю последний пост канала...';
+  try {
+    const r = await fetch('/api/channel/test', { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) {
+      st.textContent = 'Ошибка: ' + (d.error || 'неизвестно');
+    } else if (d.is_threat) {
+      st.textContent = 'Угроза (озвучено): ' + d.summary;
+    } else {
+      st.textContent = 'Последний пост #' + d.post_id + ' пропущен (не угроза): ' + (d.post_preview || '').slice(0, 90) + '...';
+    }
+  } catch (e) {
+    st.textContent = 'Ошибка: ' + e;
+  }
+}
+
+async function testMorning() {
+  await fetch('/api/proactive/morning', { method: 'POST' });
+}
+
+async function addMem() {
+  const el = document.getElementById('newFact');
+  if (!el.value.trim()) return;
+  await fetch('/api/memory', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({fact:el.value}) });
+  el.value = '';
+  loadMemory();
+loadDiary();
+}
+
+async function delMem(id) {
+  await fetch('/api/memory/' + encodeURIComponent(id), { method:'DELETE' });
+  loadMemory();
+}
+
+async function syncUserSideNotepad() {
+  const st = document.getElementById('usStatus');
+  if (st) st.textContent = '⏳ Обновляю Блокнот UserSide...';
+  try {
+    await saveConfig();
+    const r = await fetch('/api/userside/notepad_sync', { method: 'POST' });
+    const d = await r.json();
+    if (st) st.textContent = d.ok ? ('✅ ' + d.message) : ('❌ ' + (d.error || 'Ошибка'));
+  } catch (e) {
+    if (st) st.textContent = '❌ ' + e;
+  }
+}
+
+async function testUserSide() {
+  const st = document.getElementById('usStatus');
+  if (st) st.textContent = 'Сохраняю и проверяю подключение к UserSide...';
+  await saveConfig();
+  try {
+    const r = await fetch('/api/userside/test', { method: 'POST' });
+    const d = await r.json();
+    if (st) st.textContent = d.ok ? ('✅ ' + d.message) : ('❌ ' + (d.error || 'Ошибка'));
+  } catch (e) {
+    if (st) st.textContent = '❌ Ошибка сети: ' + e;
+  }
+}
+
+async function playMusic() {
+  const q = document.getElementById('musicQuery').value.trim();
+  if (!q) return;
+  document.getElementById('nowPlaying').textContent = 'Ищу через yt-dlp...';
+  const r = await fetch('/api/music/play', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:q}) });
+  const d = await r.json();
+  document.getElementById('nowPlaying').textContent = d.ok ? ('Играет: ' + d.title) : ('Ошибка: ' + d.error);
+}
+
+async function stopMusic() {
+  await fetch('/api/music/stop', { method:'POST' });
+  document.getElementById('nowPlaying').textContent = '';
+}
+async function nextMusic() {
+  document.getElementById('nowPlaying').textContent = 'Переключаю на следующий трек...';
+  const r = await fetch('/api/music/next', { method:'POST' });
+  const d = await r.json();
+  document.getElementById('nowPlaying').textContent = d.ok ? ('Играет: ' + d.title) : (d.error || '');
+}
+
+async function testAlert(active) {
+  await fetch('/api/alert/test', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({active}) });
+}
+
+async function setEmo(emotion) {
+  await fetch('/api/device/emotion', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({emotion}) });
+}
+
+async function setSkin(skin) {
+  await fetch('/api/device/skin', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({skin}) });
+}
+
+async function setActivity(activity) {
+  await fetch('/api/device/activity', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({activity}) });
+}
+
+async function setDjConfig() {
+  const enabled = document.getElementById('djToggle').checked;
+  const sensitivity = parseFloat(document.getElementById('djSens').value);
+  await fetch('/api/dj', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled, sensitivity}) });
+}
+
+async function setWeatherMode(mode) {
+  const r = await fetch('/api/weather', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({mode}) });
+  const d = await r.json();
+  if (d.weather) updateWeatherLabel(d.weather);
+}
+
+function updateWeatherLabel(w) {
+  const el = document.getElementById('weatherInfo');
+  if (!el || !w) return;
+  const sign = w.temp_c > 0 ? '+' : '';
+  const modeTag = w.mode === 'auto' ? w.cond : (w.mode + ' (тест)');
+  el.textContent = `${w.city}: ${sign}${w.temp_c}°C, ${modeTag}`;
+}
+
+async function setCopilot() {
+  const enabled = document.getElementById('copilotEn').checked;
+  const interval_ms = parseInt(document.getElementById('copilotFps').value, 10) || 2000;
+  await fetch('/api/copilot', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled, interval_ms}) });
+}
+
+async function testNightmareApi() {
+  await saveConfig();
+  const box = document.getElementById('nightmareStatus');
+  box.style.color = '#9eb3d6';
+  box.textContent = 'Проверяю связь с телефоном...';
+  try {
+    const r = await fetch('/api/nightmare/test');
+    const j = await r.json();
+    if (j.ok) {
+      box.style.color = 'var(--green)';
+      const mods = (j.models && j.models.length) ? (' | Модели: ' + j.models.join(', ')) : (j.models_error ? (' | ' + j.models_error) : '');
+      box.textContent = '✅ Телефон на связи!' + mods;
+    } else {
+      box.style.color = 'var(--pink)';
+      box.textContent = '❌ ' + (j.error || 'Нет ответа');
+    }
+  } catch (e) {
+    box.style.color = 'var(--pink)';
+    box.textContent = '❌ Ошибка запроса: ' + e;
+  }
+}
+
+async function testLlmHubVideoApi() {
+  await saveConfig();
+  const box = document.getElementById('llmhubVideoStatus');
+  box.style.color = '#9eb3d6';
+  box.textContent = 'Проверяю LLM Hub Video API...';
+  try {
+    const r = await fetch('/api/llmhub_video/test');
+    const j = await r.json();
+    if (j.ok) {
+      box.style.color = 'var(--green)';
+      const mods = (j.downloaded_models && j.downloaded_models.length) ? (' | Модели: ' + j.downloaded_models.join(', ')) : '';
+      box.textContent = '✅ LLM Hub Video API на связи! Статус: ' + (j.status || 'idle') + mods;
+    } else {
+      box.style.color = 'var(--pink)';
+      box.textContent = '❌ ' + (j.error || 'Нет ответа');
+    }
+  } catch (e) {
+    box.style.color = 'var(--pink)';
+    box.textContent = '❌ Ошибка запроса: ' + e;
+  }
+}
+
+async function generatePetClip() {
+  await saveConfig();
+  const slot = document.getElementById('petClipSlot').value;
+  const action = document.getElementById('petClipAction').value.trim();
+  const btn = document.getElementById('petClipBtn');
+  const box = document.getElementById('petClipStatus');
+  btn.disabled = true;
+  box.style.color = '#9eb3d6';
+  box.textContent = '⏳ Генерирую клип (' + slot + ') на NPU телефона (~40 сек)...';
+  try {
+    const r = await fetch('/api/llmhub_video/pet_clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot, action })
+    });
+    const j = await r.json();
+    if (j.ok) {
+      box.style.color = 'var(--green)';
+      box.textContent = '✅ Готово! Сохранён в C:\\mcp\\clips\\' + j.file;
+    } else {
+      box.style.color = 'var(--pink)';
+      box.textContent = '❌ ' + (j.error || 'Ошибка генерации');
+    }
+  } catch (e) {
+    box.style.color = 'var(--pink)';
+    box.textContent = '❌ Ошибка запроса: ' + e;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function testFaceFusionApi() {
+  await saveConfig();
+  const box = document.getElementById('facefusionStatus');
+  box.style.color = '#9eb3d6';
+  box.textContent = 'Проверяю FaceFusion Mobile API...';
+  try {
+    const r = await fetch('/api/facefusion/test');
+    const j = await r.json();
+    if (j.ok) {
+      box.style.color = 'var(--green)';
+      const tier = j.tier ? (' | NPU: ' + j.tier) : '';
+      const miss = (j.missing && j.missing.length) ? (' | Нет моделей: ' + j.missing.join(', ')) : ' | Все модели готовы';
+      box.textContent = '✅ FaceFusion API на связи!' + tier + miss;
+    } else {
+      box.style.color = 'var(--pink)';
+      box.textContent = '❌ ' + (j.error || 'Нет ответа');
+    }
+  } catch (e) {
+    box.style.color = 'var(--pink)';
+    box.textContent = '❌ Ошибка запроса: ' + e;
+  }
+}
+
+async function testTgSpontaneous() {
+  await fetch('/api/telegram/spontaneous', { method:'POST' });
+}
+
+async function testLiving() {
+  await fetch('/api/proactive/living', { method:'POST' });
+}
+
+async function uploadOta() {
+  const inp = document.getElementById('otaFile');
+  const st = document.getElementById('otaStatus');
+  if (!inp.files || !inp.files.length) { st.textContent = 'Выбери .bin файл прошивки (sophia-p4-v3-ota.bin или _ota.bin)'; return; }
+  const file = inp.files[0];
+  st.textContent = 'Загружаю прошивку и запускаю OTA на плате...';
+  try {
+    const r = await fetch('/api/ota/upload', { method:'POST', body: file });
+    const d = await r.json();
+    st.textContent = d.ok
+      ? `OTA запущено (${(d.size/1048576).toFixed(2)} МБ) — смотри прогресс на экране платы!`
+      : ('Ошибка: ' + (d.error || 'неизвестно'));
+  } catch (e) {
+    st.textContent = 'Ошибка: ' + e;
+  }
+}
+
+async function setDisplay(brightness, night_mode) {
+  const body = {};
+  if (brightness !== null) body.brightness = parseInt(brightness, 10);
+  if (night_mode !== null) body.night_mode = night_mode;
+  await fetch('/api/device/display', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+}
+
+async function pollTelemetry() {
+  try {
+    const r = await fetch('/api/telemetry');
+    if (!r.ok) return;
+    const t = await r.json();
+    const el = document.getElementById('telBadge');
+    if (el) {
+      el.textContent = `⚡ LLM: ${t.avg_llm_ms || 0} мс · KV: ${t.kv_hit_rate_pct || 0}% · Fast: ${t.fast_path_hits || 0}`;
+    }
+  } catch (_) {}
+}
+
+async function pollStatus() {
+  pollTelemetry();
+  try {
+    const r = await fetch('/api/status');
+    const s = await r.json();
+
+    const ab = document.getElementById('alertBadge');
+    ab.className = 'badge ' + (s.alert.active ? 'warn' : 'ok');
+    ab.textContent = s.alert.active ? ('ТРИВОГА: ' + s.alert.region) : ('Спокойно: ' + s.alert.region);
+    document.getElementById('alertInfo').textContent =
+      `Источник: ${s.alert.source} | Проверка: ${s.alert.last_check || '—'}` +
+      (s.alert.last_error ? ` | Ошибка: ${s.alert.last_error}` : '');
+
+    document.getElementById('devBadge').textContent = 'Устройств: ' + s.devices.length;
+    document.getElementById('devList').innerHTML = s.devices.length
+      ? s.devices.map(d => `<div>• <b>${d.name}</b> (${d.ip}) — ${d.emotion} | ${d.sd_ok ? '<b style="color:var(--green)">SD OK</b>' : 'без SD'} | скин: <b>${d.skin || 'default'}</b> | дела: <b>${d.activity || 'auto'}</b></div>`).join('')
+      : 'Нет подключённых плат (подключи AiKoder к ws://IP_ПК:8787/ws/device)';
+    if (s.devices.length) {
+      const allSkins = new Set(['default']);
+      s.devices.forEach(d => (d.skins || []).forEach(sk => allSkins.add(sk)));
+      const sr = document.getElementById('skinRow');
+      if (sr) {
+        const cur = s.devices[0].skin || 'default';
+        sr.innerHTML = Array.from(allSkins).map(sk =>
+          `<button class="${sk === cur ? '' : 'sec'}" onclick="setSkin('${sk}')">${sk}</button>`
+        ).join('');
+      }
+    }
+
+    const ibEl = document.getElementById('ibStatus');
+    if (ibEl) ibEl.innerHTML = s.inbrowse_ok ? '<b style="color:var(--green)">OK</b>' : '<b style="color:var(--red)">НЕ НАЙДЕН</b>';
+    document.getElementById('musicDeps').innerHTML =
+      `yt-dlp: <b style="color:${s.music.yt_dlp_ok?'var(--green)':'var(--red)'}">${s.music.yt_dlp_ok?'OK':'НЕ НАЙДЕН'}</b> | ` +
+      `ffmpeg: <b style="color:${s.music.ffmpeg_ok?'var(--green)':'var(--red)'}">${s.music.ffmpeg_ok?'OK':'НЕ НАЙДЕН'}</b>`;
+    if (s.music.playing) {
+      document.getElementById('nowPlaying').textContent = 'Играет: ' + s.music.title;
+    } else {
+      document.getElementById('nowPlaying').textContent = '';
+    }
+
+    if (s.weather) updateWeatherLabel(s.weather);
+    if (s.living_mood) { const m = document.getElementById('moodVal'); if (m) m.textContent = s.living_mood; }
+    if (s.relationship) {
+      const rb = document.getElementById('relBadge');
+      if (rb) rb.textContent = `❤️ Близость: ${s.relationship.affection}/100 · ${s.relationship.vibe} · ${s.relationship.mood}`;
+    }
+    if (s.living_core) {
+      const lc = s.living_core;
+      const pb = document.getElementById('lcPauseBadge');
+      if (pb) pb.textContent = lc.pause_mode ? '🤫 Протокол Паузы' : `Цикл д.${lc.bio_cycle_day}/28${lc.melancholia ? ' · 🌧 меланхолия' : ''}`;
+      const bars = document.getElementById('lcBars');
+      if (bars && lc.hormones) {
+        bars.innerHTML =
+          `<span>💗 Окситоцин: <b>${Math.round(lc.hormones.oxytocin)}%</b></span>` +
+          `<span>⚡ Энергия: <b>${Math.round(lc.energy)}%</b></span>` +
+          `<span>🔥 Кортизол: <b>${Math.round(lc.hormones.cortisol)}%</b></span>` +
+          `<span>💤 Скука: <b>${Math.round(lc.boredom)}%</b></span>` +
+          `<span>🚀 Адреналин: <b>${Math.round(lc.hormones.adrenaline)}%</b></span>` +
+          `<span>🛡 Достоинство: <b>${Math.round(lc.dignity_score)}%</b></span>`;
+      }
+      const meta = document.getElementById('lcMeta');
+      if (meta && lc.ego && lc.ocean) {
+        const locMap = { home: '🏠 дома', work: '🛠 на работе', outside: '🚗 в дороге', unknown: '❓ неизв.' };
+        let vitalsLine = '';
+        if (lc.vitals && lc.vitals.updated_unix > 0) {
+          const vp = [];
+          if (lc.vitals.heart_rate) vp.push(`❤️ ${lc.vitals.heart_rate} уд/м`);
+          if (lc.vitals.spo2) vp.push(`🫁 ${lc.vitals.spo2}%`);
+          if (lc.vitals.steps !== null && lc.vitals.steps !== undefined) vp.push(`👟 ${lc.vitals.steps}`);
+          if (lc.vitals.sleep_hours !== null && lc.vitals.sleep_hours !== undefined) vp.push(`😴 ${Number(lc.vitals.sleep_hours).toFixed(1)} ч`);
+          if (lc.vitals.is_sleeping) vp.push('💤 спит');
+          const ageM = Math.max(0, Math.floor((Date.now()/1000 - lc.vitals.updated_unix)/60));
+          if (vp.length) vitalsLine = `⌚ Часы: <b>${vp.join(' · ')}</b> <span style="opacity:.7">(${ageM} мин назад)</span><br>`;
+        }
+        meta.innerHTML =
+          `📍 Саша: <b>${locMap[lc.user_location] || lc.user_location}</b> (${lc.user_mood}) · Занятие: <b>${lc.current_routine}</b><br>` +
+          vitalsLine +
+          `🧠 Эго: A=${lc.ego.arousal.toFixed(2)} V=${lc.ego.valence.toFixed(2)} F=${lc.ego.focus.toFixed(2)} · VFE=${lc.vfe.toFixed(2)} · Щит: ${lc.resonance_echo_nodes} · 🕸 Граф: ${s.knowledge_graph_count || 0} · HiMem: ${(lc.himem_anchors||[]).length} · EMM: ${(lc.emm_flashbacks||[]).length}<br>` +
+          `❤️ CRP: ${lc.resonance_field ? Math.round(lc.resonance_field.sanya_pulse) + '/' + Math.round(lc.resonance_field.sophia_pulse) + ' уд/м (' + Math.round(lc.resonance_field.coherence * 100) + '%)' : '—'} · 🧠 Критик: <b>${lc.audit_mode ? 'ВКЛ' : 'выкл'}</b> (${lc.symfsm_audit_count || 0}/${lc.symfsm_repair_count || 0})<br>` +
+          (lc.last_internal_thought ? `👁 Скрытая мысль: <i>${lc.last_internal_thought}</i><br>` : '') +
+          `💭 DMN: <i>${lc.dmn_thought || '—'}</i>` +
+          (lc.last_dream ? `<br>🌙 Сон: <i>${lc.last_dream}</i>` : '') +
+          (lc.daily_jungian_insight ? `<br>🔮 Инсайт сна: <i>${lc.daily_jungian_insight}</i>` : '') +
+          `<br>📌 Гештальты: ${(lc.open_loops||[]).filter(l=>!l.resolved).length} · 📘 Плейбуки: ${(lc.playbooks||[]).length} · ⚠️ Грабли: ${(lc.failed_lessons||[]).length} · 🗒 Быт: ${(lc.everyday_snippets||[]).length} · 🎯 Прогнозы: ${lc.prediction_hits||0}/${lc.prediction_total||0}` +
+          (lc.daily_arc && lc.daily_arc.goals && lc.daily_arc.goals.length ? `<br>📅 День: <i>${lc.daily_arc.goals.map(g=>g.title).join(' · ')}</i>` : '') +
+          (lc.research_notes && lc.research_notes.length ? `<br>🔬 Исслед.: <i>${lc.research_notes[lc.research_notes.length-1].topic}</i>` : '') +
+          (lc.wishlist && lc.wishlist.length ? `<br>🪞 Не хватает (${lc.wishlist.length}): <i>${lc.wishlist[lc.wishlist.length-1].desire}</i>` : '');
+      }
+      const sab = document.getElementById('selfArchBox');
+      if (sab && s.self_arch) {
+        const sa = s.self_arch;
+        const drafts = [];
+        (sa.rules || []).forEach(r => { if (r.status === 'draft') drafts.push({id: r.id, tag: 'Правило', name: r.name, note: r.reason}); });
+        (sa.modules || []).forEach(m => {
+          if (m.status === 'draft') drafts.push({id: m.id, tag: 'Модуль', name: m.name, note: m.reason});
+          else if (m.pending_evolution_json) drafts.push({id: m.id, tag: 'Патч v'+(m.version+1), name: m.name, note: m.pending_evolution_note});
+        });
+        (sa.brick_requests || []).forEach(b => {
+          if (b.status === 'draft') drafts.push({id: b.id, tag: '🧱 Кирпичик', name: b.brick_name, note: b.what_it_does + ' — ' + b.why_sophia_wants_it});
+        });
+        const activeCnt = (sa.rules||[]).filter(r=>r.status==='approved').length + (sa.modules||[]).filter(m=>m.status==='approved').length;
+        const bricksBacklog = (sa.brick_requests||[]).filter(b=>b.status==='approved').length;
+        const bricksBuilt = (sa.brick_requests||[]).filter(b=>b.status==='implemented').length;
+        let html = `🧬 Самоархитектура: активных <b>${activeCnt}</b> · черновиков <b>${drafts.length}</b> · 🧱 бэклог <b>${bricksBacklog}</b> · ✅ встроено <b>${bricksBuilt}</b>`;
+        drafts.forEach(d => {
+          html += `<div style="margin-top:4px;padding:5px 7px;background:rgba(90,130,255,0.12);border-radius:6px;">` +
+            `<b>#${d.id} [${d.tag}] ${d.name}</b><br><span style="color:#a9bee6;">${d.note}</span><br>` +
+            `<button type="button" style="padding:2px 7px;font-size:10.5px;margin-top:4px;" onclick="saDecide(${d.id},'approve')">✅ Одобрить</button> ` +
+            `<button type="button" class="sec" style="padding:2px 7px;font-size:10.5px;margin-top:4px;" onclick="saDecide(${d.id},'reject')">❌ Отклонить</button>` +
+            `</div>`;
+        });
+        sab.innerHTML = html;
+      }
+    }
+    const wt = document.getElementById('watchTogEn');
+    if (wt && typeof s.watch_together_enabled === 'boolean') wt.checked = s.watch_together_enabled;
+    const camImg = document.getElementById('p4CamPreview');
+    const camMeta = document.getElementById('p4CamMeta');
+    const camDesc = document.getElementById('p4CamDesc');
+    if (camMeta) {
+      if (s.device_cam_frames > 0) {
+        const ageSec = s.device_cam_age_ms != null ? (s.device_cam_age_ms / 1000).toFixed(1) : '?';
+        camMeta.textContent = (s.device_cam_active ? '🟢 LIVE' : '🟡 Пауза') + ' • кадров: ' + s.device_cam_frames + ' • ' + ageSec + 'с назад';
+        if (camImg) {
+          camImg.style.display = 'block';
+          if (s.device_cam_active || !camImg.dataset.loaded) {
+            camImg.src = '/api/camera/latest.jpg?t=' + Date.now();
+            camImg.dataset.loaded = '1';
+          }
+        }
+      } else {
+        camMeta.textContent = 'Ожидание кадра (нажми CAM на экране P4)';
+      }
+      if (camDesc && s.device_cam_last_desc) camDesc.textContent = s.device_cam_last_desc;
+    }
+    const wi = document.getElementById('watchTogInt');
+    if (wi && s.watch_together_interval_sec && document.activeElement !== wi) wi.value = String(s.watch_together_interval_sec);
+    const sb = document.getElementById('skyLevelBadge');
+    if (sb && s.latest_threat && s.latest_threat.id > 0) {
+      const sev = s.latest_threat.severity || 'critical';
+      const z = s.latest_threat.zone || '';
+      const sum = (s.latest_threat.summary || '').slice(0, 110);
+      if (sev === 'clear') {
+        sb.style.color = '#64f5a8';
+        sb.style.background = 'rgba(40,180,100,0.14)';
+        sb.textContent = '🟢 ' + (z || 'Чисто') + ': ' + sum;
+      } else if (sev === 'warning') {
+        sb.style.color = '#ffd65c';
+        sb.style.background = 'rgba(255,204,48,0.14)';
+        sb.textContent = '🟡 ' + (z || 'Область') + ': ' + sum;
+      } else {
+        sb.style.color = '#ff7b89';
+        sb.style.background = 'rgba(255,58,74,0.16)';
+        sb.textContent = '🔴 ' + (z || 'Город') + ': ' + sum;
+      }
+    }
+    const lj = document.getElementById('lifeJournalBox');
+    if (lj && s.life_journal && Array.isArray(s.life_journal.beats)) {
+      if (s.life_journal.beats.length === 0) {
+        lj.textContent = '📓 День Софии только начался...';
+      } else {
+        lj.innerHTML = '<b>📓 Сюжет дня Софии:</b><br>' + s.life_journal.beats.slice(-4).map(b => `• <code>${b.time}</code> — ${b.text}`).join('<br>');
+      }
+    }
+    if (typeof s.screen_copilot_enabled === 'boolean') { const c = document.getElementById('copilotEn'); if (c) c.checked = s.screen_copilot_enabled; }
+
+    const lb = document.getElementById('logBox');
+    lb.innerHTML = (s.logs || []).map(l =>
+      `<div class="log-line log-${l.kind}">[${l.time}] ${l.text}</div>`
+    ).join('');
+    lb.scrollTop = lb.scrollHeight;
+  } catch (e) {}
+}
+
+loadConfig();
+loadMemory();
+let tuyaDevicesCache = [];
+
+function renderTuyaDevicesList(devices, sourceLabel) {
+  const st = document.getElementById('tuyaStatus');
+  tuyaDevicesCache = devices || [];
+  const lanCount = tuyaDevicesCache.filter(x => x.lan_ready).length;
+  if (st) st.innerHTML = `<span style="color:var(--green);">${sourceLabel} · устройств: ${tuyaDevicesCache.length} (LAN: ${lanCount})</span>`;
+  const list = document.getElementById('tuyaDevList');
+  const optsHtml = tuyaDevicesCache.length
+    ? tuyaDevicesCache.map(dev => `<option value="${dev.id}" data-name="${dev.name.replace(/"/g,'&quot;')}" data-dp="${dev.switch_code}">${dev.name} (${dev.online ? 'онлайн' : 'офлайн'})</option>`).join('')
+    : '<option value="">Нет устройств</option>';
+  const sel = document.getElementById('tuyaRuleDev');
+  if (sel) sel.innerHTML = optsHtml;
+  const csel = document.getElementById('tuyaCycleDev');
+  if (csel) {
+    csel.innerHTML = optsHtml;
+    const djiDev = tuyaDevicesCache.find(dev => (dev.name || '').toLowerCase().includes('dji'));
+    if (djiDev) csel.value = djiDev.id;
+  }
+  if (list) {
+    list.innerHTML = tuyaDevicesCache.map(dev => {
+      const badge = !dev.online
+        ? '<span style="color:var(--red);">🔴 офлайн</span>'
+        : (dev.is_on === true ? '<span style="color:var(--green);">🟢 ВКЛ</span>' : '<span style="color:var(--muted);">⚪ ВЫКЛ</span>');
+      const lanTag = dev.lan_ready
+        ? `<span style="color:var(--cyan);font-size:11px;">[LAN v${dev.protocol_version || '3.3'} · ${dev.ip}]</span>`
+        : `<span style="color:var(--muted);font-size:11px;">[${dev.ip ? 'IP ' + dev.ip + ', ' : ''}${dev.local_key ? 'ключ OK' : 'нет ключа'}]</span>`;
+      const nextOn = dev.is_on !== true;
+      return `<div class="row" style="justify-content:space-between;background:rgba(255,255,255,0.04);padding:4px 8px;border-radius:6px;font-size:12px;gap:6px;">
+        <span><b>${dev.name}</b> · ${badge} ${lanTag}</span>
+        <span class="row" style="gap:4px;">
+          <button class="sec" style="padding:2px 6px;font-size:11px;" title="Задать IP / local_key вручную" onclick="editTuyaLocal('${dev.id}','${dev.name.replace(/'/g,"\'")}','${dev.ip || ''}','${dev.protocol_version || '3.3'}')">🔑</button>
+          <button class="sec" style="padding:2px 8px;font-size:11px;" onclick="toggleTuyaDevice('${dev.id}','${dev.switch_code}',${nextOn})">${nextOn ? 'Включить' : 'Выключить'}</button>
+        </span>
+      </div>`;
+    }).join('');
+  }
+}
+
+async function loadTuyaDevices() {
+  const st = document.getElementById('tuyaStatus');
+  if (st) st.textContent = 'Локальный опрос LAN...';
+  try {
+    const r = await fetch('/api/tuya/devices');
+    const d = await r.json();
+    if (!d.ok) {
+      if (st) st.innerHTML = `<span style="color:var(--red);">Ошибка: ${d.error || 'unknown'}</span>`;
+      return;
+    }
+    renderTuyaDevicesList(d.devices || [], 'LAN OK');
+  } catch (e) {
+    if (st) st.innerHTML = `<span style="color:var(--red);">Ошибка сети: ${e}</span>`;
+  }
+}
+
+async function syncTuyaCloud() {
+  const st = document.getElementById('tuyaStatus');
+  if (st) st.textContent = 'Загрузка local_key из Tuya Cloud...';
+  try {
+    const r = await fetch('/api/tuya/sync_cloud', { method: 'POST' });
+    const d = await r.json();
+    if (!d.ok) {
+      if (st) st.innerHTML = `<span style="color:var(--red);">Облако: ${d.error || 'unknown'}</span>`;
+      return;
+    }
+    renderTuyaDevicesList(d.devices || [], 'Ключи обновлены');
+  } catch (e) {
+    if (st) st.innerHTML = `<span style="color:var(--red);">Ошибка сети: ${e}</span>`;
+  }
+}
+
+async function editTuyaLocal(id, name, curIp, curVer) {
+  const ip = prompt(`LAN IP для «${name}» (${id}):`, curIp || '');
+  if (ip === null) return;
+  const key = prompt(`16-символьный local_key для «${name}» (оставь пустым, чтобы не менять):`, '');
+  if (key === null) return;
+  const ver = prompt('Версия протокола (3.3 / 3.4 / 3.5):', curVer || '3.3');
+  if (ver === null) return;
+  const r = await fetch('/api/tuya/local_device', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: id, name, ip: ip.trim(), local_key: key.trim(), version: ver.trim() })
+  });
+  const d = await r.json();
+  if (!d.ok) alert('Ошибка: ' + (d.error || 'unknown'));
+  else loadTuyaDevices();
+}
+
+async function toggleTuyaDevice(deviceId, dpCode, on) {
+  await fetch('/api/tuya/toggle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, dp_code: dpCode, on })
+  });
+  setTimeout(loadTuyaDevices, 700);
+}
+
+async function loadTuyaSchedules() {
+  try {
+    const r = await fetch('/api/tuya/schedules');
+    const d = await r.json();
+    renderTuyaCycles(d.cycles || [], d.now_unix);
+    const box = document.getElementById('tuyaRulesList');
+    if (!box) return;
+    const rules = d.rules || [];
+    if (!rules.length) {
+      box.innerHTML = '<div style="color:var(--muted);font-size:11.5px;">Пока нет правил. Добавь выше — София будет отслеживать и дожимать их после появления света.</div>';
+      return;
+    }
+    box.innerHTML = rules.map(rule => {
+      const act = rule.target_on ? '<b style="color:var(--green);">ВКЛ</b>' : '<b style="color:var(--pink);">ВЫКЛ</b>';
+      const daysTxt = (!rule.days || !rule.days.length) ? 'Ежедн.' : (rule.days.join(',') === '1,2,3,4,5' ? 'Будни' : 'Вых.');
+      const strictTxt = rule.strict_hold ? ' · 🔒жёстко' : '';
+      return `<div class="row" style="justify-content:space-between;background:rgba(255,255,255,0.04);padding:5px 8px;border-radius:6px;opacity:${rule.enabled ? 1 : 0.5};">
+        <div>
+          <code>${rule.time_hhmm}</code> <b>${rule.device_name}</b> → ${act} <span style="color:var(--muted);font-size:11px;">(${daysTxt}${strictTxt})</span>
+          <div style="font-size:11px;color:var(--muted);">${rule.last_status || 'Ожидает'}</div>
+        </div>
+        <div class="row" style="gap:4px;">
+          <button class="sec" style="padding:2px 7px;font-size:11px;" onclick="toggleTuyaRule('${rule.id}')">${rule.enabled ? 'Пауза' : 'Вкл'}</button>
+          <button class="sec" style="padding:2px 7px;font-size:11px;color:var(--red);" onclick="deleteTuyaRule('${rule.id}')">×</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (_) {}
+}
+
+async function addTuyaRule() {
+  const sel = document.getElementById('tuyaRuleDev');
+  const devId = sel ? sel.value : '';
+  if (!devId) { alert('Сначала нажми «Подтянуть устройства» и выбери устройство!'); return; }
+  const opt = sel.options[sel.selectedIndex];
+  const devName = opt?.getAttribute('data-name') || devId;
+  const dpCode = opt?.getAttribute('data-dp') || 'switch_1';
+  const timeHhmm = document.getElementById('tuyaRuleTime')?.value || '08:00';
+  const targetOn = (document.getElementById('tuyaRuleAction')?.value || 'on') === 'on';
+  const daysSel = document.getElementById('tuyaRuleDays')?.value || 'all';
+  const days = daysSel === 'work' ? [1,2,3,4,5] : (daysSel === 'wknd' ? [6,7] : []);
+  const strictHold = !!document.getElementById('tuyaRuleStrict')?.checked;
+
+  await fetch('/api/tuya/schedules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: devId, device_name: devName, dp_code: dpCode, time_hhmm: timeHhmm, target_on: targetOn, days, strict_hold: strictHold })
+  });
+  loadTuyaSchedules();
+}
+
+async function toggleTuyaRule(id) {
+  await fetch('/api/tuya/schedules/' + encodeURIComponent(id) + '/toggle', { method: 'POST' });
+  loadTuyaSchedules();
+}
+
+async function deleteTuyaRule(id) {
+  await fetch('/api/tuya/schedules/' + encodeURIComponent(id), { method: 'DELETE' });
+  loadTuyaSchedules();
+}
+
+function renderTuyaCycles(cycles, nowUnix) {
+  const cbox = document.getElementById('tuyaCyclesList');
+  if (!cbox) return;
+  if (!cycles || !cycles.length) {
+    cbox.innerHTML = '<span style="color:var(--muted);">Активных циклов нет. Выбери dji и нажми «+ Включить цикл».</span>';
+    return;
+  }
+  const now = nowUnix || Math.floor(Date.now() / 1000);
+  cbox.innerHTML = cycles.map(c => {
+    const phaseMins = c.phase_on ? c.on_mins : c.off_mins;
+    const remSec = Math.max(0, (c.phase_started_unix + phaseMins * 60) - now);
+    const remMin = Math.ceil(remSec / 60);
+    const curLabel = c.phase_on ? '🟢 ВКЛ' : '⚪ ВЫКЛ';
+    const nextLabel = c.phase_on ? 'ВЫКЛ' : 'ВКЛ';
+    const nameSafe = (c.device_name || '').replace(/</g, '&lt;');
+    const stSafe = (c.last_status || '').replace(/</g, '&lt;');
+    const hasMon = !!(c.monitor_url && c.monitor_url.trim());
+    const t = c.last_telemetry;
+    const modeHdr = hasMon
+      ? `<b>🔋 ${nameSafe}</b> • Guard ${c.min_pct || 40}%→${c.max_pct || 80}% (≤${c.max_temp_c || 43}°C)`
+      : `<b>🔄 ${nameSafe}</b> • ${c.on_mins}м ВКЛ / ${c.off_mins}м ВЫКЛ`;
+    const subLine = hasMon
+      ? `${curLabel} • ${stSafe}`
+      : `${curLabel} (до ${nextLabel} ~${remMin} мин) • ${stSafe}`;
+    const telHtml = t
+      ? `<div style="font-size:11px;color:#93c5fd;margin-top:2px;">⚡ ${t.battery_pct}% (${Number(t.battery_temp_c).toFixed(1)}°C) · CPU ${Number(t.cpu_temp_c).toFixed(1)}°C · RAM ${Number(t.ram_used_pct).toFixed(1)}% · Wi-Fi ${t.wifi_rssi_dbm}dBm · LLM ${t.llm_alive ? 'OK' : 'OFF'}</div>`
+      : '';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;opacity:${c.enabled ? 1 : 0.55};">
+      <div>
+        <div>${modeHdr}</div>
+        <div style="font-size:11px;color:var(--muted);">${subLine}</div>
+        ${telHtml}
+      </div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+        <button class="sec" style="padding:3px 7px;font-size:11px;" onclick="flipTuyaCycle('${c.id}')" title="Переключить фазу сейчас">${c.phase_on ? '→ ВЫКЛ' : '→ ВКЛ'}</button>
+        <button class="sec" style="padding:3px 7px;font-size:11px;" onclick="toggleTuyaCycle('${c.id}')">${c.enabled ? 'Пауза' : 'Старт'}</button>
+        <button class="sec" style="padding:3px 7px;font-size:11px;color:#ff6b6b;" onclick="deleteTuyaCycle('${c.id}')">×</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function addTuyaCycle() {
+  const sel = document.getElementById('tuyaCycleDev');
+  const opt = sel && sel.options[sel.selectedIndex];
+  const devId = sel ? sel.value : '';
+  if (!devId) return alert('Сначала нажми «Подтянуть устройства» и выбери розетку.');
+  const devName = opt?.getAttribute('data-name') || devId;
+  const dpCode = opt?.getAttribute('data-dp') || '';
+  const onMins = Math.max(5, parseInt(document.getElementById('tuyaCycleOn')?.value || '60', 10) || 60);
+  const offMins = Math.max(5, parseInt(document.getElementById('tuyaCycleOff')?.value || '180', 10) || 180);
+  const startOn = (document.getElementById('tuyaCycleStart')?.value || 'off') === 'on';
+  const monitorUrl = (document.getElementById('tuyaCycleMonUrl')?.value || '').trim();
+  const minPct = parseInt(document.getElementById('tuyaCycleMinPct')?.value || '40', 10) || 40;
+  const maxPct = parseInt(document.getElementById('tuyaCycleMaxPct')?.value || '80', 10) || 80;
+  const maxTempC = parseFloat(document.getElementById('tuyaCycleMaxTemp')?.value || '43') || 43.0;
+  await fetch('/api/tuya/cycles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: devId, device_name: devName, dp_code: dpCode, on_mins: onMins, off_mins: offMins, start_on: startOn, monitor_url: monitorUrl, min_pct: minPct, max_pct: maxPct, max_temp_c: maxTempC })
+  });
+  loadTuyaSchedules();
+}
+
+async function toggleTuyaCycle(id) {
+  await fetch('/api/tuya/cycles/' + encodeURIComponent(id) + '/toggle', { method: 'POST' });
+  loadTuyaSchedules();
+}
+
+async function flipTuyaCycle(id) {
+  await fetch('/api/tuya/cycles/' + encodeURIComponent(id) + '/flip', { method: 'POST' });
+  loadTuyaSchedules();
+}
+
+async function deleteTuyaCycle(id) {
+  await fetch('/api/tuya/cycles/' + encodeURIComponent(id), { method: 'DELETE' });
+  loadTuyaSchedules();
+}
+
+loadTuyaSchedules();
+setInterval(loadTuyaSchedules, 15000);
+
+pollStatus();
+setInterval(pollStatus, 2500);
+
+async function analyzeP4Camera() {
+  const d = document.getElementById('p4CamDesc');
+  if (d) d.textContent = 'Отправляю кадр в локальную Gemma Vision…';
+  try {
+    const r = await fetch('/api/camera/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ speak: true }) });
+    const j = await r.json();
+    if (d) d.textContent = j.ok ? j.description : ('Ошибка: ' + (j.error || 'unknown'));
+  } catch (e) {
+    if (d) d.textContent = 'Ошибка связи с хабом';
+  }
+}
+async function toggleWatchTogether() {
+  const en = document.getElementById('watchTogEn').checked;
+  const sec = parseInt((document.getElementById('watchTogInt') || {}).value || '45', 10);
+  await fetch('/api/watch_together', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled: en, interval_sec: sec }) });
+}
+async function testSkyLevel(sev) {
+  const kind = sev === 'clear' ? 'clear' : (sev === 'warning' ? 'recon' : 'shahed_jet');
+  await fetch('/api/threat/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ kind, severity: sev, count: 2 }) });
+  pollStatus();
+}
+async function launchDesktopPet() {
+  try {
+    const r = await fetch('/api/pet/launch', { method: 'POST' });
+    const d = await r.json();
+    alert(d.ok ? ('✅ ' + d.message) : ('⚠️ ' + (d.error || 'Не удалось запустить sophia-pet.exe')));
+  } catch {
+    alert('Ошибка связи с хабом');
+  }
+}
+async function triggerWatchNow() {
+  const r = await fetch('/api/watch_together', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ trigger_now: true }) });
+  const d = await r.json();
+  if (d.reply) alert('София: ' + d.reply);
+  else if (d.error) alert('Ошибка: ' + d.error);
+}
+async function saDecide(id, decision) {
+      try {
+        const r = await fetch('/api/self_arch/decision', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ id, decision })
+        });
+        const j = await r.json();
+        if (j.message) alert(j.message);
+        else if (j.error) alert(j.error);
+      } catch (e) {}
+    }
+    async function lcAction(action) {
+  await fetch('/api/living_core/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action })
+  });
+  poll();
+}
+async function triggerLifeBeat() {
+  await fetch('/api/life_journal/beat', { method:'POST' });
+  pollStatus();
+}
+
+async function refreshTgMtStatus() {
+  const el = document.getElementById('tgMtStatus');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/tg_mtproto/status');
+    const d = await r.json();
+    if (d.authorized) {
+      el.textContent = '✅ Авторизован: ' + (d.user || 'OK') + (d.cached_entries ? (' · .xlsx строк: ' + d.cached_entries) : '');
+      el.style.color = '#4ade80';
+    } else if (d.configured) {
+      el.textContent = '⚠️ API ключи заданы — введи телефон и нажми «Отправить код»';
+      el.style.color = '#facc15';
+    } else {
+      el.textContent = 'Не настроен (укажи API ID и API Hash)';
+      el.style.color = 'var(--muted)';
+    }
+  } catch (e) {}
+}
+async function tgMtSendCode() {
+  const el = document.getElementById('tgMtStatus');
+  const api_id = parseInt(document.getElementById('tgMtApiId')?.value || '0', 10) || 0;
+  const api_hash = (document.getElementById('tgMtApiHash')?.value || '').trim();
+  const phone = (document.getElementById('tgMtPhone')?.value || '').trim();
+  el.textContent = 'Отправка кода...'; el.style.color = 'var(--muted)';
+  try {
+    const r = await fetch('/api/tg_mtproto/send_code', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ phone, api_id, api_hash })
+    });
+    const d = await r.json();
+    el.textContent = d.ok ? d.message : ('❌ ' + (d.error || 'Ошибка'));
+    el.style.color = d.ok ? '#60a5fa' : '#f87171';
+  } catch (e) { el.textContent = '❌ ' + e; el.style.color = '#f87171'; }
+}
+async function tgMtSignIn() {
+  const el = document.getElementById('tgMtStatus');
+  const code = (document.getElementById('tgMtCode')?.value || '').trim();
+  const password = (document.getElementById('tgMtPass')?.value || '').trim();
+  el.textContent = 'Вход в Telegram...'; el.style.color = 'var(--muted)';
+  try {
+    const r = await fetch('/api/tg_mtproto/sign_in', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ code, password })
+    });
+    const d = await r.json();
+    el.textContent = d.ok ? d.message : ('❌ ' + (d.error || 'Ошибка'));
+    el.style.color = d.ok ? (d.need_password ? '#facc15' : '#4ade80') : '#f87171';
+    if (d.ok && !d.need_password) setTimeout(refreshTgMtStatus, 1000);
+  } catch (e) { el.textContent = '❌ ' + e; el.style.color = '#f87171'; }
+}
+async function tgMtSyncXlsx() {
+  const el = document.getElementById('tgMtStatus');
+  el.textContent = 'Загрузка .xlsx из @zoe_alarm...'; el.style.color = 'var(--muted)';
+  try {
+    const r = await fetch('/api/tg_mtproto/sync_xlsx', { method: 'POST' });
+    const d = await r.json();
+    el.textContent = d.ok ? ('✅ ' + d.message) : ('❌ ' + (d.error || 'Ошибка'));
+    el.style.color = d.ok ? '#4ade80' : '#f87171';
+  } catch (e) { el.textContent = '❌ ' + e; el.style.color = '#f87171'; }
+}
+</script>
+</body>
+</html>

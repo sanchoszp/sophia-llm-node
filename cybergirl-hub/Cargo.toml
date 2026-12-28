@@ -1,0 +1,32 @@
+[package]
+name = "cybergirl-hub"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.7", features = ["ws"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sysinfo = "0.32"
+uuid = { version = "1", features = ["v4"] }
+libloading = "0.8"
+rustfft = "6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+grammers-client = "0.7"
+grammers-session = "0.7"
+calamine = "0.40"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

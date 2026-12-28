@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Sophia LED Bridge · ELK-BLEDOM</title>
+<style>
+  :root {
+    --bg: #080d1a; --card: #121b2e; --edge: #223456;
+    --cyan: #00e5ff; --pink: #ff2e93; --green: #00e676; --text: #edf4ff; --muted: #8499bd;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; }
+  .wrap { max-width: 480px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 16px; padding: 16px; }
+  h1 { margin: 0 0 6px; font-size: 20px; color: var(--cyan); display: flex; justify-content: space-between; align-items: center; }
+  .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--edge); color: var(--muted); }
+  .badge.ok { border-color: var(--green); color: var(--green); }
+  .badge.warn { border-color: #ffb300; color: #ffb300; }
+  button {
+    width: 100%; padding: 13px 16px; border-radius: 12px; border: 1px solid var(--edge);
+    background: #17243d; color: var(--text); font-size: 15px; font-weight: 600; cursor: pointer;
+  }
+  button.primary { background: linear-gradient(90deg, #00b8d4, #ff2e93); border: none; color: #fff; }
+  button.active { border-color: var(--cyan); box-shadow: 0 0 12px rgba(0,229,255,0.35); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .colors { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .swatch { height: 42px; border-radius: 10px; border: 2px solid rgba(255,255,255,0.18); cursor: pointer; }
+  .preview {
+    height: 54px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; text-shadow: 0 1px 4px rgba(0,0,0,0.8); border: 1px solid var(--edge);
+  }
+  .meta { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  input[type=range] { width: 100%; accent-color: var(--cyan); }
+  .warnbox { background: #2a1c0b; border: 1px solid #ffb300; color: #ffd98a; border-radius: 12px; padding: 12px; font-size: 13px; display: none; }
+  code { background: rgba(255,255,255,0.08); padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>💡 Sophia LED Bridge <span id="wsBadge" class="badge">HUB...</span></h1>
+    <div class="meta" id="bleStatus">ELK-BLEDOM: не подключена</div>
+    <div id="btWarn" class="warnbox" style="margin-top:10px;">
+      <b>Web Bluetooth заблокирован на HTTP.</b><br>
+      Открой в Chrome на телефоне <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>,
+      включи флаг, впиши <code id="originTxt"></code> и перезапусти Chrome — после этого Bluetooth заработает в 1 тап!
+    </div>
+    <div class="row" style="margin-top:12px;">
+      <button class="primary" id="btnConnect">Подключить ELK-BLEDOM</button>
+      <button id="btnConnectAny">Найти любое BLE</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="colorPreview" class="preview" style="background:#00dcff;">Авто (София)</div>
+    <div class="meta" style="margin-top:8px;" id="reasonTxt">Ожидание состояния от хаба...</div>
+    <div class="row" style="margin-top:12px;">
+      <button id="btnAuto" onclick="setMode('auto')">✨ Авто (Эмоции)</button>
+      <button id="btnMusic" onclick="toggleMusicMode()">🎵 Светомузыка</button>
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <button onclick="sendCmd('on')">Вкл</button>
+      <button onclick="sendCmd('off')">Выкл</button>
+    </div>
+    <div style="margin-top:12px;">
+      <div class="meta">Яркость: <span id="brVal">80</span>%</div>
+      <input type="range" id="brSlider" min="5" max="100" value="80" oninput="onBright(this.value)">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="meta" style="margin-bottom:8px;">Быстрые цвета:</div>
+    <div class="colors">
+      <div class="swatch" style="background:#ff1e91;" onclick="sendCmd('pink')"></div>
+      <div class="swatch" style="background:#00e1ff;" onclick="sendCmd('cyan')"></div>
+      <div class="swatch" style="background:#a523ff;" onclick="sendCmd('purple')"></div>
+      <div class="swatch" style="background:#ff822d;" onclick="sendCmd('warm')"></div>
+      <div class="swatch" style="background:#ffc319;" onclick="sendCmd('gold')"></div>
+      <div class="swatch" style="background:#14ff5a;" onclick="sendCmd('green')"></div>
+      <div class="swatch" style="background:#1e5aff;" onclick="sendCmd('blue')"></div>
+      <div class="swatch" style="background:#ff1414;" onclick="sendCmd('red')"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SVC_UUID = 0xfff0;
+const CHR_UUID = 0xfff3;
+let bleDev = null, bleChar = null, bleBusy = false;
+let hubState = { power: true, mode: 'auto', r: 0, g: 220, b: 255, brightness: 80, effect: 'solid', reason: '' };
+let micCtx = null, analyser = null, freqBuf = null, musicLoopId = null;
+let effectTimer = null, lastSentMs = 0, wakeLock = null;
+
+document.getElementById('originTxt').textContent = location.origin;
+if (!navigator.bluetooth) {
+  document.getElementById('btWarn').style.display = 'block';
+}
+
+async function keepScreenAwake() {
+  try { if ('wakeLock' in navigator && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+
+async function writeBle(bytes) {
+  if (!bleChar || bleBusy) return;
+  const now = performance.now();
+  if (now - lastSentMs < 42) return; // cap ~24 Hz for stable BLE
+  lastSentMs = now;
+  bleBusy = true;
+  try {
+    const data = new Uint8Array(bytes);
+    if (bleChar.writeValueWithoutResponse) {
+      await bleChar.writeValueWithoutResponse(data);
+    } else {
+      await bleChar.writeValue(data);
+    }
+  } catch (e) {
+    console.warn('BLE write err', e);
+  } finally {
+    bleBusy = false;
+  }
+}
+
+async function sendElkRgb(r, g, b, br = hubState.brightness) {
+  const s = Math.max(5, Math.min(100, br)) / 100;
+  const rr = Math.round(r * s), gg = Math.round(g * s), bb = Math.round(b * s);
+  await writeBle([0x7e, 0x00, 0x05, 0x03, rr, gg, bb, 0x00, 0xef]);
+}
+
+async function sendElkPower(on) {
+  await writeBle(on ? [0x7e, 0x00, 0x04, 0xf0, 0x00, 0x01, 0xff, 0x00, 0xef]
+                    : [0x7e, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff, 0x00, 0xef]);
+}
+
+async function connectBle(acceptAll) {
+  if (!navigator.bluetooth) {
+    document.getElementById('btWarn').style.display = 'block';
+    return;
+  }
+  try {
+    const opts = acceptAll
+      ? { acceptAllDevices: true, optionalServices: [SVC_UUID] }
+      : {
+          filters: [
+            { namePrefix: 'ELK-' }, { namePrefix: 'MELK' }, { namePrefix: 'LED' },
+            { services: [SVC_UUID] }
+          ],
+          optionalServices: [SVC_UUID]
+        };
+    bleDev = await navigator.bluetooth.requestDevice(opts);
+    bleDev.addEventListener('gattserverdisconnected', () => {
+      bleChar = null;
+      document.getElementById('bleStatus').textContent = 'ELK-BLEDOM: отключена (тапни для переподключения)';
+    });
+    const server = await bleDev.gatt.connect();
+    const svc = await server.getPrimaryService(SVC_UUID);
+    bleChar = await svc.getCharacteristic(CHR_UUID);
+    document.getElementById('bleStatus').textContent = 'ELK-BLEDOM: подключена (' + (bleDev.name || 'BLE') + ') ✅';
+    await keepScreenAwake();
+    await sendElkPower(hubState.power);
+    if (hubState.power) await sendElkRgb(hubState.r, hubState.g, hubState.b);
+  } catch (e) {
+    document.getElementById('bleStatus').textContent = 'Ошибка BLE: ' + e.message;
+  }
+}
+
+document.getElementById('btnConnect').onclick = () => connectBle(false);
+document.getElementById('btnConnectAny').onclick = () => connectBle(true);
+
+function updateUi() {
+  const prev = document.getElementById('colorPreview');
+  const hex = '#' + [hubState.r, hubState.g, hubState.b].map(x => x.toString(16).padStart(2, '0')).join('');
+  prev.style.background = hubState.power ? hex : '#1a2030';
+  prev.textContent = hubState.power ? (hubState.mode.toUpperCase() + ' · ' + hex.toUpperCase()) : 'ВЫКЛЮЧЕНА';
+  document.getElementById('reasonTxt').textContent = hubState.reason || '';
+  document.getElementById('brVal').textContent = hubState.brightness;
+  document.getElementById('brSlider').value = hubState.brightness;
+  document.getElementById('btnAuto').classList.toggle('active', hubState.mode === 'auto');
+  document.getElementById('btnMusic').classList.toggle('active', hubState.mode === 'music');
+}
+
+function applyHubState(st) {
+  const powerChanged = (st.power !== hubState.power);
+  hubState = st;
+  updateUi();
+  if (st.mode === 'music' && st.power) {
+    startMusicVisualizer();
+  } else {
+    stopMusicVisualizer();
+  }
+  if (!bleChar) return;
+  if (powerChanged) sendElkPower(st.power);
+  if (st.power && st.mode !== 'music') {
+    sendElkRgb(st.r, st.g, st.b, st.brightness);
+  }
+}
+
+// Smooth pulse effects (alert_pulse / voice_pulse)
+effectTimer = setInterval(() => {
+  if (!bleChar || !hubState.power || hubState.mode === 'music') return;
+  if (hubState.effect === 'alert_pulse') {
+    const k = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(performance.now() / 260));
+    sendElkRgb(255, 5, 5, Math.round(hubState.brightness * k));
+  } else if (hubState.effect === 'voice_pulse') {
+    const t = performance.now() / 320;
+    const k = 0.5 + 0.5 * Math.sin(t);
+    const r = Math.round(255 * k + 0 * (1 - k));
+    const g = Math.round(30 * k + 220 * (1 - k));
+    const b = Math.round(150 * k + 255 * (1 - k));
+    sendElkRgb(r, g, b, hubState.brightness);
+  }
+}, 90);
+
+async function startMusicVisualizer() {
+  if (musicLoopId) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = micCtx.createMediaStreamSource(stream);
+    analyser = micCtx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    freqBuf = new Uint8Array(analyser.frequencyBinCount);
+    let hue = 200;
+    const tick = () => {
+      if (hubState.mode !== 'music' || !hubState.power) { stopMusicVisualizer(); return; }
+      analyser.getByteFrequencyData(freqBuf);
+      let bass = 0, mid = 0, high = 0;
+      for (let i = 1; i <= 8; i++) bass += freqBuf[i];
+      for (let i = 9; i <= 32; i++) mid += freqBuf[i];
+      for (let i = 33; i <= 80; i++) high += freqBuf[i];
+      bass /= 8; mid /= 24; high /= 48;
+      hue = (hue + 1.2 + (bass / 45)) % 360;
+      const energy = Math.min(1, (bass * 1.35 + mid * 0.6) / 230);
+      const r = Math.min(255, Math.round(bass * 1.45 + (high > 90 ? 80 : 0)));
+      const g = Math.min(255, Math.round(mid * 1.15 + (hue < 180 ? 50 : 15)));
+      const b = Math.min(255, Math.round(high * 1.6 + 60));
+      const dynBr = Math.max(12, Math.round(hubState.brightness * (0.22 + 0.78 * energy)));
+      document.getElementById('colorPreview').style.background = `rgb(${r},${g},${b})`;
+      sendElkRgb(r, g, b, dynBr);
+      musicLoopId = requestAnimationFrame(tick);
+    };
+    musicLoopId = requestAnimationFrame(tick);
+  } catch (e) {
+    document.getElementById('reasonTxt').textContent = 'Микрофон для светомузыки не разрешён: ' + e.message;
+  }
+}
+
+function stopMusicVisualizer() {
+  if (musicLoopId) { cancelAnimationFrame(musicLoopId); musicLoopId = null; }
+  if (micCtx) { try { micCtx.close(); } catch {} micCtx = null; }
+}
+
+async function sendCmd(cmd) {
+  await fetch('/api/led', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: cmd })
+  });
+}
+function setMode(m) { sendCmd(m); }
+function toggleMusicMode() { sendCmd(hubState.mode === 'music' ? 'auto' : 'music'); }
+let brTimer = null;
+function onBright(v) {
+  document.getElementById('brVal').textContent = v;
+  clearTimeout(brTimer);
+  brTimer = setTimeout(() => sendCmd('bright ' + v), 120);
+}
+
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws/led');
+  const badge = document.getElementById('wsBadge');
+  ws.onopen = () => { badge.textContent = 'HUB OK'; badge.className = 'badge ok'; };
+  ws.onmessage = (ev) => { try { applyHubState(JSON.parse(ev.data)); } catch {} };
+  ws.onclose = () => {
+    badge.textContent = 'RECONNECT...'; badge.className = 'badge warn';
+    setTimeout(connectWs, 2000);
+  };
+}
+connectWs();
+</script>
+</body>
+</html>

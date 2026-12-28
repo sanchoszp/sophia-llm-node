@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>CyberGirl Hub v53.261 — Полное руководство</title>
+  <style>
+    :root {
+      --primary: #1e3a5f;
+      --accent: #0891b2;
+      --surface: #f4f7fb;
+      --border: #d5e0ec;
+      --text: #1f2937;
+      --muted: #4b5563;
+      --bg: #ffffff;
+    }
+
+    @page {
+      size: A4;
+      margin: 20mm 18mm 22mm;
+      background: var(--bg);
+      @bottom-left {
+        content: "CyberGirl Hub v53.261 — Справочник команд и API";
+        font-family: 'DejaVu Sans', 'Inter', sans-serif;
+        font-size: 9pt;
+        color: var(--muted);
+      }
+      @bottom-right {
+        content: "Стр. " counter(page) " из " counter(pages);
+        font-family: 'DejaVu Sans', 'Inter', sans-serif;
+        font-size: 9pt;
+        white-space: nowrap;
+        color: var(--muted);
+      }
+    }
+    @page :first {
+      @bottom-left { content: none; }
+      @bottom-right { content: none; }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: transparent; }
+    body {
+      font-family: 'DejaVu Sans', 'Inter', -apple-system, sans-serif;
+      font-size: 10.8pt;
+      line-height: 1.55;
+      color: var(--text);
+    }
+    @media screen {
+      html, body { background: var(--bg); }
+      body { max-width: 900px; margin: 0 auto; padding: 32px 40px; }
+    }
+
+    main.document-flow { width: 100%; margin: 0; padding: 0; }
+
+    .cover-page {
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+      gap: 18px;
+      padding: 8px 0 12px 0;
+      break-after: page;
+      page-break-after: always;
+    }
+    .cover-kicker {
+      font-size: 10pt;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin: 0;
+    }
+    h1 {
+      font-size: 25pt;
+      font-weight: 800;
+      line-height: 1.18;
+      margin: 0;
+      color: var(--primary);
+    }
+    .cover-sub {
+      font-size: 12pt;
+      color: var(--muted);
+      margin: 0;
+      line-height: 1.5;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      margin: 4px 0 8px 0;
+    }
+    .meta-item {
+      background: var(--surface);
+      border-inline-start: 4px solid var(--accent);
+      border-radius: 5px;
+      padding: 10px 14px;
+      font-size: 10pt;
+    }
+    .meta-label {
+      font-size: 9pt;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 3px;
+    }
+    .meta-val {
+      font-weight: 700;
+      color: var(--primary);
+      font-size: 10.5pt;
+    }
+
+    .toc-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px 18px;
+      background: var(--bg);
+    }
+    .toc-title {
+      font-size: 12pt;
+      font-weight: 700;
+      color: var(--primary);
+      margin: 0 0 10px 0;
+      padding-bottom: 6px;
+      border-bottom: 1.5px solid var(--border);
+    }
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .toc-list li {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 5px 0;
+      border-bottom: 1px dotted var(--border);
+      font-size: 10.5pt;
+      margin: 0;
+    }
+    .toc-list li:last-child { border-bottom: none; }
+    .toc-list a {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .toc-desc {
+      color: var(--muted);
+      font-size: 9.8pt;
+      font-weight: 400;
+    }
+
+    h2 {
+      font-size: 16.5pt;
+      font-weight: 700;
+      line-height: 1.28;
+      margin: 20px 0 8px 0;
+      padding-bottom: 5px;
+      border-bottom: 2px solid var(--primary);
+      color: var(--primary);
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    h3 {
+      font-size: 12.5pt;
+      font-weight: 700;
+      line-height: 1.35;
+      margin: 16px 0 8px 0;
+      color: var(--primary);
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    p { margin: 0 0 10px 0; }
+    ul { margin: 0 0 12px 0; padding-inline-start: 20px; }
+    li { margin-bottom: 5px; font-size: 10.5pt; }
+
+    code {
+      font-family: 'DejaVu Sans Mono', monospace;
+      font-size: 9.8pt;
+      background: var(--surface);
+      padding: 1px 4px;
+      border-radius: 3px;
+      color: var(--primary);
+    }
+
+    .callout {
+      background: var(--surface);
+      border-inline-start: 4px solid var(--primary);
+      border-radius: 5px;
+      padding: 12px 16px;
+      margin: 14px 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      font-size: 10.2pt;
+    }
+    .callout-title {
+      font-weight: 700;
+      color: var(--primary);
+      margin-bottom: 4px;
+      font-size: 10.5pt;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 12px 0;
+      break-inside: auto;
+      page-break-inside: auto;
+    }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th, td {
+      text-align: left;
+      padding: 6.5px 9px;
+      font-size: 10pt;
+      vertical-align: top;
+      overflow-wrap: break-word;
+    }
+    th {
+      background: var(--primary);
+      color: #ffffff;
+      font-weight: 700;
+      border-bottom: 2px solid var(--primary);
+    }
+    td { border-bottom: 1px solid var(--border); }
+    tbody tr:nth-child(even) { background: var(--surface); }
+    section { margin-bottom: 18px; break-inside: auto; }
+  </style>
+</head>
+<body>
+<main class="document-flow">
+
+  <!-- PAGE 1: COVER & OVERVIEW -->
+  <div class="cover-page">
+    <p class="cover-kicker">Документация системы</p>
+    <h1>CyberGirl Hub v53.261</h1>
+    <p class="cover-sub">
+      Полный справочник всех Telegram-команд, HTTP API, подсистем Живого Ядра,
+      модульной самоархитектуры Софии, интеграций с ESP32-P4, UserSide, ЗОЭ, Tuya и локальных файлов.
+    </p>
+
+    <div class="meta-grid">
+      <div class="meta-item">
+        <div class="meta-label">Актуальная версия</div>
+        <div class="meta-val">v53.261 (Windows x64, Rust)</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Веб-дашборд и API</div>
+        <div class="meta-val">http://localhost:8787</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Устройства и клиенты</div>
+        <div class="meta-val">ESP32-P4 (OV02C10), Sophia-Pet, Telegram</div>
+      </div>
+      <div class="meta-item">
+        <div class="meta-label">Дата сборки руководства</div>
+        <div class="meta-val">25.12.2026</div>
+      </div>
+    </div>
+
+    <div class="toc-box">
+      <div class="toc-title">Содержание справочника</div>
+      <ul class="toc-list">
+        <li><a href="#sec-1">1. Самоархитектура и развитие Софии</a><span class="toc-desc">2</span></li>
+        <li><a href="#sec-2">2. Живое Ядро, память, проекты и состояние</a><span class="toc-desc">4</span></li>
+        <li><a href="#sec-3">3. Общение, голос и медиа Софии</a><span class="toc-desc">5</span></li>
+        <li><a href="#sec-4">4. Свет (ЗОЭ) и UserSide ERP</a><span class="toc-desc">6</span></li>
+        <li><a href="#sec-5">5. Пульт ПК, музыка, умный дом Tuya и файлы</a><span class="toc-desc">7</span></li>
+        <li><a href="#sec-6">6. Архив, небо, дайджест и веб-агент</a><span class="toc-desc">7</span></li>
+        <li><a href="#sec-7">7. HTTP API и WebSocket (:8787)</a><span class="toc-desc">8</span></li>
+        <li><a href="#sec-8">8. Файлы данных и журнал последних версий</a><span class="toc-desc">11</span></li>
+      </ul>
+    </div>
+
+    <div class="callout">
+      <div class="callout-title">Правило обновления справочника</div>
+      Этот документ привязан к кодовой базе <code>cybergirl-hub</code> и обновляется при каждой новой версии хаба,
+      в которой добавляются или меняются команды, API-маршруты или подсистемы.
+    </div>
+  </div>
+
+  <!-- SECTION 1 -->
+  <section id="sec-1">
+    <h2>1. Самоархитектура и развитие Софии (Уровни 1–3)</h2>
+    <p>
+      Подсистема <code>self_arch.rs</code> позволяет Софии анализировать собственное техническое «Зеркало»
+      (доступные модули, ошибки, слепые зоны) и самостоятельно предлагать улучшения трёх типов:
+      <strong>Уровень 1</strong> — правила внутреннего критика SymFSM, <strong>Уровень 2</strong> — горячие автономные
+      модули из безопасных шагов, <strong>Уровень 3</strong> — авто-патчи v(N+1) при сбоях, а также запросы
+      недостающих системных кирпичиков (<code>BrickRequest</code>).
+    </p>
+
+    <h3>Telegram-команды самоархитектуры</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 30%;">Команда</th>
+          <th style="width: 70%;">Назначение и поведение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>/modules</code></td>
+          <td>Сводка всех инициатив: правила критика, автономные модули (статус, запуски, сбои) и запросы кирпичиков.</td>
+        </tr>
+        <tr>
+          <td><code>/module &lt;id&gt;</code><br><code>/modules &lt;id&gt;</code></td>
+          <td>Подробный разбор конкретного модуля: триггер (расписание, фразы, событие), все шаги <code>steps</code> с параметрами, телеметрия и патч. Для правила или кирпичика показывает их детали.</td>
+        </tr>
+        <tr>
+          <td><code>/bricks</code></td>
+          <td>Список запросов Софии на новые системные кирпичики со статусами (ждёт решения, в бэклоге, отклонено, встроено).</td>
+        </tr>
+        <tr>
+          <td><code>/approve &lt;id&gt;</code></td>
+          <td>Одобрить и сразу включить правило, автономный модуль, патч эволюции v(N+1) или перевести кирпичик в бэклог.</td>
+        </tr>
+        <tr>
+          <td><code>/reject &lt;id&gt;</code></td>
+          <td>Отклонить черновик правила, модуля, патча или запроса кирпичика (София не будет предлагать его повторно).</td>
+        </tr>
+        <tr>
+          <td><code>/rollback &lt;id&gt;</code></td>
+          <td>Откатить правило или эволюционировавший модуль к предыдущей сохранённой версии.</td>
+        </tr>
+        <tr>
+          <td><code>/propose [module|rule]</code></td>
+          <td>Вручную запустить генерацию новой инициативы вне 20-часового кулдауна (<code>/propose module</code> прицельно собирает автономный модуль из 24 кирпичиков).</td>
+        </tr>
+        <tr>
+          <td><code>/reflect</code></td>
+          <td>Запустить свежую саморефлексию Софии по актуальному «Зеркалу» и пополнить список её пожеланий.</td>
+        </tr>
+        <tr>
+          <td><code>/wishlist</code><br><code>/wishlist del &lt;id&gt;</code><br><code>/wishlist clear</code></td>
+          <td>Показать текущий список пожеланий Софии, удалить закрытый пункт по номеру или очистить весь список.</td>
+        </tr>
+        <tr>
+          <td><code>/audit [on|off]</code></td>
+          <td>Статус или переключение Внутреннего критика SymFSM (проверка и авто-ремонт ответов Софии).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Встроенные системные кирпичики (ModuleStep)</h3>
+    <p>
+      Эти 16 примитивов доступны Софии для сборки собственных автономных модулей.
+      При запуске хаба уже реализованные запросы кирпичиков автоматически получают статус «встроено».
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 34%;">Идентификатор шага</th>
+          <th style="width: 66%;">Что делает при выполнении модуля</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>contextual_hobby_history_link</code></td><td>Сопоставляет текущие хобби и темы с прошлыми интересами Саши в графе знаний, показывая эволюцию интересов.</td></tr>
+        <tr><td><code>fetch_project_history</code></td><td>Извлекает историю технических проектов Саши, их статусы и записанные блокеры/фрустрации.</td></tr>
+        <tr><td><code>access_to_sasha_work_logs</code></td><td>Сканирует метаданные свежих правок в рабочих папках ПК (<code>/workdirs</code>, без Git и без чтения секретов).</td></tr>
+        <tr><td><code>fetch_personal_notes</code></td><td>Ищет по личным заметкам (<code>/memo</code>), локальным файлам <code>sophia_notes/</code> и склеивает связанные <code>everyday_snippets</code>.</td></tr>
+        <tr><td><code>fetch_open_loops</code></td><td>Берёт до 3 незакрытых гештальтов / незавершённых задач Саши.</td></tr>
+        <tr><td><code>fetch_daily_arc</code></td><td>Читает текущие цели «Линии дня» Софии.</td></tr>
+        <tr><td><code>fetch_failed_lessons</code></td><td>Подгружает уроки прошлых неудачных попыток (что не повторять).</td></tr>
+        <tr><td><code>fetch_everyday_details</code></td><td>Берёт последние бытовые детали из 7-дневного буфера <code>everyday_snippets</code>.</td></tr>
+        <tr><td><code>fetch_recent_chat_7d</code></td><td>Читает историю переписки (до 12 последних реплик из <code>chat_history</code> и до 6 ключевых эпизодов <code>episodes.json</code>) за последние 7 дней, чтобы не повторять старые темы.</td></tr>
+        <tr><td><code>fetch_user_mood</code></td><td>Передаёт текущее настроение Саши и недавние сдвиги (SymFSM + ToM).</td></tr>
+        <tr><td><code>fetch_vitals</code></td><td>Считывает свежую биометрию с часов (пульс, стресс, шаги, сон, статус сна).</td></tr>
+        <tr><td><code>fetch_weather</code></td><td>Добавляет текущую погоду и температуру в Запорожье.</td></tr>
+        <tr><td><code>web_search</code></td><td>Выполняет веб-поиск по заданному запросу и добавляет топ-3 результата в контекст.</td></tr>
+        <tr><td><code>llm_synthesize</code></td><td>Генерирует живую реплику Софии по собранному контексту и системному промпту.</td></tr>
+        <tr><td><code>set_emotion</code></td><td>Отправляет эмоцию на экран ESP32-P4 и в оверлей <code>sophia-pet</code>.</td></tr>
+        <tr><td><code>add_knowledge</code></td><td>Записывает новый триплет (субъект, связь, объект) в граф знаний.</td></tr>
+        <tr><td><code>send_telegram</code></td><td>Отправляет итоговое сообщение Саше в Telegram.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section id="sec-2">
+    <h2>2. Живое Ядро, память, проекты и состояние Саши</h2>
+    <p>
+      Модуль <code>living_core.rs</code> моделирует внутреннее состояние Софии (гормоны, Эго-вектор, OCEAN,
+      байесовскую модель настроения Саши, HiMem-якоря, EMM-флешбэки, поток мыслей DMN, NREM/REM сон) и
+      формирует компактный срез контекста перед каждым ответом.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 34%;">Команда</th>
+          <th style="width: 66%;">Назначение и формат аргументов</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>/stats</code> (<code>/bio</code>, <code>/core</code>)</td>
+          <td>Полная телеметрия Живого Ядра: гормоны, Эго, VFE, рутина, граф знаний, DMN и активные защиты.</td>
+        </tr>
+        <tr>
+          <td><code>/projects</code><br><code>/projects add Проект | заметка</code><br><code>/projects pain Проект | блокер</code><br><code>/projects done &lt;id&gt;</code> · <code>del &lt;id&gt;</code></td>
+          <td>Лог технических проектов Саши и его фрустраций. Проекты и жалобы на баги/затыки захватываются автоматически из обычных сообщений в чате; команды позволяют добавлять новые направления, фиксировать блокеры вручную и закрывать проекты.</td>
+        </tr>
+        <tr>
+          <td><code>/workdirs</code><br><code>/workdirs add &lt;путь&gt;</code> · <code>del &lt;№&gt;</code></td>
+          <td>Рабочие папки на ПК для кирпичика <code>access_to_sasha_work_logs</code> (метаданные изменённых файлов за 48ч, без Git и без секретов; хранятся в <code>sophia_work_dirs.txt</code>).</td>
+        </tr>
+        <tr>
+          <td><code>/memo</code> (<code>/pnotes</code>)<br><code>/memo add Заголовок | текст</code><br><code>/memo del &lt;id&gt;</code></td>
+          <td>Личные неструктурированные заметки для глубокого контекста Софии. Хаб также автоматически читает любые <code>.txt</code> и <code>.md</code> файлы из папки <code>sophia_notes/</code> рядом с <code>cybergirl-hub.exe</code>.</td>
+        </tr>
+        <tr>
+          <td><code>/graph</code><br><code>/graph add С | связь | О</code><br><code>/graph del &lt;номер&gt;</code></td>
+          <td>Просмотр и редактирование Графа знаний (используется в том числе для <code>contextual_hobby_history_link</code>).</td>
+        </tr>
+        <tr>
+          <td><code>/arc</code> · <code>/arc add ...</code> · <code>/arc done &lt;id&gt;</code></td>
+          <td>Просмотр и управление «Линией дня» Софии (её целями и планами на сегодня).</td>
+        </tr>
+        <tr>
+          <td><code>/loops</code> · <code>/loops add ...</code> · <code>/loops done &lt;id&gt;</code></td>
+          <td>Открытые гештальты и незавершённые задачи Саши, которые София держит в фокусе.</td>
+        </tr>
+        <tr>
+          <td><code>/playbooks</code></td>
+          <td>Процедурная память: список удачных плейбуков и разобранных прошлых неудач.</td>
+        </tr>
+        <tr>
+          <td><code>/loc [дома|в дороге|на выезде]</code></td>
+          <td>Показать или вручную задать текущую локацию Саши (также обновляется по геопозиции, LAN-пингу и <code>/api/vitals</code>).</td>
+        </tr>
+        <tr>
+          <td><code>/mood</code></td>
+          <td>Динамика настроения Саши глазами Софии (ToM + недавние сдвиги). Причина усталости или ухода фиксируется автоматически на 6 часов.</td>
+        </tr>
+        <tr>
+          <td><code>/vitals [параметры]</code></td>
+          <td>Просмотр или ручной ввод биометрии с часов Redmi Watch 6 Active (пульс, стресс, SpO2, шаги, сон).</td>
+        </tr>
+        <tr>
+          <td><code>/pause</code></td>
+          <td>Включить или выключить «Протокол Паузы» (тихий, короткий, бережный режим без лишней аналитики).</td>
+        </tr>
+        <tr>
+          <td><code>/dream</code><br><code>/dream new</code> · <code>/dream consolidate</code></td>
+          <td>Последний сон Софии, генерация нового сна или запуск полного ночного цикла NREM/REM консолидации памяти.</td>
+        </tr>
+        <tr>
+          <td><code>/dmn</code></td>
+          <td>Сгенерировать живую спонтанную мысль потока сознания (Default Mode Network).</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  
+    <h3>AGI-контуры, Кругозор, System 2 (Gemma) и Песочница Armbian TV-Box (v53.216)</h3>
+    <table>
+      <thead>
+        <tr><th style="width: 34%;">Команда / Endpoint</th><th style="width: 66%;">Назначение</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/horizon</code> · <code>/horizon scan</code></td><td>База «Кругозор» (авто-парсинг RSS Habr/HN/Lobsters каждые 3 ч + выжимка локальной Gemma и локальный RAG-поиск в промпте).</td></tr>
+        <tr><td><code>/horizon search &lt;запрос&gt;</code> · <code>/horizon add &lt;url&gt;</code></td><td>Поиск по сохранённым карточкам знаний и добавление своих RSS-лент.</td></tr>
+        <tr><td><code>/timeline</code></td><td>Единая временная лента дня (музыка, кругозор, мысли, песочница) с автосбросом в полночь и подмешиванием в контекст Софии.</td></tr>
+        <tr><td><code>/learn &lt;тема&gt; | &lt;рецепт&gt;</code></td><td>Сохранить рабочий плейбук в процедурную память (также пополняется автоматически из <code>/think</code> и <code>/sandbox ask</code>).</td></tr>
+        <tr><td><code>/think &lt;задача&gt;</code></td><td><strong>System 2 (100% локальная Gemma 4 E4B)</strong>: 3-проходное размышление (черновик → внутренний критик + веб-проверка при сомнениях → финальный синтез) без сторонних моделей.</td></tr>
+        <tr><td><code>/sandbox</code> (<code>/sb</code>)</td><td>Статус песочницы на Armbian TV-Box (<code>192.168.1.84:8790</code>: температура CPU, RAM, диск, аптайм).</td></tr>
+        <tr><td><code>/sandbox skills</code> · <code>/sandbox run &lt;имя&gt; [args]</code></td><td>Библиотека сохранённых Python-навыков Софии (<code>/opt/sophia-sandbox/work/skills/</code>, автоматически в <code>PYTHONPATH</code>; постоянные данные в <code>SOPHIA_DATA_DIR</code>).</td></tr>
+        <tr><td><code>/sandbox pip &lt;пакет&gt;</code></td><td>Установить Python-библиотеку в изолированный <code>/opt/sophia-sandbox/venv</code> (также срабатывает автоматически при <code>ModuleNotFoundError</code>, с защитой eMMC ≥ 350 МБ и фильтром тяжёлых ML-пакетов).</td></tr>
+        <tr><td><code>/sandbox py &lt;код&gt;</code> · <code>/sandbox sh &lt;команда&gt;</code></td><td>Выполнение Python 3 или безопасной shell-проверки на Armbian TV-Box с лимитом 384 МБ RAM и таймаутом 15 с.</td></tr>
+        <tr><td><code>/sandbox ask &lt;задача&gt;</code></td><td><strong>Замкнутый контур агентности</strong>: локальная Gemma сама пишет Python-скрипт проверки, запускает его на TV-Box, при ошибке один раз чинит код, читает реальный stdout и сохраняет плейбук.</td></tr>
+        <tr><td><code>GET /api/agi/status</code></td><td>JSON-сводка количества карточек кругозора, событий ленты дня, плейбуков и адреса песочницы.</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:8px;padding:10px 12px;border-left:3px solid #8b5cf6;background:#f5f3ff;border-radius:4px;font-size:9.3pt;">
+      <strong>Установка песочницы на Armbian TV-Box (192.168.1.84):</strong> скопируйте папку <code>sophia_sandbox/</code> из архива на приставку (<code>scp -r sophia_sandbox root@192.168.1.84:/root/</code>) и выполните <code>bash /root/sophia_sandbox/install_tvbox.sh</code> (опционально передайте токен первым аргументом и укажите его в <code>sandbox_token</code> в <code>config.json</code>). Демон использует только стандартную библиотеку Python 3 (~12 МБ RAM) и запускается как systemd-сервис <code>sophia-sandbox</code> от непривилегированного пользователя <code>sophia</code>.
+    </div>
+
+  <!-- SECTION 3 -->
+  <section id="sec-3">
+    <h2>3. Общение, голос, видео и медиа Софии</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 32%;">Команда</th>
+          <th style="width: 68%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/voice [on|off]</code></td><td>Включить/выключить голосовые ответы (Silero TTS) или разово ответить голосом на запрос.</td></tr>
+        <tr><td><code>/text</code></td><td>Переключить ответы в текстовый режим.</td></tr>
+        <tr><td><code>/circle</code> (<code>/video</code>)</td><td>Переключить режим ответов на видеокружочки.</td></tr>
+        <tr><td><code>/vibe [режим]</code></td><td>Посмотреть или переключить текущий вайб/настроение Софии.</td></tr>
+        <tr><td><code>/think &lt;вопрос&gt;</code></td><td>Запустить глубокий анализ вопроса в режиме Thinking Mode.</td></tr>
+        <tr><td><code>/selfie [описание]</code></td><td>Сгенерировать селфи Софии через телефон (Nightmare Mobile) с опциональной сценой.</td></tr>
+        <tr><td><code>/img &lt;промпт&gt;</code> (<code>/draw</code>)</td><td>Сгенерировать произвольное изображение по текстовому описанию.</td></tr>
+        <tr><td><code>/clip [слот/описание]</code> (<code>/i2v</code>)</td><td>Создать живой видеоклип или анимированный клип для десктоп-компаньона <code>sophia-pet</code>.</td></tr>
+        <tr><td><code>/moments [clear]</code></td><td>Показать сохранённые важные моменты или очистить список.</td></tr>
+        <tr><td><code>/ping</code> · <code>/clear</code> · <code>/help</code> (<code>/start</code>)</td><td>Проверка связи, очистка истории текущего диалога, вывод краткой справки команд.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section id="sec-4">
+    <h2>4. Свет (ЗОЭ) и UserSide ERP</h2>
+    <p>
+      Интеграция с графиками отключений «Запоріжжяобленерго» (ЗОЭ) и биллинг/ERP-системой UserSide для
+      оперативной работы по заявкам абонентов с учётом наличия света на адресах.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 34%;">Команда</th>
+          <th style="width: 66%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/svet [адрес/очередь]</code><br>(<code>/light</code>, <code>/power</code>)</td><td>График ГПВ на сегодня и завтра или проверка конкретной очереди / адреса.</td></tr>
+        <tr><td><code>/outages [улица]</code><br>(<code>/avarii</code>, <code>/plan</code>)</td><td>Текущие аварийные и плановые отключения с фильтром по улице.</td></tr>
+        <tr><td><code>/tasks [фильтр]</code><br>(<code>/us</code>, <code>/заявки</code>)</td><td>Список открытых заявок UserSide с очередью ГПВ и текущим статусом света.</td></tr>
+        <tr><td><code>/map [фильтр]</code> (<code>/карта</code>)</td><td>Карта открытых заявок с цветовой индикацией света и ссылкой на маршрут Google Maps.</td></tr>
+        <tr><td><code>/task &lt;номер&gt;</code></td><td>Подробная карточка конкретной заявки UserSide.</td></tr>
+        <tr><td><code>/newtask &lt;тип&gt;; &lt;адрес&gt;; &lt;описание&gt; [; &lt;дата&gt;]</code> (<code>/addtask</code>)</td><td>Создать новую заявку в UserSide прямо из Telegram.</td></tr>
+        <tr><td><code>/done &lt;номер&gt; [коммент]</code></td><td>Закрыть заявку с комментарием (поддерживается и естественный текст: «Закрой 8899 перевели»).</td></tr>
+        <tr><td><code>/comment &lt;номер&gt; &lt;текст&gt;</code></td><td>Добавить комментарий в открытую заявку UserSide.</td></tr>
+        <tr><td><code>/syncpower</code></td><td>Обновить актуальный статус света в описаниях всех открытых заявок.</td></tr>
+        <tr><td><code>/syncnotepad</code></td><td>Обновить разделы Блокнота UserSide (графики ГПВ и отключения).</td></tr>
+        <tr><td><code>/taskraw &lt;номер&gt;</code> · <code>/notepadraw</code></td><td>Техническая диагностика сырых ответов UserSide API и Блокнота.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SECTION 5 -->
+  <section id="sec-5">
+    <h2>5. Пульт ПК, музыка, умный дом Tuya и файлы</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 32%;">Команда</th>
+          <th style="width: 68%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/panel</code> (<code>/pult</code>)</td><td>Интерактивный кнопочный пульт управления ПК, музыкой и умными розетками Tuya.</td></tr>
+        <tr><td><code>/tuya</code></td><td>Статус умных розеток/реле Tuya и активных расписаний включения/выключения.</td></tr>
+        <tr><td><code>/wake</code> (<code>/talk</code>, <code>/mic</code>)</td><td>Разбудить Софию на ESP32-P4 (ставит музыку на паузу и активирует микрофон).</td></tr>
+        <tr><td><code>/vol &lt;0-100|+15|-15&gt;</code></td><td>Установить абсолютную или относительную громкость музыки на ПК.</td></tr>
+        <tr><td><code>/mp3 &lt;название или YouTube URL&gt;</code></td><td>Скачать аудиодорожку и прислать MP3-файл в Telegram.</td></tr>
+        <tr><td><code>/screen [вопрос]</code></td><td>Снять скриншот монитора ПК и проанализировать его глазами Софии (локальная Gemma Vision).</td></tr>
+        <tr><td><code>/inbox</code></td><td>Список файлов в <code>Downloads\CyberGirl_Inbox</code> (любой отправленный боту файл сохраняется туда).</td></tr>
+        <tr><td><code>/get &lt;имя или путь&gt;</code></td><td>Забрать и прислать файл с ПК прямо в Telegram.</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:10px;padding:10px 12px;border-left:3px solid #06b6d4;background:#f0f9ff;border-radius:4px;font-size:9.5pt;">
+      <strong>Совет по стабильной музыке (yt-dlp + Deno):</strong> чтобы на ПК вообще пропали ошибки <code>403 Forbidden</code> и предупреждения про JS-рантайм в <code>yt-dlp</code>, достаточно один раз поставить Deno в PowerShell: <code>winget install DenoLand.Deno</code> (или просто положить <code>deno.exe</code> рядом с <code>yt-dlp.exe</code> в <code>C:\mcp\</code>).
+    </div>
+  </section>
+
+  <!-- SECTION 6 -->
+  <section id="sec-6">
+    <h2>6. Архив, небо, дайджест и веб-агент</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 34%;">Команда</th>
+          <th style="width: 66%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/digest [on|off]</code></td><td>Включить/выключить тихий дайджест (погода, небо, новости, планы) или запросить его сейчас.</td></tr>
+        <tr><td><code>/day</code></td><td>Краткая сводка текущего дня.</td></tr>
+        <tr><td><code>/watch [on|off]</code></td><td>Мониторинг воздушных тревог и угроз неба (<code>@eyes_everywhere_ua</code>).</td></tr>
+        <tr><td><code>/research &lt;задача или URL&gt;</code> (<code>/r</code>)</td><td>Веб-агент: ищет в интернете, читает страницы и делает структурированную выжимку.</td></tr>
+        <tr><td><code>/watchweb &lt;30м/2ч&gt; &lt;URL/запрос&gt; | &lt;условие&gt;</code></td><td>Запустить фоновый мониторинг страницы или цены с уведомлением при срабатывании условия.</td></tr>
+        <tr><td><code>/monitors</code></td><td>Список активных фоновых веб-мониторов.</td></tr>
+        <tr><td><code>/save &lt;текст&gt;</code> · <code>/remind &lt;время&gt; &lt;текст&gt;</code></td><td>Сохранить запись в архив Vault или поставить напоминание (пересылка сообщения/фото тоже сохраняет).</td></tr>
+        <tr><td><code>/find &lt;слово&gt;</code></td><td>Поиск по сохранённому архиву Vault.</td></tr>
+        <tr><td><code>/notes</code> (<code>/vault</code>)</td><td>Открыть список записей архива Vault с интерактивными кнопками.</td></tr>
+        <tr><td><code>/delnote &lt;номер|all&gt;</code> (<code>/del</code>)</td><td>Удалить конкретную запись из архива Vault или очистить весь архив.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SECTION 7 -->
+  <section id="sec-7">
+    <h2>7. HTTP API и WebSocket (http://localhost:8787)</h2>
+    <p>
+      Хаб поднимает локальный HTTP/WebSocket-сервер Axum на порту <code>8787</code>. Ниже сгруппированы все
+      72 активных маршрута из <code>src/web.rs</code>.
+    </p>
+
+    <h3>Дашборд, статус, память и Живое Ядро</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 14%;">Метод</th>
+          <th style="width: 38%;">Маршрут</th>
+          <th style="width: 48%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GET</td><td><code>/</code>, <code>/map</code>, <code>/call</code></td><td>Веб-дашборд хаба, интерактивная карта заявок UserSide, страница видеозвонка.</td></tr>
+        <tr><td>WS</td><td><code>/ws/device</code></td><td>WebSocket-канал с ESP32-P4 (аудио, эмоции, статус, бинарные JPEG-кадры камеры <code>0x05</code>).</td></tr>
+        <tr><td>GET</td><td><code>/api/status</code>, <code>/api/config</code></td><td>Полный снимок состояния хаба (включая <code>self_arch</code>, камеру, погоду) и текущая конфигурация.</td></tr>
+        <tr><td>GET / DEL</td><td><code>/api/memory</code>, <code>/api/memory/:id</code></td><td>Чтение долговременной памяти и удаление записи по ID.</td></tr>
+        <tr><td>GET</td><td><code>/api/diary</code>, <code>/api/life_journal</code></td><td>Личный дневник Софии и журнал событий жизни (<code>POST /api/life_journal/beat</code> — новый бит).</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/living_core</code>, <code>/api/living_core/action</code></td><td>Чтение состояния Живого Ядра и выполнение управляющих действий из дашборда.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/vitals</code></td><td>Получение и приём биометрии с часов (Gadgetbridge / Health Connect).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Самоархитектура Софии</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 14%;">Метод</th>
+          <th style="width: 38%;">Маршрут</th>
+          <th style="width: 48%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GET</td><td><code>/api/modules</code></td><td>Список автономных модулей (с триггерами, шагами и телеметрией), правил критика и кирпичиков.</td></tr>
+        <tr><td>GET</td><td><code>/api/self_arch</code></td><td>Полный объект <code>SelfArchStore</code>.</td></tr>
+        <tr><td>POST</td><td><code>/api/self_arch/decision</code></td><td>Принять решение по инициативе: JSON <code>{"id": 1, "decision": "approve|reject|rollback"}</code>.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Камера ESP32-P4, Watch Together, устройство и OTA</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 14%;">Метод</th>
+          <th style="width: 38%;">Маршрут</th>
+          <th style="width: 48%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GET</td><td><code>/api/camera/latest.jpg</code></td><td>Последний JPEG-кадр 352×352 с камеры OV02C10 платы ESP32-P4.</td></tr>
+        <tr><td>POST</td><td><code>/api/camera/analyze</code></td><td>Анализ свежего кадра камеры через локальную Gemma Vision (<code>:8770</code>, без GPU ПК).</td></tr>
+        <tr><td>POST</td><td><code>/api/watch_together</code></td><td>Включение/выключение режима просмотра экрана ПК вместе с Софией.</td></tr>
+        <tr><td>POST</td><td><code>/api/device/wake</code>, <code>emotion</code>, <code>display</code>, <code>skin</code>, <code>activity</code></td><td>Управление платой ESP32-P4: пробуждение, эмоция, дисплей, скин, активность.</td></tr>
+        <tr><td>POST / GET</td><td><code>/api/ota/upload</code>, <code>/api/ota/firmware.bin</code></td><td>Загрузка (до 8 МБ, включая <code>sophia-p4-v3-ota.bin</code>) и раздача прошивки по Wi-Fi OTA.</td></tr>
+        <tr><td>POST</td><td><code>/api/alert/test</code>, <code>/api/announce</code></td><td>Тест воздушной тревоги и голосовое объявление через хаб.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Sophia-Pet, видеозвонок, музыка, Tuya и UserSide</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 14%;">Метод</th>
+          <th style="width: 38%;">Маршрут</th>
+          <th style="width: 48%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GET / POST</td><td><code>/api/pet/live</code>, <code>interact</code>, <code>launch</code></td><td>Синхронизация оверлея <code>sophia-pet</code>, клики/взаимодействия и запуск процесса.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/threat/latest</code>, <code>/api/threat/test</code></td><td>Передача воздушных угроз для ПВО-режима десктоп-пета и тест угрозы.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/call/chat</code>, <code>audio</code>; <code>/api/avatar/meta</code>, <code>base.jpg</code>, <code>patch/:name</code></td><td>Веб-видеозвонок с липсинком и отдача спрайтов/патчей аватара.</td></tr>
+        <tr><td>POST</td><td><code>/api/music/play</code>, <code>stop</code>, <code>next</code>, <code>volume</code></td><td>Управление воспроизведением и громкостью музыки на ПК.</td></tr>
+        <tr><td>GET / POST / DEL</td><td><code>/api/tuya/devices</code>, <code>toggle</code>, <code>schedules</code>, <code>schedules/:id</code>, <code>toggle</code></td><td>Список устройств Tuya, переключение реле и управление расписаниями.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/userside/test</code>, <code>notepad_sync</code>, <code>map_data</code></td><td>Проверка UserSide, синхронизация Блокнота и GeoJSON-данные для карты заявок.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/tg_mtproto/status</code>, <code>send_code</code>, <code>sign_in</code>, <code>sync_xlsx</code></td><td>Авторизация Telegram MTProto и синхронизация таблиц отключений ЗОЭ.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>ИИ-провайдеры, проактивность и диагностика</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 14%;">Метод</th>
+          <th style="width: 38%;">Маршрут</th>
+          <th style="width: 48%;">Назначение</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>GET / POST</td><td><code>/api/gallery/health</code>, <code>/api/gallery/unload</code></td><td>Проверка локального сервера Gemma (<code>:8770</code>) и выгрузка модели.</td></tr>
+        <tr><td>GET</td><td><code>/api/silero/health</code>, <code>/api/stt/health</code>, <code>/api/nvidia/models</code></td><td>Статус локального Silero TTS, распознавания речи STT и доступных моделей NVIDIA.</td></tr>
+        <tr><td>GET / POST</td><td><code>/api/nightmare/test</code>, <code>/api/llmhub_video/test</code>, <code>pet_clip</code>, <code>/api/facefusion/test</code></td><td>Диагностика мобильных генераторов изображений/видео и генерация клипов для пета.</td></tr>
+        <tr><td>POST</td><td><code>/api/dj</code>, <code>/api/weather</code>, <code>/api/copilot</code>, <code>/api/channel/test</code></td><td>Настройки DJ-режима, погоды, Copilot и тест канала мониторинга.</td></tr>
+        <tr><td>POST</td><td><code>/api/proactive/living</code>, <code>morning</code>, <code>/api/telegram/spontaneous</code></td><td>Ручной запуск проактивных импульсов, утреннего брифинга и спонтанных сообщений.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SECTION 8 -->
+  <section id="sec-8">
+    <h2>8. Файлы данных и журнал последних версий</h2>
+    <p>
+      Все файлы состояния создаются и обновляются рядом с исполняемым файлом <code>cybergirl-hub.exe</code>.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 36%;">Файл / папка</th>
+          <th style="width: 64%;">Что хранит</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>sophia_modules/registry.json</code></td><td>Реестр самоархитектуры: правила критика, автономные модули и запросы кирпичиков.</td></tr>
+        <tr><td><code>sophia_modules/module_&lt;id&gt;.json</code></td><td>Читаемый JSON-снимок каждого отдельного автономного модуля Софии.</td></tr>
+        <tr><td><code>sophia_knowledge_graph.json</code></td><td>Граф знаний (триплеты субъект → связь → объект с уверенностью и датой).</td></tr>
+        <tr><td><code>sophia_consciousness.json</code></td><td>Глубокое самосознание: внутренние конфликты, убеждения/вкусы, уроки самоанализа, главы жизни и инерция настроения.</td></tr>
+        <tr><td><code>sophia_sleep_memrl.json</code></td><td>Sleep-Time Compute и MemRL: ночное досье, эпизоды поведения с Q-оценками и scope-decay, 4-контурная эпистемическая память (Hindsight), архив устаревших фактов (STALE/CUPMem), связи A-MEM и правила инициативы (PRINCIPLES).</td></tr>
+        <tr><td><code>sophia_living_core.json</code></td><td>Полное состояние Живого Ядра: гормоны, гештальты, проекты с фрустрациями, личные заметки, пожелания, биометрия.</td></tr>
+        <tr><td><code>sophia_work_dirs.txt</code></td><td>Список рабочих папок на ПК для read-only сканера свежих правок (управляется через <code>/workdirs</code>).</td></tr>
+        <tr><td><code>sophia_notes/*.md</code>, <code>*.txt</code></td><td>Папка для твоих произвольных текстовых заметок — София читает их автоматически при поиске контекста.</td></tr>
+        <tr><td><code>Downloads\CyberGirl_Inbox</code></td><td>Входящие файлы, отправленные боту в Telegram для передачи на ПК.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Последние изменения (v53.136 – v53.261)</h3>
+    <ul>
+      <li><strong>v53.261 (Детерминированный авто-фоллбэк play_music / stop_music для локальной Gemma 4):</strong> Добавлена функция <code>extract_music_fallback_command</code> в <code>src/telegram.rs</code>: если локальная 4B-модель на прямой запрос музыки (например, «Зай включи русские хиты 80х ремиксы» или «выключи музыку») отыгрывает ответ словами без вывода тега <code>&lt;tool name="play_music"&gt;</code>, хаб сам детерминированно запускает <code>play_music</code> / <code>stop_music</code> и дописывает реальное название трека <code>🎵 ...</code> (либо честную ошибку). При реплике «Не включила» / «Не играет» автоматически повторяется предыдущий музыкальный запрос из истории диалога; команды умного дома, таймеров и отрицания («не включай») строго исключены.</li>
+      <li><strong>v53.260 (Динамический сэмплинг под оптимальный профиль Gemma 4):</strong> В <code>gemma_sampling_params</code> (<code>src/gallery_router.rs</code>) параметры динамического сэмплинга приведены к официальному профилю Gemma 4 (<code>top_p=0.95</code>, <code>top_k=64</code>): для живого общения (<code>Casual/Support</code>) диапазон температуры поднят с <code>0.72–0.78</code> до <code>0.90–1.00</code> (от биометрического <code>base_temp + 0.25</code>), анти-повтор <code>did_repeat_retry</code> — <code>1.05 / 0.95 / 64</code>, режим размышлений <code>enable_thinking</code> — <code>0.60–0.85 / 0.95 / 64</code>, <code>Technical/Explain</code> — <code>0.70 / 0.95 / 64</code>, постобработка инструментов (<code>round &gt;= 1</code>) — <code>0.65 / 0.95 / 64</code>, вызов инструментов (<code>Action</code>) — <code>0.35 / 0.90 / 64</code>. Устраняет дословные повторы фраз в диалогах на Gemma 4 E4B QAT без потери точности JSON tool-calls.</li>
+      <li><strong>v53.259 (Фильтр XML/битого JSON в ThoughtStream + авто-повтор + безопасный сэмплинг по умолчанию):</strong> В <code>src/thought_stream.rs</code> добавлена функция <code>is_garbage_thought</code>, отбрасывающая утечки XML tool-call токенов (<code>&lt;/param&gt;</code>, <code>&lt;param name&gt;</code>, <code>&lt;tool_call&gt;</code>) и битые/оборванные JSON-фрагменты (вроде <code>{"type": "neutral", n", "po"</code>), чтобы мусор никогда не попадал на экран ESP32-P4, в логи и <code>thought_stream.json</code>. Для выделенного фонового узла <code>bg_llm_url</code> добавлен 1 автоматический повтор тика при пониженной температуре (<code>0.55 → 0.30</code>) без урезания длины мысли и без переключения на облако. В <code>build_bg_qwen_payload</code> (<code>src/config.rs</code>) жёсткий штраф <code>presence_penalty=1.5</code> теперь применяется только когда имя модели явно содержит <code>qwen</code> — пустое имя/<code>default</code> и модели MiniCPM5/Tarkh используют безопасный нейтральный профиль (<code>presence_penalty=0.0</code>).</li>
+      <li><strong>v53.258 (KV-prefix кэширование SkyWatch + таймаут 45с для BG LLM):</strong> В <code>build_local_4k_threat_prompt</code> (<code>src/tg_channel.rs</code>) статический блок правил и схемы JSON перенесён в самое начало промпта (до динамического текста поста), благодаря чему Tarkh / llama.cpp кэшируют весь статический префикс целиком вместо сброса после 47 токенов — это ускоряет повторные prefill-запросы тревог в 2–3 раза. Таймаут SkyWatch для <code>bg_llm_url</code> увеличен с 28с до 45с для стабильной работы при холодном кэше.</li>
+      <li><strong>v53.257 (Авто-профиль сэмплинга MiniCPM5 / Tarkh для фонового узла):</strong> В <code>build_bg_qwen_payload</code> (<code>src/config.rs</code>) добавлено автоопределение семейства модели: если в <code>bg_llm_model</code> указан <code>MiniCPM</code> / <code>Tarkh</code> / <code>quanta-local</code> (без <code>qwen</code>), хаб автоматически переключает сэмплинг на профиль MiniCPM5 (<code>temperature=0.65</code>, <code>top_p=0.9</code>, <code>top_k=40</code>, <code>min_p=0.05</code>, <code>repeat_penalty=1.05</code>, <code>presence_penalty=0.0</code> для мыслей/рефлексии и <code>temperature=0.05..0.25</code>, <code>top_p=0.85</code>, <code>repeat_penalty=1.02</code> для строгого JSON), убирая избыточный для MiniCPM5 штраф <code>presence_penalty=1.5</code>; для моделей Qwen сохранён прежний профиль.</li>
+      <li><strong>v53.256 (Поддержка Bearer-авторизации для Tarkh Wi-Fi/LAN API и OpenAI-узлов):</strong> Добавлены опциональные поля <code>gallery_llm_api_key</code> и <code>bg_llm_api_key</code> в <code>config.json</code> и веб-дашборд <code>:8787</code> с автоматическим заголовком <code>Authorization: Bearer &lt;token&gt;</code> (поддерживает вставку как чистого токена, так и с префиксом <code>Bearer </code>) во всех локальных запросах хаба (<code>telegram.rs</code>, <code>thought_stream.rs</code>, <code>tg_channel.rs</code>, <code>watch_together.rs</code>, <code>local_voice.rs</code>, <code>web_agent.rs</code>, <code>nightmare.rs</code>, <code>tg_features.rs</code>, <code>state.rs</code>, <code>p4_cmd_center.rs</code>, <code>web.rs</code>). В <code>/api/gallery/health</code> добавлен фолбэк на стандартный OpenAI <code>GET /v1/models</code>, чтобы основной слот Софии без проблем проверялся и работал не только с AI Edge Gallery, но и с Tarkh / PocketPal / llama.cpp, а при ошибке 401/403 выводится понятная подсказка о проверке Bearer-токена.</li>
+      <li><strong>v53.255 (Полный пакет аудита + системный фикс путаницы занятий «София vs Саша»):</strong> 1) Устранена корневая причина переноса занятий Софии на Сашу (вроде «отвлечься от геймпада»): добавлен <code>activity_label_self_ru</code> во 2-м лице («ты играешь...», «ты паяешь...») вместо грамматически кривого «ты играет...» в <code>state.rs</code>, <code>living_core.rs</code>, <code>telegram.rs</code> и <code>gemini.rs</code>, плюс жёсткое правило разделения субъектов в <code>persona_lock</code>; 2) В <code>thought_stream.rs</code> добавлен 15-минутный backoff повторных попыток вечерней рефлексии (защита от шторма запросов каждые 15с); 3) В <code>state.rs</code> исправлен дебаунс-флашер (добавлены реальные <code>sophia_chat_history.json</code>, <code>sophia_consciousness.json</code> и <code>knowledge_graph.json</code>); 4) В <code>pc_tools.rs</code> убран тяжёлый <code>System::new_all()</code> (переведён на лёгкий <code>System::new()</code> с 4с кэшем и неблокирующим <code>get_pc_status_async()</code> во всех 5 async-точках); 5) В <code>dashboard.html</code> добавлен UI-переключатель и выбор часа вечерних итогов дня (18:00–23:00); 6) Авто-чистка мусорных триплетов при <code>KnowledgeGraph::load()</code>, безопасный парсинг видео в <code>telegram.rs</code> и декомпозиция монолита: 862 строки Gallery-роутера и System-1 Fast-Path вынесены в отдельный модуль <code>src/gallery_router.rs</code>.</li>
+      <li><strong>v53.254 (Строгий предметный фильтр тем исследований LivingCore):</strong> в <code>living_core.rs</code> выбор тем из <code>knowledge_graph.json</code> переведён на белый список конкретных предметных сущностей (<code>is_concrete_research_subject</code>: латиница/цифры либо тех-корни вроде дрон/радио/пайка/нейросет/солнечн/принтер) с обязательным субъектом Саши и блокировкой любых абстрактных слов в косвенных падежах («общении», «разговоре», «погодой»); при старте хаб авто-вычищает «общении новости 2026» и любой похожий мусор из <code>research_notes</code>, а ротация фоллбэк-тем расширена под реальный стек Саши.</li>
+      <li><strong>v53.253 (Гигиена фоновых исследований LivingCore):</strong> в <code>living_core.rs</code> добавлен фильтр <code>is_junk_research_topic</code> (отсекает погодный, бытовой, городской и падежный мусор вроде «погодой в Запорожье новости 2026»), убрано зацикливание на <code>candidates.first()</code> (теперь после перебора графа знаний идёт ротация по свежим тех-темам без повторов), <code>last_research_date</code> обновляется только при успешной заметке, а при загрузке <code>LivingCoreState::load()</code> старые мусорные <code>research_notes</code> автоматически вычищаются.</li>
+      <li><strong>v53.252 (Фикс SkyWatch Gemini 4 Live AUDIO+toolCall + реальная история музыки вместо синтвейва):</strong> в <code>tg_channel.rs</code> исправлен WebSocket-протокол для native-audio модели <code>gemini-4-live</code>: вместо отклонённого сервером <code>responseModalities: ["TEXT"]</code> используется <code>responseModalities: ["AUDIO"]</code> + <code>functionDeclarations: report_threat</code> + <code>outputAudioTranscription</code> и логирование причины <code>CloseFrame</code> — модель сразу возвращает структурированный JSON в <code>toolCall.functionCalls[0].args</code> по безлимитной квоте Live API. В <code>music.rs</code> добавлена персистентная история реальных запросов <code>music_queries_history.json</code> (до 30 треков/артистов с фильтром клише синтвейва), в <code>p4_cmd_center.rs</code>, <code>life_journal.rs</code>, <code>telegram.rs</code> и <code>gemini.rs</code> убран хардкод «Synthwave Retrowave Mix / lofi synthwave chill» — подбор музыки теперь опирается на историю прослушиваний, память Саши и похожие треки (включая поиск).</li>
+      <li><strong>v53.251 (Замкнутая вечерняя рефлексия «Мысль → Действие → Реальность → Итог → Вывод» + авто-сводка в Telegram):</strong> буфер <code>thought_stream.json</code> расширен с 40 до <strong>360 записей</strong> (полные сутки при шаге 240с). Для каждого тика сохраняется снимок реальности ПК (<code>pc_window_at_tick</code>, <code>pc_idle_at_tick</code>), а через 15+ минут фоновый цикл детерминированно (0 токенов) сверяет мысль с объективной реальностью (ответил ли Саша в чате, был ли активен ПК) и выставляет итог (<code>hit</code>, <code>miss_timing</code>, <code>reality_mismatch</code>, <code>aligned</code>). Автоматически вечером (по умолчанию в <code>22:00</code>, настраивается в <code>config.json</code> полями <code>daily_reflection_enabled</code> и <code>daily_reflection_hour</code>) основная 12K-модель (<code>run_sophia_voice_llm</code>) разбирает до 10 ключевых цепочек дня, автоматически присылает в Telegram вечернюю сводку «🪞 Итоги дня Софии», сохраняет короткие поведенческие выводы на 7 дней (<code>daily_lessons</code>, TTL 7д, макс. 5, без записи в <code>memory.json</code> — защита от эхо-галлюцинаций) и обновляет <code>ProactivePrinciple</code> в <code>sleep_memrl</code>.</li>
+      <li><strong>v53.250 (Точный сэмплинг Qwen 3.5 non-thinking + очистка контекста ThoughtStream):</strong> в <code>build_bg_qwen_payload</code> (<code>src/config.rs</code>) исправлены параметры сэмплинга строго по официальной спецификации Qwen 3.5 non-thinking: <code>repeat_penalty = 1.0</code> (мультипликативный штраф >1.0 искажал русские окончания и местоимения на гибридной архитектуре DeltaNet), <code>min_p = 0.0</code>, <code>presence_penalty = 1.5</code> (0.8 для строгого JSON — убирает повторы фраз вроде «он же, Саша...»), <code>temperature = 0.7</code>, <code>top_p = 0.8</code>, <code>top_k = 20</code>. В <code>thought_stream.rs</code> убрана календарная дата из контекста 4B BG LLM (чтобы «26 декабря» не триггерило галлюцинации про «подарок»), добавлено исправление множественного числа («с нами/к нам» → «со мной/ко мне») и фильтр фантомного «подарка» без урезания длины мысли.</li>
+      <li><strong>v53.249 (Корректор женского рода для 4B ThoughtStream):</strong> добавлен детерминированный постобработчик <code>fix_first_person_feminine_ru</code> в <code>thought_stream.rs</code> для исправления проскоков мужского рода от первого лица у маленьких 4B-моделей (<code>вроде и привык</code> → <code>привыкла</code>, <code>паял</code> → <code>паяла</code>, <code>уже вставил</code> → <code>вставила</code>), при этом мужской род в адрес Саши (<code>он сделал</code>, <code>Саша устал</code>) строго сохраняется.</li>
+      <li><strong>v53.248 (Gemini 4 Live для мониторинга ТГ + защита памяти от самовнушения):</strong> облачный классификатор мониторинга ТГ-канала переведён с лимитированного REST <code>gemini-2.5-flash-lite</code> (20 RPD) на <strong>Gemini 4 Live</strong> (<code>BidiGenerateContent</code> WebSocket, <code>responseModalities: ["TEXT"]</code>, безлимитные RPM/RPD). Устранена первопричина зацикливания галлюцинаций (фейковый ДР, «дата возвращения»): в <code>thought_stream.rs</code> отключена подача <code>intentions</code> обратно в 4B локальную модель, добавлен детерминированный фильтр фантомных событий/дат (<code>has_phantom_event_hallucination</code>) и дедупликация намерений; в <code>sleep_memrl.rs</code> отключена передача внутренних мыслей Софии в цикл сна и запрещена запись самовнушённых фактов (<code>состояние_софии</code>) в <code>memory.json</code> — досье и факты строятся только по реальным диалогам с Сашей.</li>
+      <li><strong>v53.247 (Мониторинг ТГ-канала «Очі Всюду» — точность угроз, выбор LLM и 4K-оптимизация):</strong> в дашборд и <code>config.json</code> добавлен переключатель режима модели для анализа канала <code>tg_channel_llm_mode</code> (<code>auto</code> — облако Gemini с откатом на локальную, <code>local</code> — только локальная, <code>cloud</code> — только облако). Для локальных моделей с контекстом 4096 токенов внедрена очистка постов от мусора (<code>sanitize_channel_text</code> вырезает URL, <code>@mentions</code>, <code>#хештеги</code>, рекламные подписи и футеры «підписатися/надіслати новину») и компактный промпт <code>build_local_4k_threat_prompt</code> (не более 2 предков + текущий пост, ~300–450 токенов). Расширен словарь угроз и эмодзи канала <code>@eyes_everywhere_ua</code> (РСЗВ/Град/Смерч/Ураган/Торнадо, тактическая авиация Су-34/Су-35, МіГ-31К, Ту-95/Ту-22/ракетоносії, вороже крило, мавік/скид, італмас/камікадзе, «ракет» → «Ракетная угроза», эмодзи 🛵/🚀/💣/🛸). Добавлено неявное наследование типа угрозы от соседних постов (до 4 постов назад в пределах 5 ID, с остановкой на отбое/«локаційно чисто»), жёсткая блокировка подмены типа оружия моделью (<code>enforce_summary_weapon_lock</code>) и авто-исправление некорректного ID модели <code>gemini-3.5-flash-lite</code> → <code>gemini-2.5-flash-lite</code>.</li>
+      <li><strong>v53.246 (Постобработка / авто-апскейл для AbsoluteReality и Klein):</strong> авто-апскейл Nightmare Mobile (<code>params.output.auto_upscale = "true"</code>) теперь работает не только в режиме <code>flux_edit</code> (FLUX.2 Klein), но и в классическом <code>txt2img</code> (AbsoluteReality SD 1.5). В дашборд и <code>config.json</code> добавлены выбор модели апскейлера <code>nightmare_upscaler</code> (по умолчанию <code>upscaler_realistic</code> вместо аниме-апскейлера) и кратности <code>nightmare_upscale_scale</code> (<code>2x</code> по умолчанию — оптимально под лимит 1280 px в Telegram, а также <code>3x</code>/<code>4x</code>). Обновлён базовый промпт FLUX.2 Klein Edit под спокойное выражение лица и чёткую прорисовку глаз.</li>
+      <li><strong>v53.245 (Селфи Софии через FLUX.2 Klein 4B Edit + постобработка):</strong> все селфи Софии (<code>/selfie</code>, спонтанные фото <code>visual_life</code>, кружки и голосовые запросы) по умолчанию переведены на встроенный рецепт Nightmare Mobile <code>flux_edit</code> с моделью <code>flux2_klein_4b</code>, встроенным эталонным 1:1 фотореалистичным портретом Софии (<code>sophia_klein_ref.jpg</code>) и автоматической постобработкой (<code>params.output.auto_upscale = "true"</code>). В дашборд и <code>config.json</code> добавлены <code>nightmare_selfie_klein_enabled</code>, <code>nightmare_selfie_klein_model</code>, <code>nightmare_selfie_klein_size</code> (512/640/768), <code>nightmare_selfie_klein_steps</code> (4), <code>nightmare_selfie_klein_upscale</code> и <code>nightmare_selfie_ref_path</code>.</li>
+      <li><strong>v53.244 (Настраиваемый контекст и активации AI Edge Gallery под 12/16 ГБ):</strong> в дашборд и <code>config.json</code> вынесены <code>gallery_max_context</code> (4096/6144/8192/12288/16384, по умолчанию <code>6144</code>) и <code>gallery_activation</code> (<code>default</code> / <code>fp16</code> / <code>fp32</code>, по умолчанию <code>default</code> — без принудительной перезагрузки модели в FP32). Параметры применяются ко всем запросам к AI Edge Gallery (Telegram-чат, <code>bg_worker</code>, <code>local_voice</code>, <code>tg_channel</code>, <code>watch_together</code>, <code>nightmare</code>, <code>tg_features</code>, <code>web_agent</code>, <code>thought_stream</code>), а бюджет сжатия истории автоматически масштабируется под выбранный контекст — устраняет <code>o-kill(109)</code> на 12-гиговых смартфонах.</li>
+      <li><strong>v53.243 (Активный UDP/7000 REQ_DEVINFO + автоподбор версии Tuya LAN):</strong> в <code>tuya_local.rs</code> добавлена активная широковещательная отправка пакета <code>6699</code> <code>cmd=0x25</code> (<code>{"from":"app","ip":"&lt;LAN_IP&gt;"}</code>) на <code>&lt;подсеть&gt;.255:7000</code> и <code>255.255.255.255:7000</code> (раз в 60с и сразу при нажатии «Обновить LAN») — пробуждает «тихие» v3.5 устройства вроде Tuya Smart USB Switch; добавлен разбор «сырых» AES-ECB UDP-пакетов без заголовка <code>55AA</code> и поля <code>devId</code>/<code>id</code>; в <code>lan_query_dps</code>/<code>lan_set_dp</code> добавлен автоподбор версии протокола (<code>3.5</code>/<code>3.4</code>/<code>3.3</code>) с автосохранением рабочей версии в <code>tuya_local_devices.json</code>.</li>
+      <li><strong>v53.242 (Фикс UDP 6667 для Tuya v3.3/3.4 + статус Cloud-устройств):</strong> в <code>tuya_local.rs</code> исправлен парсинг широковещательных пакетов <code>55AA</code> на UDP 6666/6667 (учтён 4-байтный <code>retcode</code> перед AES-ECB шифротекстом, из-за которого ранее ловились только v3.5 устройства, а v3.3/3.4 вроде <code>dji</code> и <code>лента</code> игнорировались); для удалённых Cloud-устройств без локального IP сохраняется реальный статус <code>last_online</code> из синхронизации вместо принудительного «офлайн».</li>
+      <li><strong>v53.241 (Фильтр публичных WAN IP + параллельный LAN-опрос Tuya):</strong> в <code>tuya_local.rs</code> и <code>tuya.rs</code> добавлена проверка <code>is_private_lan_ip</code> (только RFC1918 <code>192.168.x.x</code> / <code>10.x.x.x</code> / <code>172.16-31.x.x</code>), чтобы внешний WAN IP из Tuya Cloud не подменял локальный адрес; при старте старые публичные IP автоматически очищаются из <code>tuya_local_devices.json</code>, добавлен UDP-порт <code>7000</code> для v3.5 discovery, а опрос LAN-устройств распараллелен через <code>join_all</code>.</li>
+      <li><strong>v53.240 (Защита времени суток и анти-жаргон в ThoughtStream):</strong> в <code>thought_stream.rs</code> добавлена явная метка времени суток (<code>утро / день / вечер / ночь</code>), фильтрация <code>recent_chat</code> строго по сегодняшней дате (чтобы вчерашний вечерний диалог не сбивал утренние мысли), запрет на проговаривание терминов гормонов/фаз цикла и пост-фильтр <code>has_wrong_time_of_day</code>, отбрасывающий галлюцинации вроде «вечер за окном» в 09:39.</li>
+      <li><strong>v53.239 (Локальное управление Tuya LAN v3.3/3.4/3.5 без облака):</strong> добавлен чистый Rust-движок <code>tuya_local.rs</code> (AES-128 ECB/GCM, CRC-32, HMAC-SHA256, 3-этапный handshake сессионных ключей, авто-обнаружение IP и версии протокола по UDP 6666/6667 и прямое управление по TCP 6668). Все ключи <code>local_key</code> и IP сохраняются в <code>tuya_local_devices.json</code>; расписания, Battery Guard, дашборд, Telegram и P4 работают 100% локально без расхода квоты Tuya Cloud. Облако вызывается только вручную кнопкой <em>«Ключи из облака»</em> (<code>POST /api/tuya/sync_cloud</code>), плюс добавлено ручное редактирование IP/ключа через <code>POST /api/tuya/local_device</code>.</li>
+      <li><strong>v53.238 (Защита квоты Tuya Cloud + экономичный опрос):</strong> в <code>tuya.rs</code> добавлена автоматическая пауза фонового опроса Tuya Cloud на 6 часов при ошибке квоты/триала (<code>28841004</code> / <code>28841002</code>) с авто-сбросом после успешного ручного запроса; интервал ретраев для офлайн/ошибочных устройств увеличен с 45 с до 5 мин, а для <code>strict_hold</code> — до 15 мин (снижение расхода квоты до 20&times; без задержки при реальном переключении фазы Battery Guard); вызовы списка устройств в P4 и Telegram переведены на 5-минутный кэш.</li>
+      <li><strong>v53.237 (Кирпичик <code>fetch_recent_chat_7d</code> + полный превью <code>/module</code>):</strong> в <code>self_arch.rs</code> добавлен 24-й системный кирпичик <code>fetch_recent_chat_7d</code> (по запросу Wishlist #44: выборка последних реплик из <code>chat_history</code> и ключевых эпизодов за 7 дней + авто-закрытие запросов <code>chat_history</code>/<code>recent_chat</code>/<code>chat_7d</code>). В <code>/module &lt;id&gt;</code> убрана обрезка превью промпта <code>llm_synthesize</code> (ранее резалось на 110 символах) и шаблонов <code>save_*</code>/<code>send_telegram</code>.</li>
+      <li><strong>v53.236 (Chronos Prompt Fix + Dashboard Float Rounding):</strong> в <code>living_core.rs</code> техническая метка <code>(Хронос: ...)</code> в системном промпте и <code>/vitals</code> заменена на понятное <code>(последний контакт: ...)</code>, чтобы локальная 4B-модель не принимала слово «Хронос» за реальный проект и не зацикливалась на нём в <code>ThoughtStream</code>. В <code>dashboard.html</code> значения температуры АКБ, CPU и процента RAM ноды округлены до одного знака после запятой (<code>.toFixed(1)</code>).</li>
+      <li><strong>v53.235 (AI Node Monitor + Tuya Battery Guard 40–80%):</strong> в <code>tuya.rs</code>, <code>web.rs</code> и веб-панели добавлен режим <code>Battery Guard</code> по HTTP-телеметрии приложения <code>AI Node Monitor</code> (<code>http://&lt;IP&gt;:8790/metrics</code>): умная розетка Tuya включается при заряде <code>&lt;= 40%</code>, выключается при <code>&gt;= 80%</code>, аварийно отключается при перегреве батареи (<code>&gt;= 43°C</code>) и страхуется авто-выключением при потере связи. В карточке Tuya в дашборде отображаются живые метрики ноды (заряд, температуры АКБ и CPU, RAM, Wi-Fi RSSI, статус LLM).</li>
+      <li><strong>v53.235 (Active Window Context — Wishlist #40):</strong> в <code>pc_tools::get_pc_status()</code> добавлено чтение заголовка активного окна Windows (<code>GetForegroundWindow</code> + <code>GetWindowTextW</code> с фильтром приватности от банков, паролей, криптокошельков и инкогнито) и реального <code>idle_secs</code> (<code>GetLastInputInfo</code>), а также исправлены алиасы <code>cpu_pct</code>/<code>ram_pct</code>. Теперь <code>ThoughtStream</code> видит конкретное активное окно ПК (<code>открыто окно: «...»</code>) без скриншотов и нагрузки на GPU.</li>
+      <li><strong>v53.235 (ThoughtStream Polish):</strong> полностью убран статус сирены из контекста <code>thought_stream.rs</code> (оповещениями о тревогах и дронах занимается Sky-Watch, тихие мысли больше не отвлекаются на «белую обезьяну» про сирену) и явно закреплён мужской род Саши (<code>Друг: Саша (парень, он)</code>) прямо в контексте, чтобы 4B-модель не соскальзывала на женский род «она».</li>
+      <li><strong>v53.235 (Air-Raid Context Fix):</strong> в <code>thought_stream.rs</code> заменена подача статуса тревоги с капса <code>ТРЕВОГА (Запорізька область)</code> на нейтральное <code>Сирена за окном: воздушная сирена за окном (фоново, Sky-Watch уже предупредил)</code>, убрано слово «тревога» из триггеров <code>desire_to_speak &gt;= 8</code> и явно зафиксировано, что София с Сашей в одном городе и комнате — устранена путаница воздушной сирены с психологической тревогой и зацикливание на <code>d=8..9</code>.</li>
+      <li><strong>v53.235 (Тюнинг штрафов Qwen + позитивные промпты без «белой обезьяны» + присутствие за ПК + Keep-Alive 20 с):</strong> в <code>config.rs</code> смягчены штрафы повторов для <code>llama.cpp</code> (<code>repeat_penalty=1.05</code>, <code>presence_penalty=0.5</code> для творческих и <code>1.03 / 0.2</code> для строгих задач), чтобы двойной штраф не ломал русские окончания. Из промптов <code>thought_stream.rs</code> и <code>consciousness.rs</code> убраны списки запрещённых клише («эффект белой обезьяны»), а в <code>thought_stream.rs</code> добавлена передача реальной активности за ПК (<code>idle_secs &lt; 600</code> → «Саша сейчас рядом за ПК»). В <code>living_core.rs</code> формулировка <code>subjective_silence_desc</code> смягчена с «пропадал целую вечность» до нейтральной «обычная пауза, занят делами». В <code>state.rs</code> снижен <code>pool_idle_timeout</code> у <code>http_lan</code> с 90 с до 20 с (ниже серверного Keep-Alive 30 с в AI Edge Gallery), чтобы исключить зависание на полуоткрытых TCP-сокетах.</li>
+      <li><strong>v53.230 (Устранение всех источников мусора в JSON-памяти Софии):</strong> по итогам полного аудита памяти закрыты 9 корневых багов. В <code>living_core.rs</code>: исправлен парсер <code>wishlist</code> для Markdown-таблиц с внешними <code>|</code> (убран сдвиг колонок, из-за которого в <code>desire</code> попадали названия категорий «Память/Связь/Чувства»); в <code>KnowledgeGraphStore::upsert</code> добавлена нормализация «Софья»→«София», отклонение перевёрнутых триплетов (<code>subject==relation</code> / глаголы в <code>object</code>) и смысловая дедупликация; в <code>research_notes</code> сохраняются только валидные LLM-выжимки (без сырых RSS-строк, политики/СВО и обрывов на полуслове); в <code>dmn_stream</code> больше не пишутся шаблонные заглушки <code>llm_generated: false</code> и дубли подряд; в <code>daily_arc</code> снижена температура до 0.60 и включена обрезка по границе слова; в <code>NREM</code> добавлена нормализация «Софья»→«София» и защита от дублей в <code>diary.json</code>; закрытые <code>open_loops</code> старше 48 ч автоматически удаляются. В <code>sleep_memrl.rs</code>: в <code>upsert_principle</code> добавлена дедупликация клонов по перекрытию стемов (убирает клоны «синий свет/поток»), а лимит <code>stale</code>-записей в <code>epistemic</code> снижен с 60 до 8. В <code>consciousness.rs</code>: добавлена обрезка по границе слова, анти-повтор тем и запрет клише про «молчит телефон / лампу / воду».</li>
+      <li><strong>v53.229 (Единый сэмплинг фонового Qwen во всех 6 модулях + анти-петля <code>ThoughtStream</code> + полный <code>/mind clear</code>):</strong> в <code>config.rs</code> добавлен единый конструктор <code>build_bg_qwen_payload</code> для <code>bg_llm_url</code> (Qwen 3/3.8 на <code>llama.cpp</code> / PocketPal): <code>top_p=0.8</code>, <code>top_k=20</code>, <code>min_p=0.05</code>, <code>repeat_penalty=1.12/1.10</code>, <code>presence_penalty=1.5/0.6</code>, ограничение <code>temperature ≤ 0.65</code> для творческих задач. Подключён во всех 6 точках вызова (<code>thought_stream.rs</code>, <code>telegram.rs</code>, <code>tg_channel.rs</code>, <code>nightmare.rs</code>, <code>tg_features.rs</code>, <code>web_agent.rs</code>); фоновые задачи (<code>curate_digest_news</code>, <code>web_agent</code>, <code>NREM</code>-сводка, <code>run_background_research</code>) возвращены в приоритет на <code>bg_llm_url</code> с автоматическим фолбэком на Gemma GPU. В <code>thought_stream.rs</code> разорвана петля самозацикливания (убрана обратная подача прошлых мыслей на 4B BG LLM и запись <code>speak_line</code> обратно в <code>chat_history</code>, добавлен фильтр повторов <code>is_similar_spoken_line</code> для озвучки P4). Команда <code>/mind clear</code> теперь полностью очищает <code>thought_stream.json</code> (мысли, <code>last_thought_text</code> и намерения; для очистки только намерений — <code>/mind clear intentions</code>).</li>
+      <li><strong>v53.228 (Нейтральный промпт для входящих изображений в Telegram):</strong> в <code>telegram.rs</code> подсказка для входящих картинок заменена с «личная фотка из своего дня» на нейтральную (живое фото, скриншот, документ, диплом или картинка) с явным запретом выдумывать стол, комнату или фон, которых нет в кадре.</li>
+      <li><strong>v53.228 (Убрана утечка фоновых исследований в приветствия + перевод исследований/веб-агента на Gemma):</strong> в <code>telegram.rs</code> (<code>select_gallery_memory_layers</code>) убрана принудительная подстановка блока «Фоновое исследование» на короткие приветствия и команды (<code>tier == 0</code>), чтобы на «Доброе утро» София не приплетала посторонние темы; в <code>living_core.rs</code> (<code>run_background_research</code>) и <code>web_agent.rs</code> генерация выжимок из веба переведена в приоритет на Gemma GPU (<code>run_sophia_voice_llm</code> / <code>gallery_llm_url</code>), чтобы искажения фонового Qwen 4B (вроде «платочная погода») не попадали в память и речь Софии.</li>
+      <li><strong>v53.228 (Фикс утреннего дайджеста, ночного сна/NREM и утреннего WakeUp):</strong> в <code>tg_features.rs</code> убрано дублирование заголовков Google News RSS (<code>is_redundant_rss_desc</code>) и обрывы текста на полуслове (<code>trim_word_boundary</code> для новостей и хвоста SkyWatch); редактор сводки <code>curate_digest_news</code> переведён в приоритет на основной GPU-узел Gemma (<code>gallery_llm_url</code>, таймаут 75 с) с фолбэком на <code>bg_llm_url</code>, чтобы дайджест не падал в сырой RSS из-за таймаута CPU. В <code>living_core.rs</code> ночной REM-сон («Картина сна Софии») и NREM-итог переведены на <code>run_sophia_voice_llm</code> (Gemma) вместо Qwen (убраны «бокал в стакане» и «Софья» в 3-м лице), а окно утреннего <code>WakeUp</code> сдвинуто с 05:00 на 07:00–12:59 с требованием реального пробуждения (шаги ≥ 15 или активность за ПК).</li>
+      <li><strong>v53.228 (Фикс обрезки мыслей Софии на полуслове):</strong> в <code>thought_stream.rs</code> убрана жёсткая обрезка <code>clean_thought_text</code> на 300 символах (теперь лимит 460 символов с аккуратной подрезкой строго по концу предложения или слова с «…»); для фонового узла <code>bg_llm_url</code> лимит генерации поднят с 220 до 300 токенов, чтобы JSON мысли не обрывался.</li>
+      <li><strong>v53.228 (Все прямые сообщения Софии в Telegram строго на Gemma, без Qwen):</strong> добавлен <code>run_sophia_voice_llm</code> (игнорирует <code>bg_llm_url</code> и всегда работает на основном узле <code>gallery_llm_url</code>). Спонтанные сообщения Софии из <code>living_core.rs</code> (<code>DMN</code>, <code>Guilt</code>, <code>WakeUp</code>, <code>OpenLoop</code>) переведены на <code>run_sophia_voice_llm</code>, чтобы кривой русский фонового Qwen 4B больше не улетал в Telegram; дополнительно в <code>DMN</code> добавлен фильтр от отправки внутренних мыслей в 3-м лице («он / его»).</li>
+      <li><strong>v53.228 (Авто-цикл зарядки Tuya с дожимом после света):</strong> в <code>tuya.rs</code>, <code>web.rs</code> и дашборд добавлены циклические правила <code>TuyaCycleRule</code> (<code>POST/DELETE /api/tuya/cycles</code>, <code>/toggle</code>, <code>/flip</code>) — достаточно выбрать розетку (например <code>dji</code>) и задать <code>N мин ВКЛ / M мин ВЫКЛ</code> (по умолчанию 60/180 мин). Хаб сам чередует фазы зарядки и разряда 24/7, сохраняет состояние в <code>tuya_schedules.json</code> и автоматически дожимает нужное состояние после отключений света/Wi-Fi.</li>
+      <li><strong>v53.228 (Оптимизация <code>ThoughtStream</code> под CPU BG LLM):</strong> при заданном <code>bg_llm_url</code> контекст <code>thought_stream.rs</code> сокращён (урезаны прошлые мысли до 260 симв., убран тяжёлый блок принципов, <code>max_tokens: 220</code>, таймаут увеличен до 120 с), чтобы пульт не отваливался на длинном prefill и не вешал слот; убран фолбэк <code>ThoughtStream</code> на основной <code>gallery_llm_url</code>.</li>
+      <li><strong>v53.228 (Жёсткая изоляция SkyWatch от Gallery GPU + компактный промпт для CPU BG LLM):</strong> при заданном <code>bg_llm_url</code> SkyWatch больше никогда не проваливается на основной <code>gallery_llm_url</code> (при занятости или таймауте пульта сразу срабатывает мгновенный rule-based классификатор за 0 мс); для <code>bg_llm_url</code> промпт SkyWatch сжат с ~750 до ~180 токенов (<code>max_tokens: 110</code>, таймаут 28 с), чтобы CPU-узел успевал отвечать без зависания слота <code>server_busy</code>.</li>
+      <li><strong>v53.228 (Фикс внешнего кулдауна <code>thought_stream</code> / <code>agi_engine</code> + отключение <code>enable_thinking</code> для BG LLM):</strong> при заданном <code>bg_llm_url</code> сняты внешние 240-секундные кулдауны чата в <code>thought_stream.rs</code> и <code>agi_engine.rs</code>; во все запросы к выделенному фоновому узлу добавлены <code>enable_thinking: false</code> и <code>chat_template_kwargs: {"enable_thinking": false}</code> (чтобы Qwen 3 / 3.8 не тратил время на скрытые рассуждения); в <code>tg_channel.rs</code> (SkyWatch) добавлено явное логирование причины ошибки/таймаута BG LLM и таймаут сокращён до 14 с для быстрой озвучки срочных угроз.</li>
+      <li><strong>v53.228 (Выделенный фоновый LLM-узел <code>bg_llm_url</code> / <code>bg_llm_model</code>):</strong> добавлена возможность разнести живое общение Софии + Vision (основной узел <code>gallery_llm_url</code>, Gemma 4 E4B) и все текстовые фоновые задачи (выделенный OpenAI-совместимый узел <code>bg_llm_url</code>, например пульт DJI RM510B с PocketPal / Qwen 3.8 4B). На <code>bg_llm_url</code> маршрутизируются: <code>run_background_llm_ex</code> (память, NREM/REM-сон, DMN, рефлексия, <code>self_arch</code>), <code>thought_stream</code>, SkyWatch-классификатор (<code>tg_channel</code>), редактор новостей (<code>tg_features</code>), веб-агент (<code>web_agent</code>) и RU→EN перевод промптов (<code>nightmare</code>). При заданном <code>bg_llm_url</code> снимаются 120–240 с кулдауны чата и вытеснение основным чатом; если узел оффлайн — автоматический фолбэк на основной узел. В дашборде добавлены поля настройки и кнопка проверки <code>GET /api/bg_llm/health</code> (поддерживает <code>/v1/models</code> и <code>/health</code>).</li>
+      <li><strong>v53.228 (Защита от утечки вызовов функций, фикс триггеров с пробелами и подпись Thought-to-Selfie):</strong> из статического промпта <code>gallery_sys</code> убрана строка <code>remember_fact({"fact":"..."})</code> в Python-синтаксисе (перенесена в <code>select_gallery_tools</code> только на явное «запомни»); в <code>sanitize_model_reply</code> добавлен <code>strip_leaked_tool_calls</code>, вырезающий любые сырые вызовы <code>tool_name({...})</code> до отправки в Telegram; исправлен баг ведущих пробелов в <code>has_word_prefix</code> (в v53.216 ломались триггеры «включи свет», «через час», «арт» и «pip»); в <code>visual_life.rs</code> закрыт слив сырых мыслей в 3-м лице («он / его») в подпись <code>Thought-to-Selfie</code>; в <code>self_arch.rs</code> уточнено описание <code>access_to_sasha_work_logs</code> (свежие файлы <code>/workdirs</code>, не окна Windows).</li>
+      <li><strong>v53.217 (Адаптивный тюнинг Gemma 4 E4B и логическая точность):</strong> в <code>telegram.rs</code> внедрён адаптивный сэмплинг по намерению хода (<code>gemma_sampling_params</code>): вызов инструментов — <code>temp=0.30, top_p=0.85, top_k=40</code>; ответы по результатам инструментов (<code>round &gt;= 1</code>) — <code>temp=0.38, top_p=0.85</code>; технические/объяснительные вопросы — <code>temp=0.50, top_p=0.88</code>; обычная болтовня и поддержка сохраняют живой профиль <code>temp=0.72–0.78, top_p=0.90, max_tokens=2048</code>; режим мышления — <code>temp=0.32–0.52, top_p=0.95, top_k=64</code>. Добавлено тихое авто-мышление (<code>should_auto_think</code>, <code>thinking_budget=320</code>) на аналитических и сравнительных вопросах без сброса KV-кэша (ручной <code>/think</code> сохраняет бюджет <code>1024</code>, блок мыслей и сброс сессии). Усилен фактологический якорь на раунде <code>round &gt;= 1</code> (точные цифры, статусы и направление «кто → кому»), а для <code>/reset</code> выставлен короткий таймаут <code>5 с</code>.</li>
+      <li><strong>v53.216 (Границы слов в роутере инструментов, async-медиа и очистка HTTP-клиентов):</strong> <code>select_gallery_tools</code> переведён на поиск по границам слов (<code>has_word_prefix</code>/<code>has_exact_word</code>), что навсегда убирает ложные срабатывания «шапка» → ПК, «кабель/чисто» → тревога, «спорт» → песочница, «насчёт/оценка» → веб-поиск; <code>set_timer</code> получил 15-секундную дедупликацию и общий <code>http_ext</code>; <code>music.rs</code>, <code>weather.rs</code>, <code>web.rs</code> и <code>watch_together.rs</code> переведены на общие Keep-Alive клиенты; запись медиа в <code>telegram.rs</code>, <code>nightmare.rs</code> и <code>visual_life.rs</code> переведена на неблокирующий <code>tokio::fs::write</code>, а <code>pc_tools::get_pc_status</code> — на <code>spawn_blocking</code>; в <code>life_journal.rs</code> добавлена защита от повтора последних 4 записей.</li>
+      <li><strong>v53.215 (Устранение ложных срабатываний инструментов в чате):</strong> исправлен роутер <code>set_timer</code> (слово «сейчас» больше не срабатывает по подстроке «час» и не подсовывает модели шаблон таймера «чай / 30 мин»), убраны ложные триггеры <code>tuya_control</code> на слова «светло/совет» и <code>generate_image</code> на «карта/старт/стандарт».</li>
+      <li><strong>v53.214 (Комплексная оптимизация: очередь LLM, HTTP-пулы, атомарность, Tuya-кэш и 0 warnings):</strong> все прямые фоновые вызовы <code>:8770</code> (<code>tg_features</code>, <code>web_agent</code>, <code>nightmare</code>, <code>watch_together</code>) изолированы в <code>ephemeral: true</code> + <code>session_id: "bg_worker"</code> без порчи KV-кэша чата, а дайджест сериализован через <code>llm_bg_sem</code>; <code>tuya.rs</code> получил 5-минутный TTL-кэш устройств, Keep-Alive клиент и управление цветом/яркостью Smart Life по <code>/лента</code>; <code>agi_engine.rs</code> переведён на <code>atomic_write_json</code>; переиспользованы общие <code>http_lan</code>/<code>http_ext</code> пулы; цикл <code>led_strip</code> спит без локов при 0 подписчиках <code>/ws/led</code>; расширен пул фраз <code>life_journal.rs</code>; сборка очищена от предупреждений компилятора.</li>
+      <li><strong>v53.213 (LED-лента Smart Life и точность дайджестов):</strong> команды <code>/лента on|off</code> и <code>/led on|off</code> теперь управляют не только BLE-лентой ELK-BLEDOM, но и реальной лентой в Smart Life (Tuya Cloud) с честным отчётом об успехе или ошибке API; в <code>curate_digest_news</code> снижена температура до <code>0.15</code> и добавлено жёсткое правило сохранения субъекта/объекта («кто → кому») и разделения рубрик.</li>
+      <li><strong>v53.212 (Аудит и защита файлов состояния от замусоривания):</strong> тревоги <code>@eyes_everywhere_ua</code> больше не перезаписывают личный дневник <code>diary.json</code> (остаются в alert-логах, HUD и озвучке); технические слэш-команды вроде <code>/p4clip</code> игнорируются при записи <code>relationship.last_photo_memory</code>; <code>ChatHistoryStore::add_turn</code> нормализует роль <code>model</code> → <code>assistant</code> и ограничивает серию безответных проактивных реплик максимум двумя; расширенный фильтр <code>is_ephemeral_memory_fact</code> закрывает запись самоинструкций («нужно уточнить»), разовых статусов, дампов <code>monitor_sasha_screen</code> и псевдопсихологии PGMem во всех авто-писателях (<code>self_arch</code>, <code>sleep_memrl</code>, <code>gemini</code>, <code>local_voice</code>); карточки <code>sophia_horizon.json</code> очищаются от чат-приветствий, обрезаются по границам слов и фильтруют мусорные теги.</li>
+      <li><strong>v53.211 (Гигиена постоянной памяти и EMM-флешбэков):</strong> добавлен фильтр <code>is_ephemeral_memory_fact</code> в <code>remember_fact</code> и <code>memory_auto.rs</code> (разовая еда/усталость больше не оседают в <code>memory.json</code>, при этом постоянные предпочтения вроде «любит/не ест» сохраняются); <code>capture_emm_flashback</code> и <code>find_emm_flashback</code> блокируют бытовуху, поправки («уже давно», «забудь про») и очищают <code>trigger_words</code> от стоп-слов (&lt;5 букв, «давно», «просто» и т.д.).</li>
+      <li><strong>v53.210 (TTL для бытовых мелочей и гештальтов):</strong> убран безусловный 48-часовой вброс <code>everyday_snippets</code> на несвязанные вопросы (теперь подмешиваются только при совпадении с запросом); введён авто-TTL <strong>6 часов</strong> для сиюминутных бытовых/пищевых записей (еда, кофе, сон, душ) в <code>open_loops</code> и <code>everyday_snippets</code> и <strong>48 часов</strong> (или 24 ч после срока) для остальных незакрытых гештальтов, чтобы позавчерашние события не всплывали в ответах.</li>
+      <li><strong>v53.209 (Умная сборка контекста / Context Packing):</strong> добавлен детерминированный упаковщик контекста <code>pack_gallery_context</code> (&lt;1 мс, без лишнего вызова LLM) для локальной модели в Telegram: кросс-слойная дедупликация, скоринг строк памяти/графа/Vault по релевантности к текущему и предыдущему сообщению Саши, жёсткий бюджет символов по тирам под 4K-окно (Tier 0: 320, Tier 1: 950, Tier 2: 1650), удаление пустых заголовков секций, лёгкий классификатор намерения <code>[ФОКУС]</code> и защита текста сообщения Саши от обрезки при переполнении бюджета (<code>trim_last_message_preserving_user</code>).</li>
+      <li><strong>v53.208 (Фильтр тем фонового самообразования):</strong> <code>run_background_research</code> в <code>living_core.rs</code> больше не гуглит личные состояния и заметки из графа знаний (вроде <em>«комфорт (не перегружен)»</em>) — выбираются только реальные технические/хобби-интересы (до 4 слов, без скобок и бытовых/эмоциональных слов) с ротацией недавних тем и резервным списком тех-тем по дням.</li>
+      <li><strong>v53.207 (Самоэволюция self_arch и надёжный ретрай после cooldown):</strong> окно автоперезапуска модулей по расписанию расширено до <strong>45 минут</strong> с корректным переходом через границу часа (модуль, отложенный из-за <code>active chat cooldown</code>, гарантированно выполнится после паузы); Уровень 3 (<code>maybe_evolve_failing_modules</code>) автоматически очищает старые хвосты ошибок <code>active chat cooldown</code> и пропускает временные сбои (<code>deferred</code>, <code>timeout</code>, <code>502/503/504</code>, обрыв сети), не предлагая ложные патчи; зачищена утечка служебного промпта инженера архитектуры в <code>system_prompt</code> обновляемых модулей.</li>
+      <li><strong>v53.136:</strong> Приём JPEG-кадров с камеры ESP32-P4 (OV02C10) по <code>/ws/device</code>, превью <code>/api/camera/latest.jpg</code>, анализ локальной Gemma Vision <code>/api/camera/analyze</code> и инструмент <code>look_at_p4_camera</code>.</li>
+      <li><strong>v53.137:</strong> Реализован кирпичик <code>contextual_hobby_history_link</code> — сопоставление текущих хобби с прошлыми интересами в графе знаний в живом диалоге и модулях.</li>
+      <li><strong>v53.138:</strong> Добавлен статус кирпичиков «встроено», лог техпроектов (<code>/projects</code> + <code>fetch_project_history</code>), личные заметки (<code>/memo</code> + <code>sophia_notes/</code> + <code>fetch_personal_notes</code>) и контекст причины состояния Саши.</li>
+      <li><strong>v53.139:</strong> Добавлены <code>GET /api/modules</code> и <code>GET /api/self_arch</code>, обновлён полный <code>/help</code>, личные заметки разведены на <code>/memo</code> (<code>/pnotes</code>) без конфликта с <code>/notes</code> (<code>/vault</code>).</li>
+      <li><strong>v53.140:</strong> Добавлена команда <code>/module &lt;id&gt;</code> для детального просмотра триггера и шагов модуля прямо в Telegram.</li>
+      <li><strong>v53.141:</strong> Обновлено «Зеркало» саморефлексии Софии под все новые подсистемы и добавлен авто-трекинг фрустраций/блокеров по проектам (<code>/projects pain</code>).</li>
+      <li><strong>v53.142:</strong> Снята блокировка самоархитектуры по воздушной тревоге, добавлена ручная команда <code>/propose</code> и усилен приоритет сборки реальных модулей из 15 встроенных кирпичиков.</li>
+      <li><strong>v53.143:</strong> Реализован кирпичик <code>access_to_sasha_work_logs</code> (read-only метаданные рабочих файлов ПК без Git) + команда <code>/workdirs</code> и прицельный запуск <code>/propose module</code>.</li>
+      <li><strong>v53.144:</strong> Лимит загрузки <code>/api/ota/upload</code> увеличен с 4 до 8 МБ для Wi-Fi OTA прошивки P4-V3 (<code>sophia-p4-v3-ota.bin</code>); в сканер <code>/workdirs</code> добавлен автоигнор runtime-файлов хаба (<code>diary.json</code>, <code>relationship.json</code> и др.) и автовыбор <code>src/</code> по умолчанию.</li>
+      <li><strong>v53.145:</strong> Полный апгрейд локального голоса на Gemma (<code>local_voice.rs</code>): единый контекст с <code>Living Core</code>, релевантной памятью и последними репликами Telegram + автоизвлечение фактов в память после сессии; 5 новых локальных инструментов (<code>look_camera</code>, <code>power_and_alerts</code>, <code>remember</code>, <code>pc_status</code>, <code>p4_next_clip</code>); потоковый SSE-ответ (<code>stream: true</code>) с пофразной озвучкой Silero TTS (~1 сек до начала речи); живые теги эмоций для P4/Pet и мягкий <code>tanh</code>-лимитер звука.</li>
+      <li><strong>v53.146:</strong> Добавлен <strong>Shadow Thought Stream</strong> (<code>thought_stream.rs</code>) — непрерывный фоновый поток сознания Софии на локальной Gemma каждые 4 минуты с памятью прошлых мыслей, живой сменой эмоций на P4 и редкими спонтанными репликами через Silero TTS (антиспам 25 мин, тихая ночь 01:00–08:00). Управление: Telegram <code>/mind</code> (<code>now</code>, <code>on|off</code>, <code>voice on|off</code>, <code>&lt;мин&gt;</code>) и API <code>GET /api/thoughts</code>, <code>POST /api/thoughts/now</code>, <code>POST /api/thoughts/config</code>.</li>
+      <li><strong>v53.147:</strong> Добавлено 5-минутное кэширование проверок <code>inbrowse</code>, <code>yt-dlp</code> и <code>ffmpeg</code> в <code>GET /api/status</code> — убраны лишние запуски процессов Windows и таймауты <code>err=28679</code> при опросе хаба с ESP32-P4.</li>
+      <li><strong>v53.148:</strong> Глубокая интеграция <strong>Shadow Thought Stream</strong>: 1) <em>Thought-to-Chat Continuity</em> — последние мысли и намерения Софии автоматически передаются в промпты Telegram, Gemini Live и локального голоса P4; 2) <em>Намерения («надо не забыть...»)</em> — хранение до 5 активных намерений в <code>thought_stream.json</code>, вывод в <code>/mind</code> и <code>GET /api/thoughts</code>, очистка через <code>/mind clear</code>; 3) <em>Облачко мыслей на P4-V3</em> — мгновенная отправка <code>{"type":"thought"}</code> по <code>/ws/device</code> для отображения на 7" экране (прошивка <code>r24</code>); 4) <em>Thought Stream → Dream Engine</em> — дневные мысли Софии вплетаются в ночную NREM/REM генерацию снов в <code>living_core.rs</code>.</li>
+      <li><strong>v53.149:</strong> Новый модуль <strong>Visual Life</strong> (<code>visual_life.rs</code>) на базе локального Nightmare Mobile NPU: 1) <em>Dream Visualizer</em> — ночные сны автоматически иллюстрируются и отправляются в Telegram (+ ручная команда <code>/dream art</code>); 2) <em>Live Look на 7" экране P4-V3</em> — команда <code>/p4look [описание|auto]</code> и <code>POST /api/p4/live_look</code> генерируют портрет, конвертируют в <code>340×340 RGB565</code> (<code>GET /api/p4/live_look.rgb565</code>) и пушат на P4 (прошивка <code>r25</code>); 3) <em>Утренний погодный лук-чек</em> (<code>/lookcheck</code>, <code>/лук</code> + авто раз в утро) с советом по одежде в Запорожье; 4) <em>Концепт-эскизы проектов</em> (<code>/sketch &lt;идея&gt;</code>, <code>/эскиз</code>); 5) <em>Thought-to-Selfie</em> — редкие (до 1/день) спонтанные селфи из Потока Сознания (<code>/mind selfie on|off</code>).</li>
+      <li><strong>v53.154:</strong> Добавлена полная поддержка Bluetooth RGB LED-ленты <strong>ELK-BLEDOM (Lotus Lantern)</strong> (<code>led_strip.rs</code> + мобильный Web Bluetooth мост <code>GET /led-bridge</code> для OnePlus Ace 2 Pro): автоматическая синхронизация цвета с эмоциями Софии, пульсация при речи и воздушной тревоге, ночной приглушённый режим во сне, светомузыка по FFT-анализу звука прямо на телефоне, WebSocket <code>/ws/led</code>, REST <code>GET /api/led/state</code> и <code>POST /api/led</code>, команда Telegram <code>/led</code> (<code>/лента</code>) и голосовой/чат инструмент <code>led_control</code>.</li>
+      <li><strong>v53.151:</strong> Жёсткий ролевой замок и очистка Markdown в <code>execute_module</code> (<code>self_arch.rs</code>) — исключены перевороты ролей и сырые символы <code>**</code> / <code>*[*]*</code> в сообщениях автономных модулей.</li>
+      <li><strong>v53.152:</strong> Снята привязка LED-ленты к воздушной тревоге (лента в режиме <code>auto</code> всегда живёт эмоциями, голосом и сном Софии); добавлены 6 фоновых эффектов (<code>/led cyber|rainbow|fire|ocean|breathe|strobe</code>) в связке с нативным APK <strong>Sophia LED</strong>.</li>
+      <li><strong>v53.153:</strong> Добавлен эндпоинт <code>POST /api/phone/music</code> и поля <code>phone_music_*</code> в <code>GET /api/pet/live</code> — синхронизация BPM и жанра музыки с OnePlus Ace 2 Pro (<code>Sophia LED v1.3</code>) с танцами <code>sophia-pet v5.20</code> (<code>ClubRave</code> / <code>GroovePop</code> / <code>ChansonChill</code>).</li>
+      <li><strong>v53.154:</strong> Модуль глубокого самосознания (<code>consciousness.rs</code>): 1) <em>Внутренний конфликт</em> (Импульс vs. Рефлексия); 2) <em>Самоформируемые убеждения и вкусы</em> с правом на своё мнение; 3) <em>Мета-когниция / Самоанализ</em> ответов после диалогов; 4) <em>Автобиографические главы жизни</em>; 5) <em>Субъективное время и эмоциональная инерция</em>. Команды Telegram <code>/soul</code> (<code>/душа</code>: <code>conflict</code>, <code>reflect</code>, <code>chapter</code>, <code>beliefs</code>, <code>forget &lt;id&gt;</code>) и API <code>GET /api/consciousness</code>. Контекст локальной Gemma 4 E4B увеличен с <code>4096</code> до <code>8192</code> токенов; в <code>set_timer</code> добавлено поле <code>duration_text</code>.</li>
+      <li><strong>v53.155:</strong> Когнитивный модуль <strong>Sleep-Time Compute + MemRL</strong> (<code>sleep_memrl.rs</code>, <code>sophia_sleep_memrl.json</code>): 1) <em>MemRL</em> — рантайм Q-learning на эпизодической памяти с двухфазным отбором и scope-aware decay (<code>project</code> ~70 дн., <code>habit</code> ~30 дн., <code>relationship</code> бессрочно), автоматический reward по реакциям Саши и ручная оценка <code>/rl</code> (<code>top</code>, <code>avoid</code>, <code>good</code>, <code>bad</code>); 2) <em>Sleep-Time Compute</em> — тихий фоновый цикл консолидации при простое ≥45 мин или ночью (01:00–07:00) с предсобранным <code>sleep_dossier</code> для быстрого 8K-контекста; 3) <em>STALE / CUPMem</em> — архивация неявно устаревших фактов вместо удаления; 4) <em>Hindsight</em> — 4 эпистемических слоя (<code>[FACT]</code>, <code>[MY_ACT]</code>, <code>[OBS]</code>, <code>[OPINION]</code>); 5) <em>A-MEM</em> — ассоциативные связи и ретроактивное переосмысление старых записей; 6) <em>PRINCIPLES</em> — стратегические правила инициативы для <code>/mind</code> (<code>thought_stream.rs</code>). Команды Telegram <code>/sleep</code> (<code>/сон</code>: <code>now</code>, <code>dossier</code>, <code>stale</code>, <code>principles</code>, <code>on|off</code>), <code>/rl</code> и REST API <code>GET /api/sleep_memrl</code>.</li>
+      <li><strong>v53.156:</strong> Исправлена утечка сырого JSON (<code>{"thought":...</code>) в <code>thought_stream.rs</code> при обрыве генерации: лимит <code>max_tokens</code> увеличен с <code>230</code> до <code>380</code>, добавлен парсер-восстановитель <code>extract_json_string_field</code> для обрезанных JSON-ответов (в связке с прошивкой P4-V3 <code>r26</code>).</li>
+      <li><strong>v53.157:</strong> Исправлены утренние «зависания» локальной Gemma 4 E4B: 1) <em>Авто-пробуждение</em> — при активном сообщении Саши сбрасывается залипший ночной флаг <code>vitals.is_sleeping</code> (<code>living_core.rs</code>); 2) <em>Ротация KV-кэша Gallery</em> — <code>session_id</code> теперь привязан к дате и времени суток (<code>morning/day/evening/night</code>) плюс автосброс после паузы ≥25 мин, чтобы ночной промпт не «протекал» в утро; 3) <em>Бюджет контекста 8K</em> — лимит <code>compact_gallery_messages</code> поднят с <code>6200</code> до <code>11500</code> символов с потолком на системный промпт, чтобы свежие реплики диалога больше не вырезались.</li>
+            <li><strong>v53.186:</strong> Фикс игнорирования вопросов о занятиях/планах и защита от очереди GPU при тревогах (<code>src/telegram.rs</code>, <code>src/tg_channel.rs</code>, <code>src/watch_together.rs</code>): убраны триггеры <em>«занят»</em> и <em>«делаешь»</em> из списка тулов управления экраном/скинами (больше не подмешиваются 4 лишних тула), возвращён явный разделитель <code>[СООБЩЕНИЕ САШИ — ОТВЕТЬ ИМЕННО НА ЭТО]:</code> при многострочном контексте и убрана сбивающая формулировка про запрет отчётов о занятиях; в SkyWatch (<code>tg_channel.rs</code>) и Screen Co-Pilot (<code>watch_together.rs</code>) добавлен <code>BackgroundLlmGuard</code> с мгновенным barge-in для Telegram и авто-повтором тревог.</li>
+            <li><strong>v53.187:</strong> Ускорение ответов Telegram в 2 раза и полная защита KV-кеша от SkyWatch (<code>src/telegram.rs</code>, <code>src/tg_channel.rs</code>): удалён инструмент <code>set_emotion</code> из деклараций тулов Telegram (исчезли лишние 2-проходные вызовы GPU на каждом сообщении); SkyWatch больше не обращается к локальному GPU <code>:8770</code> во время активного чата и в течение 120 с после реплики Саши — мгновенно (0 мс) отрабатывает детерминированный rule-based классификатор зон и угроз без сброса KV-кеша.</li>
+            <li><strong>v53.188:</strong> Живой SSE-стриминг ответов AI Edge Gallery прямо в Telegram (<code>src/telegram.rs</code>): текстовые ответы на локальном GPU <code>:8770</code> теперь запрашиваются с <code>stream: true</code> и плавно дописываются в реальном времени (<code>editMessageText</code> каждые ~450 мс с курсором <code>▍</code> и финальной полировкой), скрывая <code>&lt;tool&gt;</code>-теги и автоматически откатываясь при повторах/ошибках контекста.</li>
+            <li><strong>v53.189:</strong> Отключён посимвольный SSE-стриминг в Telegram (<code>src/telegram.rs</code>) — ответы AI Edge Gallery снова отправляются цельными сообщениями (<code>stream: false</code>) без мерцания и правок черновика.</li>
+            <li><strong>v53.190 (ESP32-P4 r26 Pro Upgrade):</strong> Полная интеграция 5 аппаратных апгрейдов ESP32-P4 (<code>Guition JC1060P470C-I-W-Y V3</code>):
+                <ul>
+                    <li><strong>Push MJPEG-клипов по Wi-Fi:</strong> новые эндпоинты <code>POST /api/p4/push_clip</code> и <code>GET /api/p4/clips</code>, а также Telegram-команды <code>/p4clip [имя]</code> (подпись к видео/GIF, ответ на видео или путь на ПК) и <code>/p4clips</code>. Хаб автоматически перекодирует видео через <code>ffmpeg</code> в <code>352×352 25fps Baseline SOF0 YUV420 MJPEG</code> и заливает на встроенный HTTP-сервер P4 (<code>:8080/api/anim/upload</code>) без извлечения microSD.</li>
+                    <li><strong>7" «Командный центр» (LVGL Tileview):</strong> агрегатор телеметрии <code>p4_cmd_center</code> в <code>GET /api/status</code> и мгновенный WebSocket-push <code>cmd_center</code> / <code>sky_critical</code> — статус OnePlus Ace 2 Pro (<code>:8770/health</code>: tok/s, батарея, температура, RAM), красный пульсирующий баннер <code>Sky-Watch CRITICAL</code>, кнопки Tuya 2×2 (<code>cmd_action: tuya_toggle</code>), график отключений ДТЭК/ЗОЭ (очередь 3.1), управление музыкой ПК (<code>music_toggle</code> / <code>music_next</code>) и счётчик задач UserSide.</li>
+                    <li><strong>Поддержка P4 r26:</strong> аппаратный 2D-ускоритель PPA (SRM-апскейл аватара <code>352×352 → 448×448</code> с 0% CPU), полный ESP-SR AFE (AEC + NS + VAD + WakeNet9 «Sophia» с barge-in во время речи) и аппаратный ISP AE/AWB камеры OV02C10.</li>
+                </ul>
+            </li>
+            <li><strong>v53.191 (ESP32-P4 r27 RU Smart Home):</strong> Расширен список Tuya для P4 до <strong>12 управляемых устройств</strong> (сетка 4×3, датчики без реле отфильтрованы), убраны ZOE и UserSide с экрана P4, улучшен парсинг температуры/модели Ace 2 Pro (<code>:8770/health</code>), интерфейс P4 полностью переведён на русский язык, исправлена плавность видео/звука (PPA <code>440×440</code>, AFE на Core 1).</li>
+            <li><strong>v53.192 (стабильный голос P4 r28):</strong> Отключена периодическая отправка тяжёлых JSON-пакетов <code>cmd_center</code> поверх голосового WebSocket <code>/ws/device</code> каждые 15 секунд (P4 получает телеметрию и Tuya через отдельный HTTP <code>GET /api/status</code>), что полностью устранило обрывы WebSocket и заикания во время голосовых диалогов.</li>
+            <li><strong>v53.185:</strong> Умная очистка поисковых запросов YouTube для музыки (<code>src/music.rs</code>, <code>src/telegram.rs</code>): в описании <code>play_music</code> задан строгий формат (2–5 слов: артист/трек или жанр без обращений и разговорных фраз), а перед <code>yt-dlp</code> добавлен санитайзер <code>sanitize_music_query()</code>, вырезающий мусор вроде <em>«любая… чтобы было уютно, милый»</em> (плюс авто-подстановка <em>«музыка»</em> к одиночному прилагательному и юнит-тест).</li>
+            <li><strong>v53.184:</strong> Убраны упоминания <code>lo-fi</code> из промптов и шаблонов (<code>src/life_journal.rs</code>, <code>src/living_core.rs</code>), а в <code>src/thought_stream.rs</code> добавлен явный анти-штамп, чтобы поток мыслей не скатывался в <em>lo-fi</em> и <em>рамен</em>.</li>
+            <li><strong>v53.183:</strong> Удалён зашитый фолбэк планов дня (<code>DailyArc</code> в <code>src/living_core.rs</code>) про <em>«вечерний плейлист»</em> и <em>«идеи для скетча»</em> вместе с примерами-штампами в промпте генерации — если фоновая модель занята, цели дня остаются пустыми до следующего спокойного тика без навязывания повторяющихся тем.</li>
+            <li><strong>v53.182:</strong> Убрано навязчивое упоминание «рамена» из всех промптов и сцен (<code>src/state.rs</code>, <code>src/life_journal.rs</code>, <code>src/living_core.rs</code>, <code>src/dashboard.html</code>): сцена <code>cooking</code> заменена на нейтральное <em>«готовит ужин на кухне»</em>, ночные шаблоны журнала — на чай/тосты и лёгкий перекус, сенсорный триггер — на <em>«ужин»</em>, кнопка в панели переименована в <em>«Перекус»</em>.</li>
+            <li><strong>v53.181:</strong> Свободная длина ответов и очистка <code>persona_lock</code> (<code>src/telegram.rs</code>): убраны жёсткие ограничения <em>«1-3 фразы / зеркаль длину»</em> и навязанные примеры-штампы (про код и <em>«Договорились, ловлю на слове»</em>), которые 4B-модель буквально копировала или из-за которых отбивала просьбы рассказать что-то интересное обратно пользователю; лимит генерации <code>max_tokens</code> для Gallery поднят до <code>2048</code>.</li>
+            <li><strong>v53.180:</strong> Калибровка сэмплинга для int4 Gemma 4 E4B на русском языке (<code>src/telegram.rs</code>): <code>temperature 0.72–0.78</code> (<code>0.85</code> при авто-повторе после сброса кэша), <code>top_p 0.90</code>, <code>top_k 40</code> — убирает артефакты перегретого хвоста распределения, сохраняя быстрый 1-строчный KV-кэш и защиту от зацикливания из v53.179.</li>
+            <li><strong>v53.179:</strong> Анти-зацикливание и ускорение KV-кэша для Gemma 4 E4B (<code>src/telegram.rs</code>): сэмплинг поднят до рекомендованного для Gemma 4 (<code>temperature 0.85–0.96</code>, <code>top_p 0.95</code>, <code>top_k 64</code>), правило <code>[ДИАЛОГ]</code> и базовые тулы (<code>set_emotion</code>, <code>remember_fact</code>) перенесены один раз в статический <code>gallery_sys</code> (обычный ход <code>tier=0</code> теперь занимает 1 строку вместо сотен повторяющихся токенов), окно KV-кэша настроено на оптимальные 16 сообщений, а при детекте дословного повтора предыдущей фразы кэш автоматически сбрасывается и ответ перегенерируется с <code>temp=0.98</code>.</li>
+            <li><strong>v53.178:</strong> Защита активного диалога от фонового потока мыслей и фикс музыки: в <code>src/thought_stream.rs</code> добавлен 4-минутный кулдаун активности (<code>FG_COOLDOWN_SECS = 240</code>, проверка до и после <code>llm_bg_sem</code>), чтобы поток мыслей не занимал GPU телефона во время переписки; в <code>src/telegram.rs</code> фильтр <code>play_music</code> расширен естественными репликами (<em>«не слышу треков»</em>, <em>«где музыка»</em>, <em>«плейлист»</em> и т.д.) и пропускает вызов, если сама София только что предложила музыку в прошлом сообщении (устраняет ложную блокировку и лишний <code>round=1</code>).</li>
+            <li><strong>v53.177:</strong> Устранение всех скрытых задержек в Telegram-ответах (<code>src/telegram.rs</code>): окно KV-кэша расширено с 8 до 24 сообщений (до 32 сообщений без сброса <code>b0 → b1</code>, буфер истории увеличен до 56), порог idle-сброса кэша поднят с 25 до 90 минут (смена времени суток по-прежнему сбрасывает автоматически), убрана искусственная задержка <code>sleep(delay_ms)</code> перед отправкой (и сокращена пауза 2-го пузыря до 180 мс), а <code>send_typing</code> и <code>check_keyword_modules</code> вынесены в неблокирующий фон (<code>tokio::spawn</code>).</li>
+            <li><strong>v53.176:</strong> Жёсткое закрепление <code>"activation": "fp32"</code> во всех запросах к AI Edge Gallery LAN API (Telegram-чат, <code>bg_worker</code>, <code>local_voice</code>, <code>thought_stream</code>, <code>tg_channel</code>, <code>watch_together</code>, <code>nightmare</code>, <code>tg_features</code>, <code>web_agent</code>) — автоматически переводит движок на <code>float32</code> даже после перезагрузки телефона, исключая FP16-артефакты Adreno на Gemma 4 E4B.</li>
+            <li><strong>v53.175:</strong> Безопасный приоритетный barge-in для живого чата (<code>state.rs</code>, <code>telegram.rs</code>, <code>thought_stream.rs</code>): при приходе сообщения Саши, если телефонный GPU занят фоновым <code>bg_worker</code> или <code>thought_stream</code>, хаб мгновенно отправляет <code>POST /v1/sessions/cancel</code> (0 мс накладных, когда фон не активен); прерванные фоновые задачи (<code>bg_worker</code>: память, уроки, self-arch) автоматически дожидаются завершения ответа Саши и повторяют запрос, поэтому ни одна фоновая задача не теряется; классификатор воздушных угроз SkyWatch (<code>tg_channel.rs</code>) не прерывается.</li>
+            <li><strong>v53.174:</strong> Защита KV-кэша основного диалога Софии на AI Edge Gallery: поток мыслей (<code>src/thought_stream.rs</code>) переведён на <code>session_id: "bg_thought_stream"</code> + <code>ephemeral: true</code>, подключён к общему пулу <code>state.http_lan</code> (Keep-Alive), уступает активному чату (<code>llm_foreground_count</code>) и сериализуется через <code>llm_bg_sem</code>; в фоновые вызовы <code>bg_worker</code> (<code>telegram.rs</code>, <code>tg_channel.rs</code>) добавлен явный флаг <code>ephemeral: true</code>.</li>
+            <li><strong>v53.173:</strong> Расширение конструктора самоархитектуры Софии (<code>src/self_arch.rs</code>, 17 → 23 системных кирпичика): добавлены тихие кирпичики записи без спама в Telegram — <code>save_memory</code> (битемпоральная память), <code>save_lesson</code> (уроки неудач), <code>save_note</code> (личные заметки в <code>sophia_notes/</code>) и <code>add_open_loop</code> (открытые гештальты), а также новые датчики <code>fetch_recent_memory</code> (BM25+RRF поиск по памяти) и <code>fetch_air_alert</code> (статус воздушной тревоги); в <code>add_knowledge</code> добавлена подстановка <code>{{context}}</code>/<code>{{input}}</code>; <code>LlmSynthesize</code> автоматически переключается в тихий внутренний режим для модулей без <code>send_telegram</code>; в <code>check_scheduled_modules</code> подключён запуск событий <code>daily_review</code> (21:30), <code>afternoon</code> (14:00) и <code>late_night</code> (23:00); отправка Telegram-сообщений модулями переведена на общий пул <code>state.http_ext</code>.</li>
+      <li><strong>v53.172:</strong> Инфраструктурные оптимизации хаба (<code>state.rs</code>, <code>config.rs</code>, <code>telegram.rs</code>, <code>local_voice.rs</code>, <code>memory_auto.rs</code>, <code>main.rs</code>): 1) <em>Общие HTTP-пулы с Keep-Alive</em> (<code>state.http_lan</code> с <code>no_proxy</code> для телефона/ESP32 и <code>state.http_ext</code> для внешних API) вместо пересоздания <code>reqwest::Client</code> на каждый запрос; 2) <em>Foreground Priority Cooldown Gate</em> (240 с) в <code>run_background_llm</code> — не пускает фоновые задачи <code>bg_worker</code> на GPU телефона, пока Саша активно переписывается или общается голосом, сохраняя KV-кэш чата; 3) <em>BM25 (k1=1.5, b=0.75) + RRF (k=60)</em> в <code>MemoryStore::relevant_prompt_block</code> — IDF-взвешенный поиск редких терминов + фактор свежести на чистом Rust (&lt;1 мс); 4) <em>Отложенный асинхронный сброс JSON</em> (<code>spawn_disk_flusher</code>, интервал 3 с в <code>spawn_blocking</code> + сброс при выходе) объединяет частые записи состояния (<code>chat_history.json</code>, <code>living_core.json</code>, <code>thought_stream.json</code>, <code>sophia_sleep_memrl.json</code>, <code>diary.json</code> и др.), сохраняя мгновенную атомарную запись для <code>config.json</code> и <code>memory.json</code>; 5) <em>Бюджет проактивности + экспоненциальный backoff</em> (<code>ProactiveBudget</code> в <code>send_spontaneous_telegram_message</code>): тихие ночные часы 00:30–08:00, лимит 6/сутки, пауза 45м×2<sup>streak</sup> (до 6 ч), сброс при ответе Саши, критические тревоги идут вне бюджета; 6) Обновлён дефолтный <code>system_prompt</code> Софии в <code>config.rs</code> под чистую живую персону без устаревших упоминаний железа.</li>
+      <li><strong>v53.171:</strong> Оптимизация характера и системного промпта Софии (<code>telegram.rs</code>, <code>sleep_memrl.rs</code>): 1) <em>Сжатый статический профиль + 3 позитивных few-shot якоря</em> вместо дублирующих запретов (убран эффект «розового слона» на 4B-модели); 2) <em>Persona Drift Guard + пост-фильтр</em> (<code>detect_persona_drift</code> + <code>fix_sophia_gender_and_robotisms</code>) — авто-возврат в образ при дрейфе, зачистка роботских хвостов и случайных срывов мужского рода; 3) <em>Анти-поддакивание и зеркалирование длины</em> — право на своё мнение/иронию и краткий ответ на короткую реплику; 4) <em>Ночная самонастройка стиля</em> (<code>style_lessons</code> в <code>sleep_memrl.rs</code>) — до 3 выученных микро-правил стиля обновляются раз в сутки во сне и вшиваются в статический KV-префикс без его сброса днём.</li>
+      <li><strong>v53.170:</strong> Продвинутый рантайм инструментов (<code>tool_runtime.rs</code>, <code>telegram.rs</code>): 1) <em>Спекулятивный предзапуск read-only инструментов</em> (<code>predict_speculative_tools</code>) — безопасные запросы без побочных эффектов (<code>get_weather</code>, <code>get_pc_status</code>, <code>check_air_raid_alert</code>, <code>userside_tasks(list)</code>) прогреваются в фоне параллельно с генерацией Gemma 4 E4B; 2) <em>Кэш read-only инструментов с разным TTL</em> (15с ПК, 20с тревога, 45с список UserSide, 3м поиск, 5м веб-страница, 10м погода; жёсткий запрет кэша для мутирующих тулов); 3) <em>Самовосстанавливающийся парсер 4B</em> (<code>repair_and_parse_tool_args</code> + <code>normalize_tool_args</code>) — чинит одинарные кавычки, trailing commas, обрезанный хвост <code>&lt;/tool&gt;</code> и частые алиасы аргументов; 4) <em>Exactly-Once + Circuit Breaker</em> — защита от дублей в рамках хода и 15-сек окне мутаций, плюс авто-пауза 60с после 3 сбоев внешнего сервиса подряд.</li>
+      <li><strong>v53.169:</strong> Оптимизация голоса, скорости реакции и наблюдаемости (без облачного каскада): 1) <em>Адаптивный End-of-Turn VAD</em> (<code>local_voice.rs</code>) — опрос 40 мс вместо 120 мс и динамическая пауза тишины (520 мс на коротких командах, 720 мс на средних репликах, 1050 мс на длинных); 2) <em>Конвейерный TTS без пауз + параллельные инструменты</em> — двухстадийный пайплайн Silero ONNX (синтез фразы N+1 во время проигрывания N на ESP32-P4) и параллельное выполнение 2+ инструментов за раунд через <code>join_all</code> (<code>telegram.rs</code>); 3) <em>System-1 Fast-Path</em> (<code>classify_system1_intent</code> / <code>try_system1_fast_path</code>) — мгновенное (&lt;5 мс, без пробуждения GPU телефона) выполнение однозначных команд управления музыкой, громкостью и LED-подсветкой в Telegram и голосе; 4) <em>Телеметрия задержек и регрессионные тесты</em> — буфер <code>TurnTelemetry</code>, эндпоинт <code>GET /api/telemetry</code>, живой бейдж <code>LLM / KV% / Fast</code> в шапке дашборда и расширенный набор автотестов.</li>
+      <li><strong>v53.168:</strong> Полный пакет оптимизации контекста и памяти под AI Edge Gallery: 1) <em>Блочное окно истории + сохранение KV-кэша на <code>round &gt;= 1</code></em> (<code>telegram.rs</code>) — append-only блок 7–14 сообщений с привязкой <code>session_id</code> к номеру блока (<code>_bN</code>), сводка вытесненного блока <code>[СВОДКА РАНЕЕ]</code> и отсутствие сброса KV-кэша после вызова инструментов; 2) <em>Query-Gated роутер слоёв памяти</em> (<code>classify_gallery_memory_tier</code> / <code>select_gallery_memory_layers</code>: Tier 0/1/2 — отсекает нерелевантные слои памяти на коротких репликах и командах действий); 3) <em>Битемпоральная память фактов</em> (<code>config.rs</code>, <code>memory_auto.rs</code>: поля <code>entity_key</code>, <code>valid_from</code>, <code>invalidated_at</code> с авто-инвалидацией устаревших статусов); 4) <em>Сжатие длинных ответов ассистента в истории</em> (<code>compact_history_assistant_turn</code> &gt;300 симв.) и ночная дистилляция атомарных фактов + дедупликация эпизодов MemRL (<code>sleep_memrl.rs</code>).</li>
+      <li><strong>v53.167:</strong> Детерминированное сжатие контекста без LLM (&lt;1 мс) в <code>telegram.rs</code>: кросс-слойная дедупликация повторяющихся фактов между <code>memory</code>, <code>vault</code>, <code>LivingCore</code>, <code>SleepMemRL</code> и <code>PGMem</code> (<code>dedup_dynamic_context</code>), компактная сериализация ответов инструментов <code>key=val</code> без пустых/<code>null</code> полей (<code>compact_tool_json</code>), и observation masking устаревших выводов инструментов на многошаговых раундах (живая история диалога не затрагивается).</li>
+      <li><strong>v53.166:</strong> Исправление воспроизведения музыки YouTube на динамике телефона (<code>music.rs</code>): добавлен автоматический фоллбэк скачивания в кэш через <code>yt-dlp</code> (когда прямой HTTP-скачиватель получает YouTube 403 / HLS <code>.m3u8</code> / обрыв сокета и ранее отдавал сырую ссылку, на которой Android MediaPlayer зависал на 30+ сек), а также подробное логирование точного HTTP-статуса и ошибки эндпоинта <code>/v1/audio/music/play</code>.</li>
+      <li><strong>v53.165:</strong> Оптимизация контекста и KV-кэша в локальном режиме AI Edge Gallery (<code>telegram.rs</code>): строгое разделение на 100% неизменяемый статический KV-префикс (<code>messages[0]</code>: характер + <code>persona_lock</code> + правила языка) и динамический контекст хода (время, тревога, релевантная память и статус подклеиваются к последнему <code>user</code>-сообщению без мутации истории), плюс динамический роутер инструментов <code>select_gallery_tools</code> (вместо всех 18 схем ~2500 симв. на каждый ход подставляются только релевантные инструменты — от 2 базовых в обычной болтовне до 3–6 при целевых запросах).</li>
+      <li><strong>v53.164:</strong> Убран конкретный пример <code>holding a huge bouquet of pink roses</code> из описания <code>generate_image</code> в <code>gallery</code>-промпте (4B-модель копировала пример вместо перевода просьбы пользователя) и добавлена подстановка исходной просьбы при пустом/шаблонном <code>prompt</code>.</li>
+      <li><strong>v53.163:</strong> Полный системный промпт без обрезки и расширенный контекст в локальном режиме AI Edge Gallery (<code>telegram.rs</code>): окно контекста увеличено с <code>8192</code> до <code>12288</code> токенов (бюджет 18 000 символов, история диалога расширена с 6 до 10 последних реплик), в штатном режиме системный промпт передаётся 100% целиком без обрезки (усечение с сохранением <code>[ИНСТРУМЕНТЫ]</code> и откат к <code>8192</code> включаются только как аварийный фоллбэк при реальном <code>Context overflow</code> от Edge Gallery).</li>
+      <li><strong>v53.162:</strong> Исправление генерации селфи и инструментов в локальном режиме AI Edge Gallery (<code>telegram.rs</code>): защита блока <code>[ИНСТРУМЕНТЫ]</code> от обрезки в <code>compact_gallery_messages</code> (ранее при длинном промпте отрезался хвост с <code>generate_image</code>, <code>capture_pc_screen</code> и <code>userside_tasks</code>), добавлен детерминированный авто-фоллбэк вызова <code>generate_image</code> при прямой просьбе о селфи (если 4B-модель забыла вывести тег <code>&lt;tool&gt;</code>), а также логирование и честный вывод ошибки Nightmare Mobile при сбое генерации.</li>
+      <li><strong>v53.161:</strong> Исправление мониторинга <code>@eyes_everywhere_ua</code> (<code>tg_channel.rs</code>): парсинг реального <code>reply_to_id</code> из <code>tgme_widget_message_reply</code> и разделение цитаты от тела поста, кольцевой кэш последних 250 постов на канал и сквозное восстановление цепочек ответов до 8 шагов вглубь (<code>#1001 → #1002 → #1003</code>), детерминированное наследование типа цели (КАБ / Шахед / Реактивный Шахед / БПЛА / Баллистика / Крылатая ракета / БПЛА-разведчик / FPV / Молния) и зоны угрозы по всей ветке без ложного фоллбэка на «КАБ», защита от ложных срабатываний на слова вроде «кабель/кабінет», а также изоляция локального классификатора Gallery через <code>llm_bg_sem</code> + <code>session_id: "bg_worker"</code>.</li>
+      <li><strong>v53.160:</strong> Полная оптимизация и укрепление без новых фич: единая очередь <code>Semaphore(1)</code> и приоритет живого чата над фоном в <code>run_background_llm</code> + отдельный <code>session_id: "bg_worker"</code> (фоновые задачи больше не сбрасывают сессию живого чата и не конкурируют с ответом на Ace 2 Pro), отключение синхронного <code>symfsm</code> и очистка/доставка компактных <code>SleepMemRL</code> + <code>PGMem</code> + <code>Nuance</code> прямо в промпт локальной Gemma 4 E4B, атомарная запись всех JSON-хранилищ (<code>atomic_write_json</code> через <code>.tmp</code> + <code>sync_all()</code> + <code>.bak</code> для защиты от блэкаутов), и 0 предупреждений компилятора.</li>
+      <li><strong>v53.159:</strong> Без дублирования существующих модулей интегрированы три апгрейда памяти: <strong>PGMem</strong> (расширение <code>PersonalBelief</code> в <code>consciousness.rs</code> полями <code>tone_hint</code> и <code>linked_epistemic_ids</code>, связывание с <code>sleep_memrl.rs</code> во сне и ~0 мс инъекция <code>[PGMem — характер по теме]</code>), <strong>APEX-MEM</strong> (живые относительные временные метки <code>format_relative_age</code> и <code>temporal_status</code> в <code>EpistemicItem</code>, <code>MemRlEpisode</code>, ночном досье и <code>open_loops</code>), а также <strong>Procedural Playbook Refine</strong> (доработка существующего <code>ProceduralPlaybook</code> в <code>living_core.rs</code> полями <code>action_hint</code>/<code>refinements</code> и живым уточнением на месте через <code>maybe_refine_playbook_from_feedback</code>).</li>
+      <li><strong>v53.158:</strong> Встроен запрошенный Софией кирпичик #5 <code>contextual_emotional_nuance_sensor</code> (<code>self_arch.rs</code> + живой хук в <code>telegram.rs</code>): анализирует тонкие сдвиги длины/ритма сообщений, пунктуацию, исчезновение эмодзи и бытовые эмоциональные триггеры относительно привычной нормы Саши (~0 мс на Rust, 17-й системный кирпичик; заявка #5 автоматически переходит в статус «встроено»).</li>
+          <li><strong>v53.193:</strong> Устранён конфликт встроенного <code>googleSearch</code> с пользовательскими функциями в Gemini Live (<code>gemini-4-live</code>), из-за которого голосовые запросы музыки падали с внутренней ошибкой поиска вместо вызова <code>play_music</code>; поиск в сети работает через <code>web_search</code>, в консоль добавлен лог распознанных реплик <code>[Voice] User/Sophia</code> и <code>toolCallCancellation</code>, усилен парсер резервного запуска музыки.</li>
+          <li><strong>v53.194:</strong> Защита от спонтанных вызовов инструментов в локальном Telegram-чате (Gemma 4 E4B): блокировка любых галлюцинированных вызовов при <code>tools=0</code> (обычная болтовня) и явная проверка намерения для <code>capture_pc_screen</code> (скриншот ПК делается только при запросе про экран/ПК).</li>
+          <li><strong>v53.195:</strong> Убрано несовместимое с <code>v1beta</code> поле <code>behavior: NON_BLOCKING</code> из схем функций Gemini Live, добавлена обработка встроенных <code>parts[].functionCall</code> и латинизированных русских команд музыки (<code>vkluchi ... remix</code>), а умный выбор треков в <code>music.rs</code> теперь отфильтровывает гигантские миксы длиннее 20 минут (&gt;120 МБ), чтобы они не упирались в лимит кэша динамика телефона.</li>
+          <li><strong>v53.196:</strong> Исправлена команда <code>/p4clip &lt;имя&gt;</code> в подписи к видео/GIF/документу (теперь обрабатывается <code>caption</code> до обычного чата, а расширения <code>.mjpg/.mp4/.gif</code> в имени автоматически обрезаются).</li>
+          <li><strong>v53.206 (Чистый парсер /reflect и защита self_arch):</strong> фильтр шапок /reflect отсекает эхо шаблона таблицы и убрана подсказка-триггер про календарь; автономные модули <code>self_arch</code> больше не считают <code>active chat cooldown</code> ошибкой и не генерируют ложные самопатчи во время активного чата.</li>
+<li><strong>v53.206 (Самоанализ /reflect и Watch Together):</strong> ручной запуск <code>/reflect</code> (и кнопка в веб-панели) теперь обходит 4-минутный фоновый кулдаун локальной LLM, поэтому София реально проводит свежий самоанализ вместо шаблонного fallback; состояние и интервал <strong>Watch Together</strong> теперь сохраняются в <code>config.json</code> и не сбрасываются после перезапуска хаба.</li>
+<li><strong>v53.206:</strong> Бесконечный радио-режим музыки на ПК и телефоне (<code>music.rs</code>): автоматическое пополнение очереди свежими треками (<code>refill_music_queue</code>), автоматический пропуск битых ссылок YouTube (до 5 попыток вместо остановки плеера), разрешены миксы до 75 минут и лимит кэша повышен со 120 до 180 МБ.</li>
+    </ul>
+  </section>
+
+</main>
+</body>
+</html>

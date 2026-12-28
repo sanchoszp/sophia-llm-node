@@ -1,0 +1,2016 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use serde_json::{json, Value};
+use tracing::{info, warn};
+use futures_util::{SinkExt, StreamExt};
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
+
+use crate::state::AppState;
+
+const MAX_CACHE_PER_CHANNEL: usize = 250;
+const MAX_REPLY_CHAIN_DEPTH: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct ChannelPost {
+    pub id: u64,
+    pub channel: String,
+    pub body: String,
+    pub reply_to_id: Option<u64>,
+    pub reply_quote: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedThread {
+    pub chain_text: String,
+    pub combined_text: String,
+    pub current_body: String,
+    pub ancestor_text: String,
+    pub threat_type: Option<(&'static str, &'static str)>,
+    pub count: u32,
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassifiedThreat {
+    pub severity: String, // "critical" | "warning" | "clear"
+    pub zone: String,
+    pub summary: String,
+    pub threat_kind: String,
+    pub threat_label: String,
+    pub threat_count: u32,
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&nbsp;", " ")
+        .replace("<br/>", "\n")
+        .replace("<br>", "\n")
+        .replace("<br />", "\n")
+}
+
+fn strip_html(raw: &str) -> String {
+    let pre = decode_entities(raw);
+    let mut out = String::with_capacity(pre.len());
+    let mut in_tag = false;
+    for ch in pre.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_thought_tags(raw: &str) -> String {
+    let mut s = raw.to_string();
+    while let Some(start) = s.find("<thought>") {
+        if let Some(end_rel) = s[start..].find("</thought>") {
+            let end = start + end_rel + "</thought>".len();
+            s.replace_range(start..end, "");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+/// Extracts `<div ... <class_marker>...>INNER</div>` text cleanly.
+fn extract_div_text_after(slice: &str, class_marker: &str) -> Option<String> {
+    let idx = slice.find(class_marker)?;
+    let after_cls = &slice[idx..];
+    let gt = after_cls.find('>')?;
+    let body_part = &after_cls[gt + 1..];
+    let div_end = body_part.find("</div>")?;
+    let clean = strip_html(&body_part[..div_end]);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Extracts reply_to_id, reply_quote, and byte span of `<a class="tgme_widget_message_reply"...>...</a>`.
+fn extract_reply_info(block: &str, self_post_id: u64) -> (Option<u64>, Option<String>, Option<(usize, usize)>) {
+    let Some(cls_pos) = block.find("tgme_widget_message_reply") else {
+        return (None, None, None);
+    };
+    let tag_start = block[..cls_pos].rfind('<').unwrap_or(cls_pos);
+    let tag_rest = &block[tag_start..];
+    let Some(tag_gt) = tag_rest.find('>') else {
+        return (None, None, None);
+    };
+    let open_tag = &tag_rest[..tag_gt];
+
+    let reply_to_id = open_tag.find("href=\"").and_then(|h| {
+        let after = &open_tag[h + 6..];
+        let end = after.find('"')?;
+        let href = &after[..end];
+        let no_query = href.split(['?', '#']).next().unwrap_or(href).trim_end_matches('/');
+        let last_seg = no_query.rsplit('/').next()?;
+        let parsed = last_seg.parse::<u64>().ok()?;
+        if parsed > 0 && parsed != self_post_id {
+            Some(parsed)
+        } else {
+            None
+        }
+    });
+
+    let close_end = tag_rest
+        .find("</a>")
+        .map(|rel| tag_start + rel + 4)
+        .unwrap_or_else(|| (tag_start + tag_gt + 1).min(block.len()));
+
+    let reply_slice = &block[tag_start..close_end];
+    let reply_quote = extract_div_text_after(reply_slice, "js-message_reply_text")
+        .or_else(|| extract_div_text_after(reply_slice, "tgme_widget_message_text"));
+
+    (reply_to_id, reply_quote, Some((tag_start, close_end)))
+}
+
+/// Parses posts from https://t.me/s/<channel> HTML, preserving reply_to_id and separating reply quote from body.
+pub fn parse_channel_html(html: &str, ch: &str) -> Vec<ChannelPost> {
+    let mut posts = Vec::new();
+    let mut cursor = 0usize;
+
+    while let Some(pos) = html[cursor..].find("data-post=\"") {
+        let val_start = cursor + pos + "data-post=\"".len();
+        let rest = &html[val_start..];
+        let Some(quote_end) = rest.find('"') else {
+            break;
+        };
+        let post_ref = &rest[..quote_end];
+        let (post_ch, post_id) = match post_ref.split_once('/') {
+            Some((c, id_s)) => (c, id_s.parse::<u64>().unwrap_or(0)),
+            None => ("", 0),
+        };
+
+        let next_post_rel = rest[quote_end..]
+            .find("data-post=\"")
+            .unwrap_or_else(|| rest[quote_end..].len().min(12000));
+        let mut block_end = (quote_end + next_post_rel).min(rest.len());
+        while block_end > quote_end && !rest.is_char_boundary(block_end) {
+            block_end -= 1;
+        }
+        let block = &rest[quote_end..block_end];
+
+        if post_id > 0 && post_ch.eq_ignore_ascii_case(ch) {
+            let (reply_to_id, reply_quote, reply_span) = extract_reply_info(block, post_id);
+
+            // Extract the message's own body outside the reply anchor.
+            let mut body = String::new();
+            let search_region = if let Some((_, r_end)) = reply_span {
+                &block[r_end..]
+            } else {
+                block
+            };
+
+            if let Some(txt) = extract_div_text_after(search_region, "js-message_text")
+                .or_else(|| extract_div_text_after(search_region, "tgme_widget_message_text"))
+            {
+                body = txt;
+            } else if let Some((r_start, _)) = reply_span {
+                // Fallback if body somehow appeared before reply block
+                if let Some(txt) = extract_div_text_after(&block[..r_start], "js-message_text")
+                    .or_else(|| extract_div_text_after(&block[..r_start], "tgme_widget_message_text"))
+                {
+                    body = txt;
+                }
+            }
+
+            if !body.is_empty() {
+                posts.push(ChannelPost {
+                    id: post_id,
+                    channel: ch.to_string(),
+                    body,
+                    reply_to_id,
+                    reply_quote,
+                });
+            }
+        }
+
+        cursor = val_start + quote_end + 1;
+        while cursor < html.len() && !html.is_char_boundary(cursor) {
+            cursor += 1;
+        }
+    }
+
+    posts.sort_by_key(|p| p.id);
+    posts.dedup_by_key(|p| p.id);
+    posts
+}
+
+/// Fetches recent public posts from https://t.me/s/<channel> without requiring MTProto login.
+pub async fn fetch_channel_posts(client: &reqwest::Client, channel: &str) -> Result<Vec<ChannelPost>, String> {
+    let ch = channel
+        .trim()
+        .trim_start_matches("https://t.me/s/")
+        .trim_start_matches("https://t.me/")
+        .trim_start_matches('@')
+        .trim_end_matches('/');
+    if ch.is_empty() {
+        return Err("Empty channel name".to_string());
+    }
+
+    let url = format!("https://t.me/s/{}", ch);
+    let resp = client
+        .get(&url)
+        .header("Accept-Language", "uk-UA,uk;q=0.9,ru;q=0.8")
+        .send()
+        .await
+        .map_err(|e| format!("t.me/s/{} network error: {}", ch, e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("t.me/s/{} HTTP {}", ch, resp.status()));
+    }
+
+    let html = resp.text().await.map_err(|e| e.to_string())?;
+    Ok(parse_channel_html(&html, ch))
+}
+
+/// Checks if a short token appears as a standalone word or with allowed Cyrillic/Latin inflection,
+/// preventing false positives like "кабель"/"кабінет" matching "каб".
+fn has_word_token(low: &str, token: &str, allowed_suffixes: &[&str]) -> bool {
+    let mut start = 0usize;
+    while let Some(rel) = low[start..].find(token) {
+        let abs = start + rel;
+        let prev_ok = if abs == 0 {
+            true
+        } else {
+            low[..abs]
+                .chars()
+                .next_back()
+                .map(|c| !c.is_alphabetic())
+                .unwrap_or(true)
+        };
+        if prev_ok {
+            let after = &low[abs + token.len()..];
+            let next_non_alpha = after.chars().next().map(|c| !c.is_alphabetic()).unwrap_or(true);
+            if next_non_alpha {
+                return true;
+            }
+            for suf in allowed_suffixes {
+                if let Some(rest) = after.strip_prefix(suf) {
+                    if rest.chars().next().map(|c| !c.is_alphabetic()).unwrap_or(true) {
+                        return true;
+                    }
+                }
+            }
+        }
+        start = abs + token.len();
+    }
+    false
+}
+
+/// Extracts explicit target count from a single message (returns None if not specified).
+fn detect_explicit_count(text: &str) -> Option<u32> {
+    let low = text.to_lowercase();
+    if low.contains("група") || low.contains("группа") || low.contains("кілька") || low.contains("несколько") || low.contains("рой") || low.contains("декілька") {
+        return Some(3);
+    }
+    if low.contains(" 5 ") || low.starts_with("5 ") || low.contains("п'ять") || low.contains("пять") || low.contains("багато") || low.contains("много") {
+        return Some(5);
+    }
+    if low.contains(" 4 ") || low.starts_with("4 ") || low.contains("чотири") || low.contains("четыре") {
+        return Some(4);
+    }
+    if low.contains(" 3 ") || low.starts_with("3 ") || low.contains("три ") || low.contains("ще 3") || low.contains("еще 3") || low.contains("ещё 3") {
+        return Some(3);
+    }
+    if low.contains(" 2 ") || low.starts_with("2 ") || low.contains("два ") || low.contains("дві ") || low.contains("пара ") || low.contains("ще 2") || low.contains("еще 2") || low.contains("ещё 2") {
+        return Some(2);
+    }
+    let jet_lines = low.lines().filter(|l| l.contains("реактив")).count() as u32;
+    if jet_lines > 1 {
+        return Some(jet_lines.min(5));
+    }
+    None
+}
+
+/// Strips URLs, @mentions, #hashtags, and promo/donation footers from channel posts
+/// so neither threat detectors nor the local 4096-token LLM waste tokens on garbage.
+pub fn sanitize_channel_text(raw: &str) -> String {
+    const NOISE_LINE_MARKERS: &[&str] = &[
+        "підписатися",
+        "подписаться",
+        "підписуйтесь",
+        "подписывайтесь",
+        "надіслати новину",
+        "прислать новость",
+        "бот зворотного",
+        "бот обратной",
+        "банка моно",
+        "поділитися",
+        "поделиться",
+        "наш резерв",
+        "резервний канал",
+        "резервный канал",
+        "карта тривог",
+        "карта тревог",
+        "#реклама",
+    ];
+    let mut kept_lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_lowercase();
+        if NOISE_LINE_MARKERS.iter().any(|m| low.contains(m)) {
+            continue;
+        }
+        let cleaned_tokens: Vec<&str> = trimmed
+            .split_whitespace()
+            .filter(|tok| {
+                let t = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';' | ':'));
+                let tl = t.to_lowercase();
+                if tl.starts_with("http://")
+                    || tl.starts_with("https://")
+                    || tl.starts_with("t.me/")
+                    || tl.starts_with("www.")
+                {
+                    return false;
+                }
+                if t.starts_with('@') || t.starts_with('#') {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if !cleaned_tokens.is_empty() {
+            kept_lines.push(cleaned_tokens.join(" "));
+        }
+    }
+    kept_lines.join(" ")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Deterministic explicit weapon/target type detector.
+/// Expanded for @eyes_everywhere_ua («Очі Всюду») slang & emoji conventions.
+/// Returns `None` if no weapon type is explicitly mentioned (NEVER blindly defaults to "kab"!).
+pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static str)> {
+    let low = text.to_lowercase();
+
+    if low.contains("шахед-238")
+        || low.contains("shahed-238")
+        || low.contains("герань-3")
+        || (low.contains("реактив")
+            && !low.contains("рсзв")
+            && !low.contains("рсзо")
+            && !low.contains("ракет")
+            && !low.contains("артилер")
+            && !low.contains("смерч")
+            && !low.contains("ураган")
+            && !low.contains("торнадо")
+            && !has_word_token(&low, "град", &["и", "ы", "ів", "ов", "ом", "ами"]))
+    {
+        return Some(("shahed_jet", "Реактивный Шахед"));
+    }
+    if low.contains("рсзв")
+        || low.contains("рсзо")
+        || low.contains("смерч")
+        || low.contains("ураган")
+        || low.contains("торнадо")
+        || has_word_token(&low, "град", &["и", "ы", "ів", "ов", "ом", "ами"])
+    {
+        return Some(("mlrs", "РСЗВ"));
+    }
+    if low.contains("молнія") || low.contains("молния") || low.contains("блискавк") {
+        return Some(("molniya", "БПЛА Молния"));
+    }
+    if has_word_token(&low, "фпв", &["шка", "шки", "шек"])
+        || has_word_token(&low, "fpv", &[])
+        || low.contains("мавік")
+        || low.contains("мавик")
+        || low.contains("mavic")
+        || has_word_token(&low, "скид", &["и", "ы", "ів", "ов", "у"])
+    {
+        return Some(("fpv", "FPV-дрон"));
+    }
+    if has_word_token(&low, "каб", &["и", "ы", "а", "у", "ом", "ів", "ов", "ам", "ами", "ах"])
+        || has_word_token(&low, "фаб", &["и", "ы", "а", "у", "ів", "ов"])
+        || has_word_token(&low, "уаб", &["и", "ы", "ів", "ов"])
+        || low.contains("умпб")
+        || low.contains("авіабомб")
+        || low.contains("авиабомб")
+        || text.contains('💣')
+    {
+        return Some(("kab", "КАБ"));
+    }
+    if low.contains("баліст")
+        || low.contains("баллист")
+        || low.contains("іскандер")
+        || low.contains("искандер")
+        || low.contains("кинджал")
+        || low.contains("кинжал")
+        || low.contains("міг-31")
+        || low.contains("миг-31")
+        || low.contains("с-300")
+        || low.contains("с-400")
+        || low.contains("kn-23")
+        || low.contains("швидкісн")
+        || low.contains("скоростн")
+    {
+        return Some(("ballistic", "Баллистика"));
+    }
+    if low.contains("крилат")
+        || low.contains("крылат")
+        || low.contains("калібр")
+        || low.contains("калибр")
+        || low.contains("х-101")
+        || low.contains("х-59")
+        || low.contains("х-69")
+        || low.contains("х-22")
+        || low.contains("х-31")
+        || low.contains("онікс")
+        || low.contains("оникс")
+        || low.contains("циркон")
+        || low.contains("ту-95")
+        || low.contains("ту-22")
+        || low.contains("ту-160")
+        || low.contains("ракетоносі")
+        || low.contains("ракетоноси")
+    {
+        return Some(("cruise", "Крылатая ракета"));
+    }
+    if low.contains("ракет") || text.contains('🚀') {
+        return Some(("missile", "Ракетная угроза"));
+    }
+    if low.contains("тактична авіац")
+        || low.contains("тактичної авіац")
+        || low.contains("тактическая авиац")
+        || low.contains("тактической авиац")
+        || low.contains("су-34")
+        || low.contains("су-35")
+        || low.contains("су-30")
+        || low.contains("су-25")
+        || low.contains("су-57")
+        || low.contains("активність авіац")
+        || low.contains("активность авиац")
+    {
+        return Some(("aviation", "Тактическая авиация"));
+    }
+    if low.contains("шахед")
+        || low.contains("shahed")
+        || low.contains("шахід")
+        || low.contains("геран")
+        || low.contains("мопед")
+        || low.contains("балалайк")
+        || low.contains("італмас")
+        || low.contains("италмас")
+        || low.contains("камікадзе")
+        || low.contains("камикадзе")
+        || low.contains("ударний бпла")
+        || low.contains("ударні бпла")
+        || low.contains("ударный бпла")
+        || low.contains("ударные бпла")
+        || low.contains("ударний дрон")
+        || low.contains("ударні дрони")
+        || low.contains("ударный дрон")
+        || low.contains("ударные дроны")
+        || text.contains('🛵')
+    {
+        return Some(("shahed", "Шахед"));
+    }
+    if low.contains("розвід")
+        || low.contains("развед")
+        || low.contains("суперкам")
+        || low.contains("supercam")
+        || low.contains("зала")
+        || low.contains("zala")
+        || low.contains("орлан")
+        || low.contains("мерлін")
+        || low.contains("мерлин")
+        || low.contains("вороже крило")
+        || low.contains("ворожого крила")
+        || low.contains("вражеское крыло")
+    {
+        return Some(("recon", "БПЛА-разведчик"));
+    }
+    if low.contains("бпла")
+        || low.contains("дрон")
+        || low.contains("ланцет")
+        || low.contains("гербер")
+        || low.contains("імітатор")
+        || low.contains("имитатор")
+        || has_word_token(&low, "крило", &[])
+        || has_word_token(&low, "крыло", &[])
+        || text.contains('🛸')
+    {
+        return Some(("shahed", "БПЛА"));
+    }
+    None
+}
+
+fn is_all_clear_boundary(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("відбій")
+        || low.contains("отбой")
+        || low.contains("локаційно чисто")
+        || low.contains("локационно чисто")
+        || low.contains("небо чисте")
+        || low.contains("в області чисто")
+        || low.contains("по місту чисто")
+}
+
+fn looks_like_implicit_followup(sanitized: &str) -> bool {
+    if sanitized.is_empty() || sanitized.chars().count() > 180 {
+        return false;
+    }
+    let low = sanitized.to_lowercase();
+    const CUES: &[&str] = &[
+        "підліта", "подлета", "на підльот", "на подлет", "курс", "вектор",
+        "ще ", "еще ", "ещё ", "плюс ", "+1", "+2", "+3", "тим же", "тем же",
+        "той же", "вже над", "уже над", "над ", "в бік", "в сторону", "на місто",
+        "на город", "в укрит", "в укрыт", "укриття", "укрытие", "мінус", "минус",
+        "збит", "сбит", "працює ппо", "работает пво", "південн", "піски", "космос",
+        "комунар", "хортиц", "шевченк", "вознесен", "балабин", "кушугум", "вільнян",
+        "комишувах", "запоріж", "запорож", "летить", "летит", "летять", "летят",
+        "повторн", "триває", "продовжує", "продолжа",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+/// Resolves the full multi-hop reply chain (`post -> parent -> grandparent -> root`) using the per-channel post cache.
+/// When `reply_to_id` is absent on a short follow-up without an explicit weapon type, looks back up to 4 preceding
+/// cached posts (within 5 IDs, stopping at all-clear boundaries) to inherit the active threat context.
+pub fn resolve_post_thread(post: &ChannelPost, cache: &HashMap<u64, ChannelPost>) -> ResolvedThread {
+    let mut chain: Vec<&ChannelPost> = Vec::with_capacity(MAX_REPLY_CHAIN_DEPTH);
+    let mut visited: HashSet<u64> = HashSet::new();
+    chain.push(post);
+    visited.insert(post.id);
+
+    while chain.len() < MAX_REPLY_CHAIN_DEPTH {
+        let cur = *chain.last().unwrap();
+        let Some(pid) = cur.reply_to_id else {
+            break;
+        };
+        if visited.contains(&pid) {
+            break;
+        }
+        if let Some(parent) = cache.get(&pid) {
+            visited.insert(pid);
+            chain.push(parent);
+        } else {
+            break;
+        }
+    }
+
+    // Implicit adjacent-post inheritance when the channel admin posts a short follow-up without clicking Reply
+    let cur_sanitized = sanitize_channel_text(&post.body);
+    if chain.len() == 1
+        && post.reply_to_id.is_none()
+        && detect_explicit_threat_type(&cur_sanitized).is_none()
+        && !is_all_clear_boundary(&cur_sanitized)
+        && looks_like_implicit_followup(&cur_sanitized)
+    {
+        let mut prev_ids: Vec<u64> = cache
+            .keys()
+            .copied()
+            .filter(|&id| id < post.id && post.id.saturating_sub(id) <= 5)
+            .collect();
+        prev_ids.sort_unstable_by(|a, b| b.cmp(a));
+        for pid in prev_ids.into_iter().take(4) {
+            if let Some(prev) = cache.get(&pid) {
+                let prev_clean = sanitize_channel_text(&prev.body);
+                if is_all_clear_boundary(&prev_clean) {
+                    break;
+                }
+                if detect_explicit_threat_type(&prev_clean).is_some() {
+                    visited.insert(pid);
+                    chain.push(prev);
+                    break;
+                }
+            }
+        }
+    }
+
+    // 1. Determine explicit weapon type walking newest -> oldest -> oldest.reply_quote
+    let mut threat_type: Option<(&'static str, &'static str)> = None;
+    for p in &chain {
+        let clean = sanitize_channel_text(&p.body);
+        if let Some(t) = detect_explicit_threat_type(&clean) {
+            threat_type = Some(t);
+            break;
+        }
+    }
+    if threat_type.is_none() {
+        if let Some(oldest) = chain.last() {
+            if let Some(ref q) = oldest.reply_quote {
+                threat_type = detect_explicit_threat_type(&sanitize_channel_text(q));
+            }
+        }
+    }
+
+    // 2. Determine count walking newest -> oldest -> oldest.reply_quote
+    let mut count = 1u32;
+    for p in &chain {
+        if let Some(c) = detect_explicit_count(&p.body) {
+            count = c;
+            break;
+        }
+    }
+    if count == 1 {
+        if let Some(oldest) = chain.last() {
+            if let Some(ref q) = oldest.reply_quote {
+                if let Some(c) = detect_explicit_count(q) {
+                    count = c;
+                }
+            }
+        }
+    }
+
+    // 3. Build chronological chain text and ancestor text (sanitized, noise-free)
+    let mut chrono_parts: Vec<String> = Vec::new();
+    let mut ancestor_parts: Vec<String> = Vec::new();
+
+    if let Some(oldest) = chain.last() {
+        let parent_uncached = oldest
+            .reply_to_id
+            .map(|pid| !cache.contains_key(&pid))
+            .unwrap_or(true);
+        if parent_uncached {
+            if let Some(ref q) = oldest.reply_quote {
+                let q_clean = sanitize_channel_text(q);
+                if !q_clean.is_empty() {
+                    chrono_parts.push(format!("[Начало ветки (цитата): «{}»]", q_clean));
+                    ancestor_parts.push(q_clean);
+                }
+            }
+        }
+    }
+
+    let total = chain.len();
+    for (rev_idx, p) in chain.iter().rev().enumerate() {
+        let is_current = rev_idx + 1 == total;
+        let body_clean = sanitize_channel_text(&p.body);
+        let body_use = if body_clean.is_empty() { p.body.clone() } else { body_clean };
+        if total == 1 && chrono_parts.is_empty() {
+            chrono_parts.push(body_use);
+        } else if is_current {
+            chrono_parts.push(format!("[АКТУАЛЬНОЕ ОБНОВЛЕНИЕ #{}: «{}»]", p.id, body_use));
+        } else {
+            chrono_parts.push(format!("[Шаг {} #{}: «{}»]", rev_idx + 1, p.id, body_use));
+            ancestor_parts.push(body_use);
+        }
+    }
+
+    let chain_text = chrono_parts.join(" -> ");
+    let ancestor_text = ancestor_parts.join(" | ");
+    let current_clean = if cur_sanitized.is_empty() {
+        post.body.clone()
+    } else {
+        cur_sanitized
+    };
+    let combined_text = if ancestor_text.is_empty() {
+        current_clean.clone()
+    } else {
+        format!("{} | {}", ancestor_text, current_clean)
+    };
+
+    ResolvedThread {
+        chain_text,
+        combined_text,
+        current_body: current_clean,
+        ancestor_text,
+        threat_type,
+        count,
+        depth: total,
+    }
+}
+
+/// Fast local keyword pre-filter to skip ads, memes, and unrelated posts before calling the LLM.
+/// Checks both the current post body and the resolved reply chain so short follow-ups ("Ще 2", "Вже тут") are kept.
+fn looks_like_threat_candidate(current_body: &str, combined_thread: &str) -> bool {
+    let cur_low = current_body.to_lowercase();
+    let skip_words = ["#реклама", "підписатися", "подписаться", "донат", "збір на", "сбор на", "банка моно", "реклама"];
+    if skip_words.iter().any(|w| cur_low.contains(w))
+        && !cur_low.contains("пуск")
+        && !cur_low.contains("каб")
+        && !cur_low.contains("летит")
+        && !cur_low.contains("летить")
+    {
+        return false;
+    }
+
+    let low = combined_thread.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "каб", "шахед", "shahed", "бпла", "реактив", "дрон", "ракет", "баліст", "баллист",
+        "пуск", "летит", "летить", "курс", "вектор", "напрям", "підліт", "подлет", "подлёт",
+        "вибух", "взрыв", "загроз", "угроз", "фпв", "fpv", "молнія", "молния", "ланцет",
+        "крилат", "крылат", "кинжал", "кинджал", "іскандер", "искандер", "калібр", "калибр",
+        "міг-31", "миг-31", "ту-95", "ту-22", "су-34", "су-35", "авіац", "авиац",
+        "рсзв", "рсзо", "обстріл", "обстрел", "укритт", "укрыт", "ппо", "пво",
+        "ціль", "цель", "швидкісн", "скоростн", "розвід", "развед", "суперкам", "зала", "орлан",
+        "запоріж", "запорож", "дніпро", "днепр", "відбій", "отбой", "дорозвідк", "чисто",
+        "комишувах", "вільнянськ", "гуляйпол", "оріхів", "степногір", "пологи", "петропіл",
+        "дніпровк", "привільн", "зарічн", "новомиколаїв", "придніпров", "свистунов", "матвіївк",
+        "кічкас", "хортиц", "космос", "шевчик", "бабурк", "бородін", "південн", "піски",
+        "кушугум", "балабин", "малокатерин", "одарівк", "лисогірк", "біленьк", "роздол",
+        "кружля", "підліта", "доліта", "гучно", "збит", "мінус", "в бік", "в сторону", "повз", "нова ціль"
+    ];
+    KEYWORDS.iter().any(|kw| low.contains(kw))
+}
+
+fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
+    // User's immediate home zone (Pivdenny / Pisky / Kosmos / Balabyne / Kushuhum / Komunarskyi)
+    const HOME_ZONE_KW: &[&str] = &[
+        "південн", "пивденн", "южн", "піски", "пески", "космос", "космічн", "космическ",
+        "комунарськ", "коммунарск", "балабин", "кушугум", "малокатерин", "олександрівськ", "вознесенівськ",
+    ];
+    if HOME_ZONE_KW.iter().any(|k| low.contains(k)) {
+        return Some(("critical", "Запорожье • Південний / Космос"));
+    }
+
+    // City districts, direct vectors to Zaporizhzhia city, ballistic / urgent shelter
+    const CRITICAL_CITY_KW: &[&str] = &[
+        "хортиц", "бабурк", "кічкас", "кичкас", "шевчик", "шевченківськ", "бородін", "бородин",
+        "осіпок", "осипенк", "дніпровськ", "заводськ", "правий берег", "правый берег",
+        "лівий берег", "левый берег", "центр запоріж", "на запоріжжя", "в бік запоріжжя",
+        "курс запоріжжя", "до запоріжжя", "над запоріжжям", "по запоріжжю",
+        "в запоріжжі", "у запоріжжі", "на запорожье", "в сторону запорожья",
+        "по запорожью", "над запорожьем", "над городом", "над містом", "в місто", "на місто",
+        "матвіївк", "богатирівк", "лисогірк", "біленьк", "розумівк",
+        "баліст", "баллист", "іскандер", "искандер", "кинджал", "кинжал",
+        "укритт", "укрыт", "приліт", "прилет", "прилёт", "вибух у запоріжж", "взрыв в запорож",
+    ];
+    if CRITICAL_CITY_KW.iter().any(|k| low.contains(k)) {
+        return Some(("critical", "Запорожье (город)"));
+    }
+
+    const RECON_KW: &[&str] = &["розвід", "развед", "суперкам", "supercam", "зала", "zala", "орлан"];
+    if RECON_KW.iter().any(|k| low.contains(k)) {
+        return Some(("warning", "Область • разведчик"));
+    }
+
+    const OBLAST_KW: &[&str] = &[
+        "област", "обл", "транзит", "повз", "мимо", "комишувах", "камышевах",
+        "вільнянськ", "вольнянск", "гуляйпол", "оріхів", "орехов", "степногір",
+        "пологи", "петропіл", "новомиколаїв", "дніпропетров", "дніпро", "днепр",
+        "синельник", "нікополь", "никополь", "зарічн", "привільн",
+    ];
+    if OBLAST_KW.iter().any(|k| low.contains(k)) {
+        return Some(("warning", "Запорожская обл. / транзит"));
+    }
+
+    if (low.contains("запоріж") || low.contains("запорож"))
+        && (has_word_token(low, "каб", &["и", "ы", "а", "у", "ів", "ов"])
+            || low.contains("реактив")
+            || low.contains("ракет")
+            || low.contains("шахед")
+            || low.contains("вибух")
+            || low.contains("взрыв"))
+    {
+        return Some(("critical", "Запорожье (город)"));
+    }
+
+    None
+}
+
+/// Deterministic local zone & severity classifier aware of reply-chain inheritance.
+/// - All-clear ("відбій", "чисто", "мінус") is evaluated strictly on the newest update so old threat posts never block an all-clear.
+/// - If the newest update is a short continuation ("Ще 2 тим же курсом", "Вже підлітає") without a district name,
+///   its zone is inherited from the ancestor chain so critical city/home-zone threats are never downgraded to yellow!
+pub fn classify_zone_and_severity_thread(
+    current_body: &str,
+    ancestor_text: &str,
+    summary: &str,
+) -> (&'static str, &'static str) {
+    let focus_now = format!("{} {}", current_body, summary).to_lowercase();
+
+    const NEW_ACTIVE_TARGET: &[&str] = &[
+        "нова ціль", "новая цель", "ще летить", "еще летит", "ещё летит", "повторн",
+        "новий пуск", "новый пуск", "підліт", "подлет", "подлёт", "в укриття", "в укрытие",
+        "ще один", "ще 1", "ще 2", "ще 3", "ещё один", "еще один",
+    ];
+    const CLEAR_KW: &[&str] = &[
+        "відбій", "отбой", "локаційно чисто", "локационно чисто", "небо чисте",
+        "чисте небо", "чисто по", "дорозвідк", "доразведк", "загроз немає",
+        "угроз нет", "мінус усі", "усі збито", "все сбиты", "вийшов за межі",
+        "ушел из области", "ушёл из области", "по місту чисто", "в місті чисто",
+        "мінус по цій", "минус по этой", "збито", "сбито", "сбит",
+    ];
+    let has_new_target = NEW_ACTIVE_TARGET.iter().any(|k| focus_now.contains(k));
+    if CLEAR_KW.iter().any(|k| focus_now.contains(k)) && !has_new_target {
+        return ("clear", "Отбой / чисто");
+    }
+
+    if let Some(hit) = match_zone_in_text(&focus_now) {
+        return hit;
+    }
+
+    // Inherit zone from parent/root messages if the newest update omits the district
+    if !ancestor_text.trim().is_empty() {
+        let anc_low = ancestor_text.to_lowercase();
+        if let Some(hit) = match_zone_in_text(&anc_low) {
+            return hit;
+        }
+    }
+
+    ("warning", "Запорожская обл. / транзит")
+}
+
+/// Calls local AI Edge Gallery (:8770) as zero-cost fallback classifier when Gemini key is absent/unavailable.
+/// Respects foreground chat priority + llm_bg_sem and isolates context via session_id="bg_worker" + reset_session=true.
+async fn classify_via_gallery_local(
+    _client: &reqwest::Client,
+    state: &Arc<AppState>,
+    cfg: &crate::config::AppConfig,
+    prompt: &str,
+) -> Option<String> {
+    // v53.219 + v53.221: When dedicated bg_llm_url is configured, SkyWatch runs ONLY on BG LLM
+    // and NEVER touches Sophia's main Gallery GPU (on busy/timeout -> instant 0ms rule-based classifier).
+    if let Some((bg_base, bg_model)) = cfg.dedicated_bg_llm() {
+        let Ok(Ok(_bg_permit)) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            state.llm_bg_sem.acquire(),
+        )
+        .await
+        else {
+            info!("[SkyWatch -> BG LLM] Queue busy — using instant rule-based classifier");
+            return None;
+        };
+        let bg_url = format!("{}/v1/chat/completions", bg_base);
+        let bg_body = crate::config::build_bg_qwen_payload(
+            &bg_model,
+            json!([{ "role": "user", "content": prompt }]),
+            0.1,
+            110,
+        );
+        info!("[SkyWatch -> BG LLM] POST {}", bg_url);
+        match crate::config::apply_bearer_auth(
+            state.http_lan.post(&bg_url),
+            &cfg.bg_llm_api_key,
+        )
+            .json(&bg_body)
+            .timeout(std::time::Duration::from_secs(45))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(raw) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
+                        let clean = crate::config::strip_bg_thinking_tags(raw);
+                        if !clean.is_empty() {
+                            return Some(clean);
+                        }
+                    }
+                    warn!("[SkyWatch -> BG LLM] Empty content — using instant rule-based classifier");
+                } else {
+                    warn!("[SkyWatch -> BG LLM] Invalid JSON — using instant rule-based classifier");
+                }
+            }
+            Ok(resp) => {
+                warn!("[SkyWatch -> BG LLM] HTTP {} — using instant rule-based classifier", resp.status());
+            }
+            Err(e) => {
+                warn!("[SkyWatch -> BG LLM] Error/timeout ({}) — using instant rule-based classifier", e);
+            }
+        }
+        return None;
+    }
+
+    let raw_url = cfg.gallery_llm_url.trim().trim_end_matches('/');
+    if raw_url.is_empty() {
+        return None;
+    }
+
+    // v53.187: Never touch local Gallery GPU (:8770) during active Telegram chat or 120s cooldown.
+    // Returning None falls back immediately (0 ms) to deterministic rule-based zone/severity classifier
+    // without evicting Sasha's hot KV cache (bg_worker) or queueing behind foreground rounds.
+    let fg_busy = state.llm_foreground_count.load(std::sync::atomic::Ordering::Acquire) > 0;
+    let since_chat = state.seconds_since_user_activity();
+    if fg_busy || since_chat < 120 {
+        info!(
+            "[SkyWatch] Skipping local Gallery GPU (fg_busy={}, chat_cooldown={}s/120s) — using instant rule-based classifier",
+            fg_busy, since_chat
+        );
+        return None;
+    }
+    let _bg_permit = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        state.llm_bg_sem.acquire(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+
+    let url = format!("{}/v1/chat/completions", raw_url);
+    let model = if cfg.gallery_llm_model.trim().is_empty() {
+        "default"
+    } else {
+        cfg.gallery_llm_model.trim()
+    };
+    let mut body = json!({
+        "model": model,
+        "session_id": "bg_worker",
+        "ephemeral": true,
+        "reset_session": true,
+        "enable_thinking": false,
+        "messages": [
+            { "role": "user", "content": prompt }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 180
+    });
+    cfg.apply_gallery_params(&mut body, true);
+    // v53.187: Wrap SkyWatch Gallery call in BackgroundLlmGuard so foreground TG chat can preempt it (<900ms).
+    // If preempted by foreground chat, immediately yield to instant rule-based classifier (return None)
+    // instead of retrying into an active chat session and wiping KV cache.
+    let lan_client = state.http_lan.clone();
+    for attempt in 0..1 {
+        if state.llm_foreground_count.load(std::sync::atomic::Ordering::Acquire) > 0
+            || state.seconds_since_user_activity() < 120
+        {
+            return None;
+        }
+        info!("[SkyWatch -> Gallery GPU] POST {} (attempt={})", url, attempt + 1);
+        let _bg_guard = crate::state::BackgroundLlmGuard::enter(state.clone());
+        let resp = match crate::config::apply_bearer_auth(
+            lan_client.post(&url),
+            &cfg.gallery_llm_api_key,
+        )
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(18))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                drop(_bg_guard);
+                if attempt == 0 && state.llm_foreground_count.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                    continue;
+                }
+                return None;
+            }
+        };
+        if !resp.status().is_success() {
+            drop(_bg_guard);
+            if attempt == 0 && state.llm_foreground_count.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                continue;
+            }
+            return None;
+        }
+        let val: Value = match resp.json().await {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+        let finish_reason = val
+            .pointer("/choices/0/finish_reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if finish_reason == "cancelled" && attempt == 0 {
+            drop(_bg_guard);
+            continue;
+        }
+        return val
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(strip_thought_tags);
+    }
+    None
+}
+
+/// Normalizes the Gemini Live model path for channel analysis (defaults to `models/gemini-4-live`,
+/// which has Unlimited RPM / Unlimited RPD on AI Studio Live API vs 20 RPD on Flash Lite REST).
+pub fn normalize_gemini_live_channel_model(configured: &str) -> String {
+    let m = configured.trim();
+    let base = if m.is_empty() { "gemini-4-live" } else { m };
+    if base.starts_with("models/") {
+        base.to_string()
+    } else {
+        format!("models/{}", base)
+    }
+}
+
+/// Builds the Gemini 4 Live WebSocket setup payload.
+/// v53.252: gemini-4-live is a native-audio Live model and rejects responseModalities: ["TEXT"] immediately.
+/// Using responseModalities: ["AUDIO"] + functionDeclaration `report_threat` + `outputAudioTranscription`
+/// makes gemini-4-live return structured JSON directly in `toolCall.functionCalls[0].args` on Unlimited quota.
+pub(crate) fn build_gemini_live_threat_setup(model_path: &str) -> Value {
+    json!({
+        "setup": {
+            "model": model_path,
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "temperature": 0.1
+            },
+            "outputAudioTranscription": {},
+            "systemInstruction": {
+                "parts": [{
+                    "text": "Ты — строгий классификатор угроз ПВО для Запорожья. НИКОГДА не отвечай голосом — ВСЕГДА сразу вызывай функцию report_threat с точными аргументами (notify, severity, zone, summary) на русском языке. Не меняй указанный тип цели."
+                }]
+            },
+            "tools": [{
+                "functionDeclarations": [{
+                    "name": "report_threat",
+                    "description": "Report classified air-defense threat for Zaporizhzhia region as structured JSON.",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "notify": { "type": "BOOLEAN", "description": "true if relevant to Zaporizhzhia city/oblast, else false" },
+                            "severity": { "type": "STRING", "description": "critical (city/districts), warning (oblast/transit), or clear (all-clear/minus)" },
+                            "zone": { "type": "STRING", "description": "Short district/city/area name in Russian" },
+                            "summary": { "type": "STRING", "description": "1 concise Russian sentence with exact weapon type and direction" }
+                        },
+                        "required": ["notify", "severity", "zone", "summary"]
+                    }
+                }]
+            }]
+        }
+    })
+}
+
+/// Extracts structured JSON from a Gemini Live WS frame (prefers `toolCall.functionCalls[0].args`,
+/// falls back to `modelTurn.parts[].text` or `outputTranscription.text`).
+pub(crate) fn extract_gemini_live_threat_frame(v: &Value) -> (Option<String>, Option<String>, bool) {
+    if let Some(calls) = v.pointer("/toolCall/functionCalls").and_then(|c| c.as_array()) {
+        for call in calls {
+            if let Some(args) = call.get("args") {
+                if let Ok(s) = serde_json::to_string(args) {
+                    return (Some(s), None, true);
+                }
+            }
+        }
+    }
+    let mut text_chunk = String::new();
+    let mut turn_done = false;
+    if let Some(sc) = v.get("serverContent") {
+        if let Some(parts) = sc.pointer("/modelTurn/parts").and_then(|p| p.as_array()) {
+            for part in parts {
+                if part.get("thought").and_then(|b| b.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                if let Some(t) = part.get("text").and_then(|s| s.as_str()) {
+                    text_chunk.push_str(t);
+                }
+            }
+        }
+        if let Some(tr) = sc.pointer("/outputTranscription/text").and_then(|s| s.as_str()) {
+            text_chunk.push_str(tr);
+        }
+        if sc.get("turnComplete").and_then(|b| b.as_bool()).unwrap_or(false) {
+            turn_done = true;
+        }
+    }
+    let chunk_opt = if text_chunk.is_empty() { None } else { Some(text_chunk) };
+    (None, chunk_opt, turn_done)
+}
+
+/// One-shot threat classification via Gemini 4 Live WebSocket (`BidiGenerateContent`, `AUDIO` + `toolCall`).
+/// Uses the Unlimited RPM/RPD Live API quota instead of the 20 RPD Flash Lite REST limit.
+async fn classify_via_gemini_live_text(api_key: &str, model_cfg: &str, prompt: &str) -> Option<String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let model_path = normalize_gemini_live_channel_model(model_cfg);
+    let ws_url = format!(
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={}",
+        key
+    );
+
+    let fut = async move {
+        let (ws_stream, _) = match connect_async(&ws_url).await {
+            Ok(pair) => pair,
+            Err(e) => {
+                warn!("[SkyWatch -> Gemini Live] WS connect error: {}", e);
+                return None;
+            }
+        };
+        let (mut ws_sink, mut ws_source) = ws_stream.split();
+
+        let setup_msg = build_gemini_live_threat_setup(&model_path);
+        if let Err(e) = ws_sink.send(WsMessage::Text(setup_msg.to_string().into())).await {
+            warn!("[SkyWatch -> Gemini Live] WS setup send error: {}", e);
+            return None;
+        }
+
+        // Wait for setupComplete
+        let mut setup_ok = false;
+        while let Some(item) = ws_source.next().await {
+            let msg = match item {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!("[SkyWatch -> Gemini Live] WS setup read error: {}", e);
+                    return None;
+                }
+            };
+            let txt = match msg {
+                WsMessage::Text(t) => t.to_string(),
+                WsMessage::Binary(b) => String::from_utf8_lossy(&b).to_string(),
+                WsMessage::Close(frame) => {
+                    warn!("[SkyWatch -> Gemini Live] WS closed during setup: {:?}", frame);
+                    return None;
+                }
+                _ => continue,
+            };
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if v.get("setupComplete").is_some() {
+                    setup_ok = true;
+                    break;
+                }
+            }
+        }
+        if !setup_ok {
+            return None;
+        }
+
+        let turn_msg = json!({
+            "clientContent": {
+                "turns": [{
+                    "role": "user",
+                    "parts": [{ "text": format!("{}
+
+Вызови функцию report_threat немедленно.", prompt) }]
+                }],
+                "turnComplete": true
+            }
+        });
+        ws_sink.send(WsMessage::Text(turn_msg.to_string().into())).await.ok()?;
+
+        let mut acc = String::new();
+        while let Some(item) = ws_source.next().await {
+            let msg = match item {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!("[SkyWatch -> Gemini Live] WS read error: {}", e);
+                    break;
+                }
+            };
+            let txt = match msg {
+                WsMessage::Text(t) => t.to_string(),
+                WsMessage::Binary(b) => String::from_utf8_lossy(&b).to_string(),
+                WsMessage::Close(frame) => {
+                    warn!("[SkyWatch -> Gemini Live] WS closed during turn: {:?}", frame);
+                    break;
+                }
+                _ => continue,
+            };
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                let (tool_json, text_chunk, done) = extract_gemini_live_threat_frame(&v);
+                if let Some(tj) = tool_json {
+                    let _ = ws_sink.close().await;
+                    return Some(tj);
+                }
+                if let Some(tc) = text_chunk {
+                    acc.push_str(&tc);
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+        let _ = ws_sink.close().await;
+        let out = acc.trim().to_string();
+        if out.is_empty() { None } else { Some(out) }
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(16), fut).await {
+        Ok(res) => res,
+        Err(_) => {
+            warn!("[SkyWatch -> Gemini 4 Live] WebSocket timeout (16s)");
+            None
+        }
+    }
+}
+
+/// Builds a compact, zero-noise prompt optimized for local 4096-token models.
+/// Caps ancestor context to <= 2 concise sanitized snippets + current post (~300–450 tokens total).
+pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> String {
+    let weapon_line = match thread.threat_type {
+        Some((_, label)) => format!("Цель (точно): {}", label),
+        None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
+    };
+    let cur = truncate_chars(&sanitize_channel_text(&thread.current_body), 280);
+    let mut ctx_parts: Vec<String> = thread
+        .ancestor_text
+        .split(" | ")
+        .map(|s| sanitize_channel_text(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ctx_parts.len() > 2 {
+        let first = ctx_parts.remove(0);
+        let last = ctx_parts.pop().unwrap();
+        ctx_parts = vec![first, last];
+    }
+    let ctx_compact: String = ctx_parts
+        .into_iter()
+        .map(|s| truncate_chars(&s, 180))
+        .collect::<Vec<_>>()
+        .join(" -> ");
+
+    // v53.258: Keep 100% of static instructions at the BEGINNING so local LLM KV-prefix cache
+    // (Tarkh / llama.cpp / Gallery) hits the entire rules block (~150 tokens) across consecutive posts.
+    let static_prefix = format!(
+        "Фильтр угроз ПВО.\nРегион: {}\nВерни ТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"коротко\",\"summary\":\"1 фраза по-русски\"}}.\nПравила: critical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/мінус; notify=false=реклама/другие области. Не меняй указанный тип цели.",
+        truncate_chars(region, 80)
+    );
+    if ctx_compact.is_empty() {
+        format!("{}\n{}\nПост: {}", static_prefix, weapon_line, cur)
+    } else {
+        format!("{}\n{}\nКонтекст: {}\nПост: {}", static_prefix, weapon_line, ctx_compact, cur)
+    }
+}
+
+/// Hard weapon-type lock after LLM classification:
+/// - If thread has a deterministic weapon type, the LLM can NEVER substitute a conflicting weapon type.
+/// - If thread has NO weapon type, the LLM can NEVER hallucinate a specific weapon (like "КАБ" or "Крылатая ракета").
+pub fn enforce_summary_weapon_lock(
+    summary: &str,
+    final_sev: &str,
+    thread: &ResolvedThread,
+) -> (String, &'static str, &'static str) {
+    let trimmed = summary.trim();
+    match thread.threat_type {
+        Some((expected_kind, expected_label)) => {
+            if final_sev == "clear" {
+                return (trimmed.to_string(), expected_kind, expected_label);
+            }
+            match detect_explicit_threat_type(trimmed) {
+                None => (
+                    format!("{}: {}", expected_label, trimmed),
+                    expected_kind,
+                    expected_label,
+                ),
+                Some((detected_kind, _)) if detected_kind == expected_kind => {
+                    (trimmed.to_string(), expected_kind, expected_label)
+                }
+                Some(_) => {
+                    // LLM substituted a conflicting weapon type — override cleanly using the verified post text
+                    let fallback_body = truncate_chars(&thread.current_body, 140);
+                    let safe_summary = if detect_explicit_threat_type(&fallback_body).is_some() {
+                        format!("{}: {}", expected_label, fallback_body)
+                    } else {
+                        format!("{} — {}", expected_label, fallback_body)
+                    };
+                    (safe_summary, expected_kind, expected_label)
+                }
+            }
+        }
+        None => {
+            if final_sev == "clear" {
+                return (trimmed.to_string(), "air_target", "Воздушная цель");
+            }
+            if detect_explicit_threat_type(trimmed).is_some() {
+                // LLM invented a specific weapon type that was never in the channel thread
+                let fallback_body = truncate_chars(&thread.current_body, 140);
+                (
+                    format!("Воздушная цель: {}", fallback_body),
+                    "air_target",
+                    "Воздушная цель",
+                )
+            } else {
+                (trimmed.to_string(), "air_target", "Воздушная цель")
+            }
+        }
+    }
+}
+
+/// Uses Gemini Flash Lite and/or local 4K-optimized LLM (controlled by `tg_channel_llm_mode`: "auto"|"local"|"cloud")
+/// + deterministic thread-aware zone/weapon lock to classify a post into critical (red), warning (yellow), or clear (green).
+async fn classify_threat_post(
+    client: &reqwest::Client,
+    state: &Arc<AppState>,
+    post: &ChannelPost,
+    thread: &ResolvedThread,
+) -> Option<ClassifiedThreat> {
+    let cfg = state.config.read().await.clone();
+    let region = if cfg.tg_channel_region_filter.trim().is_empty() {
+        "Запоріжжя (Південний/Піски) та Запорізька область".to_string()
+    } else {
+        cfg.tg_channel_region_filter.trim().to_string()
+    };
+
+    let llm_mode = match cfg.tg_channel_llm_mode.trim().to_lowercase().as_str() {
+        "local" => "local",
+        "cloud" => "cloud",
+        _ => "auto",
+    };
+
+    let weapon_hint = match thread.threat_type {
+        Some((_, label)) => format!(
+            "ТОЧНЫЙ ТИП ЦЕЛИ ПО ЦЕПОЧКЕ ОТВЕТОВ: «{}».\n\
+             СТРОГОЕ ПРАВИЛО: в поле summary ОБЯЗАТЕЛЬНО укажи именно «{}» (не путай КАБ, Шахед/БПЛА, Реактивный Шахед, РСЗВ и ракету; если в последнем обновлении написано только «підлітає»/«ще 2»/«курс той же»/«мінус» — это относится именно к «{}»!).",
+            label, label, label
+        ),
+        None => "Если тип цели явно не указан в цепочке — пиши просто «воздушная цель», НЕ выдумывай «КАБ» или «ракету».".to_string(),
+    };
+
+    let cloud_prompt = format!(
+        "Ты умный фильтр «Дежурный по небу» из мониторингового Telegram-канала @{}.\n\
+         Локация пользователя: {}.\n\
+         Цепочка сообщений канала (от начала ветки к последнему обновлению):\n\"{}\"\n\n\
+         {}\n\n\
+         Верни СТРОГО JSON вида {{\"notify\": true/false, \"severity\": \"critical\"|\"warning\"|\"clear\", \"zone\": \"...\", \"summary\": \"...\"}}:\n\
+         - notify = true если ПОСЛЕДНЕЕ обновление сообщает об АКТУАЛЬНОЙ угрозе прямо сейчас ИЛИ об отбое/«локаційно чисто»/«дорозвідка»/«мінус» для Запорожья/области.\n\
+         - notify = false если это реклама, сбор донатов, мем, статистика за прошлую ночь, политическая новость, обсуждение или угроза далеко в другом конце страны (Львов/Одесса/Киев), не касающаяся Запорожья.\n\
+         - severity:\n\
+           * \"critical\" — прямая угроза городу Запорожье или его районам (Південний/Піски, Космос, Комунарський, Хортицкий, Правый берег, Центр, Шевченковский, Кушугум, Балабино и т.д.), либо баллистика / КАБ / РСЗВ на город / призыв в укрытие.\n\
+           * \"warning\" — угроза по Запорожской области, транзит мимо города, БПЛА-разведчик, соседние районы (Вольнянск, Камышеваха, Орехов, Гуляйполе, Днепр и т.д.).\n\
+           * \"clear\" — отбой тревоги, «чисто», «локаційно чисто», «дорозвідка», цель сбита («мінус») или ушла.\n\
+         - ВАЖНО ПО ТЕРМИНАМ: слово «реактивний» / «реактивні» означает РЕАКТИВНЫЙ ШАХЕД (БПЛА), а НЕ ракету, если прямо не написано «ракета»/«балістика»/«Іскандер»/«Калібр»/«РСЗВ».\n\
+         - zone: короткая зона (например «Запорожье • Південний», «Запорожье (город)», «Область / транзит», «Отбой / чисто»).\n\
+         - summary: 1–2 очень короткие, чёткие фразы по-русски (ОБЯЗАТЕЛЬНО: тип цели из цепочки + что происходит именно в АКТУАЛЬНОМ ОБНОВЛЕНИИ, где и куда).",
+        post.channel, region, thread.chain_text, weapon_hint
+    );
+
+    let mut raw_opt: Option<String> = None;
+
+    // 1. Cloud Gemini 4 Live WebSocket (Unlimited RPM/RPD, Text->Text; only in "auto" or "cloud" mode)
+    if (llm_mode == "auto" || llm_mode == "cloud") && !cfg.gemini_api_key.trim().is_empty() {
+        let live_model = if cfg.gemini_model.trim().is_empty() {
+            "gemini-4-live"
+        } else {
+            cfg.gemini_model.trim()
+        };
+        info!("[SkyWatch -> Gemini Live] WS {}", live_model);
+        raw_opt = classify_via_gemini_live_text(&cfg.gemini_api_key, live_model, &cloud_prompt).await;
+        if raw_opt.is_none() {
+            warn!("[SkyWatch -> Gemini Live] No text response from {}", live_model);
+        }
+    }
+
+    // 2. Local 4K-optimized LLM classification (in "local" mode, or "auto" fallback)
+    if raw_opt.is_none() && (llm_mode == "local" || llm_mode == "auto") {
+        let compact_prompt = build_local_4k_threat_prompt(&region, thread);
+        raw_opt = classify_via_gallery_local(client, state, &cfg, &compact_prompt).await;
+    }
+
+    if let Some(raw) = raw_opt {
+        let cleaned = raw
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        let json_slice = if let (Some(a), Some(b)) = (cleaned.find('{'), cleaned.rfind('}')) {
+            if b >= a { &cleaned[a..=b] } else { cleaned }
+        } else {
+            cleaned
+        };
+        if let Ok(parsed) = serde_json::from_str::<Value>(json_slice) {
+            let notify = parsed.get("notify").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !notify {
+                return None;
+            }
+            let summary_raw = parsed
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if summary_raw.is_empty() {
+                return None;
+            }
+            let llm_sev = parsed
+                .get("severity")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let llm_zone = parsed
+                .get("zone")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            let (rule_sev, rule_zone) = classify_zone_and_severity_thread(
+                &thread.current_body,
+                &thread.ancestor_text,
+                &summary_raw,
+            );
+            // Deterministic safety override: never downgrade direct city/home-zone threat to warning
+            let final_sev = if rule_sev == "critical" {
+                "critical".to_string()
+            } else if rule_sev == "clear" && llm_sev != "critical" {
+                "clear".to_string()
+            } else if matches!(llm_sev.as_str(), "critical" | "warning" | "clear") {
+                llm_sev.clone()
+            } else {
+                rule_sev.to_string()
+            };
+            let final_zone = if !llm_zone.is_empty() && final_sev == llm_sev {
+                llm_zone
+            } else {
+                rule_zone.to_string()
+            };
+
+            let (summary, threat_kind, threat_label) =
+                enforce_summary_weapon_lock(&summary_raw, &final_sev, thread);
+
+            return Some(ClassifiedThreat {
+                severity: final_sev,
+                zone: final_zone,
+                summary,
+                threat_kind: threat_kind.to_string(),
+                threat_label: threat_label.to_string(),
+                threat_count: thread.count,
+            });
+        }
+    }
+
+    // 3. Offline local rule-based fallback if selected LLM backend is unreachable
+    let (rule_sev, rule_zone) = classify_zone_and_severity_thread(
+        &thread.current_body,
+        &thread.ancestor_text,
+        "",
+    );
+    let short: String = thread.current_body.chars().take(150).collect();
+    if short.trim().is_empty() {
+        return None;
+    }
+    let (threat_kind, threat_label) = thread
+        .threat_type
+        .unwrap_or(("air_target", "Воздушная цель"));
+    let summary = if rule_sev != "clear"
+        && thread.threat_type.is_some()
+        && detect_explicit_threat_type(&short).is_none()
+    {
+        format!("{}: {}", threat_label, short)
+    } else {
+        short
+    };
+    Some(ClassifiedThreat {
+        severity: rule_sev.to_string(),
+        zone: rule_zone.to_string(),
+        summary,
+        threat_kind: threat_kind.to_string(),
+        threat_label: threat_label.to_string(),
+        threat_count: thread.count,
+    })
+}
+
+/// Dispatches tiered Sky-Watch alerts by severity:
+/// - "critical" (Red): urgent voice alert + red AiKoder emotion + full PVO animation & red bubble on sophia-pet
+/// - "warning" (Yellow): calm yellow bubble/badge on sophia-pet + log, NO panic voice spam
+/// - "clear" (Green): calm all-clear green bubble + auto-reset of active alert state
+async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &ClassifiedThreat) {
+    let sev = threat.severity.as_str();
+    match sev {
+        "clear" => {
+            info!("Sky-Watch CLEAR (@{} | {}): {}", channel, threat.zone, threat.summary);
+            state
+                .push_log("system", format!("🟢 [ОТБОЙ • {}] (@{}) {}", threat.zone, channel, threat.summary))
+                .await;
+            let was_active = {
+                let mut al = state.alert_status.write().await;
+                let prev = al.active || al.partial;
+                if prev {
+                    al.active = false;
+                    al.partial = false;
+                    al.changed_at = chrono::Local::now().format("%H:%M:%S").to_string();
+                }
+                prev
+            };
+            state.send_device_json(&json!({ "type": "emotion", "emotion": "happy" }));
+            state
+                .emit_threat_visual_ex("clear", "Отбой / чисто", &threat.summary, 1, "clear", &threat.zone)
+                .await;
+            if was_active {
+                let prompt = format!(
+                    "[Дежурный по небу @{} — ЗЕЛЁНЫЙ ОТБОЙ]: {}\n\
+                     Скажи спокойно и с облегчением 1 короткую фразу на «ты», что небо чисто и можно выдохнуть. Не вызывай никаких инструментов.",
+                    channel, threat.summary
+                );
+                let _ = state.proactive_tx.send(prompt);
+            }
+        }
+        "warning" => {
+            info!(
+                "Sky-Watch WARNING (@{} | {} | {}): {}",
+                channel, threat.zone, threat.threat_label, threat.summary
+            );
+            state
+                .push_log(
+                    "alert",
+                    format!(
+                        "🟡 [ОБЛАСТЬ • {} • {}] (@{}) {}",
+                        threat.zone, threat.threat_label, channel, threat.summary
+                    ),
+                )
+                .await;
+            state.send_device_json(&json!({ "type": "emotion", "emotion": "thinking" }));
+            state
+                .emit_threat_visual_ex(
+                    &threat.threat_kind,
+                    &threat.threat_label,
+                    &threat.summary,
+                    threat.threat_count,
+                    "warning",
+                    &threat.zone,
+                )
+                .await;
+            // Intentionally NO proactive_tx voice spam for yellow oblast/transit warnings!
+        }
+        _ => {
+            info!(
+                "Sky-Watch CRITICAL (@{} | {} | {}): {}",
+                channel, threat.zone, threat.threat_label, threat.summary
+            );
+            state
+                .push_log(
+                    "alert",
+                    format!(
+                        "🔴 [КРИТИЧНО • {} • {}] (@{}) {}",
+                        threat.zone, threat.threat_label, channel, threat.summary
+                    ),
+                )
+                .await;
+            // v53.212: Air-raid alerts stay in alert logs & HUD visuals; do not overwrite Sophia's personal diary.json.
+            state.send_device_json(&json!({ "type": "emotion", "emotion": "surprised" }));
+            state
+                .emit_threat_visual_ex(
+                    &threat.threat_kind,
+                    &threat.threat_label,
+                    &threat.summary,
+                    threat.threat_count,
+                    "critical",
+                    &threat.zone,
+                )
+                .await;
+
+            let prompt = format!(
+                "[СРОЧНО • Дежурный по небу @{} • {} • Тип цели: {}]: {}\n\
+                 Скажи об этом вслух коротко, чётко и по-свойски, на «ты», без официоза (1-2 живых предложения). ОБЯЗАТЕЛЬНО назови точный тип цели («{}»), не путай его с другим. НЕ повторяй слова дважды и НЕ вызывай никакие инструменты.",
+                channel, threat.zone, threat.threat_label, threat.summary, threat.threat_label
+            );
+            let _ = state.proactive_tx.send(prompt);
+        }
+    }
+}
+
+fn severity_rank(s: &str) -> u8 {
+    match s {
+        "critical" => 3,
+        "warning" => 2,
+        "clear" => 1,
+        _ => 0,
+    }
+}
+
+fn update_channel_cache(cache: &mut HashMap<u64, ChannelPost>, posts: &[ChannelPost]) {
+    for p in posts {
+        cache.insert(p.id, p.clone());
+    }
+    if cache.len() > MAX_CACHE_PER_CHANNEL {
+        let mut ids: Vec<u64> = cache.keys().copied().collect();
+        ids.sort_unstable();
+        let excess = ids.len() - MAX_CACHE_PER_CHANNEL;
+        for old_id in ids.into_iter().take(excess) {
+            cache.remove(&old_id);
+        }
+    }
+}
+
+/// Spawns background monitor for public Telegram threat channels (default: @eyes_everywhere_ua).
+pub fn spawn_channel_monitor(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        let mut last_seen: HashMap<String, u64> = HashMap::new();
+        let mut post_cache: HashMap<String, HashMap<u64, ChannelPost>> = HashMap::new();
+
+        loop {
+            let cfg = state.config.read().await.clone();
+            if !cfg.tg_channel_monitor_enabled || cfg.tg_channel_username.trim().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                continue;
+            }
+
+            let channels: Vec<String> = cfg
+                .tg_channel_username
+                .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                .map(|s| {
+                    s.trim()
+                        .trim_start_matches("https://t.me/s/")
+                        .trim_start_matches("https://t.me/")
+                        .trim_start_matches('@')
+                        .trim_end_matches('/')
+                        .to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            for ch in channels {
+                match fetch_channel_posts(&client, &ch).await {
+                    Ok(posts) => {
+                        let Some(max_id) = posts.last().map(|p| p.id) else {
+                            continue;
+                        };
+                        let ch_cache = post_cache.entry(ch.clone()).or_default();
+                        update_channel_cache(ch_cache, &posts);
+
+                        if !last_seen.contains_key(&ch) {
+                            last_seen.insert(ch.clone(), max_id);
+                            info!("Telegram channel monitor baseline: @{} (last_id={}, cached={})", ch, max_id, ch_cache.len());
+                            state
+                                .push_log("system", format!("Дежурный по небу @{} активен (цепочки ответов + 3 уровня тревоги, постов в кэше: {})", ch, ch_cache.len()))
+                                .await;
+                            continue;
+                        }
+
+                        let prev_id = *last_seen.get(&ch).unwrap_or(&0);
+                        if max_id > prev_id {
+                            last_seen.insert(ch.clone(), max_id);
+                            let mut items: Vec<ClassifiedThreat> = Vec::new();
+                            for post in posts.into_iter().filter(|p| p.id > prev_id) {
+                                let thread = resolve_post_thread(&post, ch_cache);
+                                if !looks_like_threat_candidate(&thread.current_body, &thread.combined_text) {
+                                    continue;
+                                }
+                                if let Some(classified) = classify_threat_post(&client, &state, &post, &thread).await {
+                                    items.push(classified);
+                                }
+                            }
+                            if !items.is_empty() {
+                                let mut seen_norm: Vec<String> = Vec::new();
+                                let mut unique_parts: Vec<String> = Vec::new();
+                                let mut top_sev = "clear".to_string();
+                                let mut top_zone = "Отбой / чисто".to_string();
+                                let mut top_kind = "air_target".to_string();
+                                let mut top_label = "Воздушная цель".to_string();
+                                let mut top_count = 1u32;
+                                for it in items {
+                                    if severity_rank(&it.severity) >= severity_rank(&top_sev) {
+                                        top_sev = it.severity.clone();
+                                        top_zone = it.zone.clone();
+                                        if it.threat_kind != "air_target" || top_kind == "air_target" {
+                                            top_kind = it.threat_kind.clone();
+                                            top_label = it.threat_label.clone();
+                                            top_count = it.threat_count.max(top_count);
+                                        }
+                                    }
+                                    for sent in it.summary.split(|c| c == '.' || c == '!' || c == '\n') {
+                                        let t = sent.trim();
+                                        if t.len() < 4 {
+                                            continue;
+                                        }
+                                        let norm: String = t.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                                        if !norm.is_empty() && !seen_norm.iter().any(|x| x == &norm || x.contains(&norm) || norm.contains(x.as_str())) {
+                                            seen_norm.push(norm);
+                                            unique_parts.push(t.to_string());
+                                        }
+                                    }
+                                }
+                                if !unique_parts.is_empty() {
+                                    let combined = ClassifiedThreat {
+                                        severity: top_sev,
+                                        zone: top_zone,
+                                        summary: unique_parts.join(". "),
+                                        threat_kind: top_kind,
+                                        threat_label: top_label,
+                                        threat_count: top_count,
+                                    };
+                                    announce_channel_threat(&state, &ch, &combined).await;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("Channel monitor error (@{}): {}", ch, e);
+                    }
+                }
+            }
+
+            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        }
+    });
+}
+
+/// Manual test button handler: fetches the latest post from the first configured channel and runs the 3-level filter.
+pub async fn test_latest_channel_post(state: Arc<AppState>) -> Value {
+    let cfg = state.config.read().await.clone();
+    let ch = cfg
+        .tg_channel_username
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .next()
+        .unwrap_or("eyes_everywhere_ua")
+        .trim()
+        .trim_start_matches('@')
+        .to_string();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    match fetch_channel_posts(&client, &ch).await {
+        Ok(posts) => {
+            let Some(last) = posts.last().cloned() else {
+                return json!({ "ok": false, "error": "Посты не найдены (возможно канал приватный)" });
+            };
+            let mut cache: HashMap<u64, ChannelPost> = HashMap::new();
+            update_channel_cache(&mut cache, &posts);
+            let thread = resolve_post_thread(&last, &cache);
+
+            let cand = looks_like_threat_candidate(&thread.current_body, &thread.combined_text);
+            let classified = if cand {
+                classify_threat_post(&client, &state, &last, &thread).await
+            } else {
+                None
+            };
+            if let Some(ref th) = classified {
+                announce_channel_threat(&state, &ch, th).await;
+            }
+            json!({
+                "ok": true,
+                "channel": ch,
+                "post_id": last.id,
+                "reply_to_id": last.reply_to_id,
+                "chain_depth": thread.depth,
+                "resolved_threat_type": thread.threat_type.map(|(_, l)| l),
+                "post_preview": thread.chain_text.chars().take(240).collect::<String>(),
+                "is_threat": classified.is_some(),
+                "severity": classified.as_ref().map(|c| c.severity.clone()),
+                "zone": classified.as_ref().map(|c| c.zone.clone()),
+                "threat_label": classified.as_ref().map(|c| c.threat_label.clone()),
+                "summary": classified.as_ref().map(|c| c.summary.clone()),
+            })
+        }
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_multihop_kab_reply_chain_preserves_weapon_and_zone() {
+        let html = r#"
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/1001">
+          <div class="tgme_widget_message_text js-message_text">Пуски КАБ в напрямку Запоріжжя, вектор Південний</div>
+        </div>
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/1002">
+          <a class="tgme_widget_message_reply" href="https://t.me/eyes_everywhere_ua/1001">
+            <div class="tgme_widget_message_text js-message_reply_text">Пуски КАБ в напрямку Запоріжжя...</div>
+          </a>
+          <div class="tgme_widget_message_text js-message_text">Вже підлітає, в укриття!</div>
+        </div>
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/1003">
+          <a class="tgme_widget_message_reply" href="https://t.me/eyes_everywhere_ua/1002">
+            <div class="tgme_widget_message_text js-message_reply_text">Вже підлітає, в укриття!</div>
+          </a>
+          <div class="tgme_widget_message_text js-message_text">Ще 2 тим же курсом</div>
+        </div>
+        "#;
+
+        let posts = parse_channel_html(html, "eyes_everywhere_ua");
+        assert_eq!(posts.len(), 3);
+        assert_eq!(posts[0].reply_to_id, None);
+        assert_eq!(posts[1].reply_to_id, Some(1001));
+        assert_eq!(posts[2].reply_to_id, Some(1002));
+        assert_eq!(posts[2].body, "Ще 2 тим же курсом");
+
+        let mut cache = HashMap::new();
+        update_channel_cache(&mut cache, &posts);
+        let thread = resolve_post_thread(&posts[2], &cache);
+
+        assert_eq!(thread.depth, 3);
+        assert_eq!(thread.threat_type, Some(("kab", "КАБ")));
+        assert_eq!(thread.count, 2);
+        assert!(looks_like_threat_candidate(&thread.current_body, &thread.combined_text));
+        assert_eq!(
+            classify_zone_and_severity_thread(&thread.current_body, &thread.ancestor_text, ""),
+            ("critical", "Запорожье • Південний / Космос")
+        );
+    }
+
+    #[test]
+    fn test_multihop_shahed_to_clear() {
+        let html = r#"
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/2001">
+          <div class="tgme_widget_message_text js-message_text">Шахед курсом на Запоріжжя з півдня</div>
+        </div>
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/2002">
+          <a class="tgme_widget_message_reply" href="https://t.me/eyes_everywhere_ua/2001">
+            <div class="tgme_widget_message_text js-message_reply_text">Шахед курсом на Запоріжжя</div>
+          </a>
+          <div class="tgme_widget_message_text js-message_text">Над Космосом, працює ППО</div>
+        </div>
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/2003">
+          <a class="tgme_widget_message_reply" href="https://t.me/eyes_everywhere_ua/2002">
+            <div class="tgme_widget_message_text js-message_reply_text">Над Космосом</div>
+          </a>
+          <div class="tgme_widget_message_text js-message_text">Мінус по цій цілі, локаційно чисто</div>
+        </div>
+        "#;
+
+        let posts = parse_channel_html(html, "eyes_everywhere_ua");
+        let mut cache = HashMap::new();
+        update_channel_cache(&mut cache, &posts);
+        let thread = resolve_post_thread(&posts[2], &cache);
+
+        assert_eq!(thread.depth, 3);
+        assert_eq!(thread.threat_type, Some(("shahed", "Шахед")));
+        assert_eq!(
+            classify_zone_and_severity_thread(&thread.current_body, &thread.ancestor_text, ""),
+            ("clear", "Отбой / чисто")
+        );
+    }
+
+    #[test]
+    fn test_uncached_parent_uses_reply_quote_and_word_boundaries() {
+        let html = r#"
+        <div class="tgme_widget_message" data-post="eyes_everywhere_ua/901">
+          <a class="tgme_widget_message_reply" href="https://t.me/eyes_everywhere_ua/900">
+            <div class="tgme_widget_message_text js-message_reply_text">Реактивний шахед на місто</div>
+          </a>
+          <div class="tgme_widget_message_text js-message_text">Вже на підльоті!</div>
+        </div>
+        "#;
+        let posts = parse_channel_html(html, "eyes_everywhere_ua");
+        let mut cache = HashMap::new();
+        update_channel_cache(&mut cache, &posts);
+        let thread = resolve_post_thread(&posts[0], &cache);
+
+        assert_eq!(thread.threat_type, Some(("shahed_jet", "Реактивный Шахед")));
+        assert_eq!(detect_explicit_threat_type("Пошкоджено кабель у кабінеті"), None);
+        assert_eq!(detect_explicit_threat_type("Пуски КАБів на місто"), Some(("kab", "КАБ")));
+    }
+
+    #[test]
+    fn test_weapon_correction_in_newest_reply_wins() {
+        let mut cache = HashMap::new();
+        let p1 = ChannelPost {
+            id: 3001,
+            channel: "eyes_everywhere_ua".into(),
+            body: "БПЛА курсом на Запоріжжя".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let p2 = ChannelPost {
+            id: 3002,
+            channel: "eyes_everywhere_ua".into(),
+            body: "Уточнення: це КАБ, в укриття!".into(),
+            reply_to_id: Some(3001),
+            reply_quote: Some("БПЛА курсом на Запоріжжя".into()),
+        };
+        cache.insert(3001, p1);
+        cache.insert(3002, p2.clone());
+        let thread = resolve_post_thread(&p2, &cache);
+        assert_eq!(thread.threat_type, Some(("kab", "КАБ")));
+    }
+
+    #[test]
+    fn test_v53_247_expanded_slang_emojis_and_mlrs() {
+        assert_eq!(detect_explicit_threat_type("Пуски РСЗВ по передмістю"), Some(("mlrs", "РСЗВ")));
+        assert_eq!(detect_explicit_threat_type("Працює Град, в укриття"), Some(("mlrs", "РСЗВ")));
+        assert_eq!(detect_explicit_threat_type("На вулиці +5 градусів, нагорода"), None);
+        assert_eq!(detect_explicit_threat_type("Активність Су-34 на сході"), Some(("aviation", "Тактическая авиация")));
+        assert_eq!(detect_explicit_threat_type("Зліт МіГ-31К"), Some(("ballistic", "Баллистика")));
+        assert_eq!(detect_explicit_threat_type("Ракетна небезпека по області"), Some(("missile", "Ракетная угроза")));
+        assert_eq!(detect_explicit_threat_type("🚀 курс на Запоріжжя"), Some(("missile", "Ракетная угроза")));
+        assert_eq!(detect_explicit_threat_type("🛵 над Космосом"), Some(("shahed", "Шахед")));
+        assert_eq!(detect_explicit_threat_type("💣 в бік Південного"), Some(("kab", "КАБ")));
+        assert_eq!(detect_explicit_threat_type("Вороже крило над містом"), Some(("recon", "БПЛА-разведчик")));
+        assert_eq!(detect_explicit_threat_type("Обережно, мавік зі скидом"), Some(("fpv", "FPV-дрон")));
+    }
+
+    #[test]
+    fn test_v53_247_implicit_adjacent_inheritance_and_clear_boundary() {
+        let mut cache = HashMap::new();
+        let p1 = ChannelPost {
+            id: 5001,
+            channel: "eyes_everywhere_ua".into(),
+            body: "🛵 Шахед курсом на Запоріжжя".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let p2 = ChannelPost {
+            id: 5002,
+            channel: "eyes_everywhere_ua".into(),
+            body: "Вже над Космосом, працює ППО!".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        cache.insert(5001, p1);
+        cache.insert(5002, p2.clone());
+        let th = resolve_post_thread(&p2, &cache);
+        assert_eq!(th.threat_type, Some(("shahed", "Шахед")));
+        assert_eq!(th.depth, 2);
+
+        // After an all-clear post, a subsequent short post must NOT inherit the old threat
+        let p3 = ChannelPost {
+            id: 5003,
+            channel: "eyes_everywhere_ua".into(),
+            body: "Локаційно чисто, відбій".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let p4 = ChannelPost {
+            id: 5004,
+            channel: "eyes_everywhere_ua".into(),
+            body: "Ще летить над Космосом".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        cache.insert(5003, p3);
+        cache.insert(5004, p4.clone());
+        let th2 = resolve_post_thread(&p4, &cache);
+        assert_eq!(th2.threat_type, None);
+    }
+
+    #[test]
+    fn test_v53_247_sanitize_4k_prompt_and_weapon_lock() {
+        let raw = "🛵 2 шахеди на Запоріжжя @eyes_everywhere_ua #тривога https://t.me/eyes_everywhere_ua/999\nПідписатися на канал | Надіслати новину";
+        let clean = sanitize_channel_text(raw);
+        assert!(!clean.contains("https://"));
+        assert!(!clean.contains("@eyes_everywhere_ua"));
+        assert!(!clean.contains("Підписатися"));
+        assert!(clean.contains("2 шахеди на Запоріжжя"));
+
+        let post = ChannelPost {
+            id: 6001,
+            channel: "eyes_everywhere_ua".into(),
+            body: raw.into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let mut cache = HashMap::new();
+        cache.insert(6001, post.clone());
+        let th = resolve_post_thread(&post, &cache);
+
+        let prompt = build_local_4k_threat_prompt("Запоріжжя", &th);
+        assert!(prompt.chars().count() < 1200);
+        assert!(prompt.contains("Цель (точно): Шахед"));
+
+        // Weapon lock blocks LLM from turning Шахед into КАБ
+        let (locked, kind, label) = enforce_summary_weapon_lock("Пуск КАБ на Запорожье", "critical", &th);
+        assert_eq!(kind, "shahed");
+        assert_eq!(label, "Шахед");
+        assert!(locked.starts_with("Шахед"));
+
+        // Weapon lock blocks LLM from inventing КАБ when thread has no weapon type
+        let unknown_post = ChannelPost {
+            id: 6002,
+            channel: "eyes_everywhere_ua".into(),
+            body: "Гучно в місті, в укриття".into(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let th_none = resolve_post_thread(&unknown_post, &HashMap::new());
+        let (locked2, kind2, label2) = enforce_summary_weapon_lock("Прилёт КАБ по городу", "critical", &th_none);
+        assert_eq!(kind2, "air_target");
+        assert_eq!(label2, "Воздушная цель");
+        assert!(locked2.starts_with("Воздушная цель:"));
+
+        // Gemini 4 Live model path normalization
+        assert_eq!(normalize_gemini_live_channel_model(""), "models/gemini-4-live");
+        assert_eq!(normalize_gemini_live_channel_model("gemini-4-live"), "models/gemini-4-live");
+        assert_eq!(normalize_gemini_live_channel_model("models/gemini-4-live"), "models/gemini-4-live");
+    }
+
+    #[test]
+    fn test_v53_252_gemini_live_setup_uses_audio_and_tool_call() {
+        let setup = build_gemini_live_threat_setup("models/gemini-4-live");
+        assert_eq!(setup.pointer("/setup/generationConfig/responseModalities/0").and_then(|v| v.as_str()), Some("AUDIO"));
+        assert_eq!(setup.pointer("/setup/tools/0/functionDeclarations/0/name").and_then(|v| v.as_str()), Some("report_threat"));
+
+        let tool_frame = json!({
+            "toolCall": {
+                "functionCalls": [{
+                    "id": "fc_1",
+                    "name": "report_threat",
+                    "args": {
+                        "notify": true,
+                        "severity": "critical",
+                        "zone": "Космос",
+                        "summary": "Шахед над Космосом, работает ПВО"
+                    }
+                }]
+            }
+        });
+        let (tj, _, done) = extract_gemini_live_threat_frame(&tool_frame);
+        assert!(done);
+        let parsed: Value = serde_json::from_str(&tj.unwrap()).unwrap();
+        assert_eq!(parsed["severity"], "critical");
+        assert_eq!(parsed["zone"], "Космос");
+    }
+}

@@ -16,6 +16,7 @@ import android.util.Log
 class LlmNodeService : Service() {
 
     private var server: LanApiServer? = null
+    private var hubManager: HubProcessManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -33,7 +34,11 @@ class LlmNodeService : Service() {
             }
             ACTION_UNLOAD -> {
                 server?.unloadEngine()
-                updateNotification("Model unloaded (RAM freed)")
+                updateNotification("LLM unloaded · ${HubProcessManager.lastStatus}")
+                return START_STICKY
+            }
+            ACTION_RESTART_HUB -> {
+                hubManager?.restart()
                 return START_STICKY
             }
         }
@@ -42,22 +47,31 @@ class LlmNodeService : Service() {
             acquireWakeLock()
             val s = LanApiServer(applicationContext) { status ->
                 lastStatus = status
-                updateNotification(status)
+                updateNotification("$status · ${HubProcessManager.lastStatus}")
             }
             server = s
-            startForegroundWithNotification("Starting :8770...")
+            startForegroundWithNotification("Starting LLM :8770 + Hub :8787...")
             s.start()
             isRunning = true
             lastUrl = s.lanUrl()
             lastStatus = "Running at $lastUrl"
-            updateNotification(lastStatus)
-            Log.i(TAG, "Sophia LLM Node started at $lastUrl")
+
+            val hub = HubProcessManager(applicationContext) { hubSt ->
+                updateNotification("$lastStatus · $hubSt")
+            }
+            hubManager = hub
+            hub.start()
+
+            updateNotification("$lastStatus · ${HubProcessManager.lastStatus}")
+            Log.i(TAG, "Sophia All-in-One started at $lastUrl + :8787")
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        runCatching { hubManager?.stop() }
+        hubManager = null
         runCatching { server?.stop() }
         server = null
         releaseWakeLock()
@@ -86,10 +100,10 @@ class LlmNodeService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Sophia LLM Server",
+                "Sophia OS (LLM + Hub)",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Keeps the local LiteRT-LM server running on port 8770"
+                description = "Keeps LiteRT-LM (:8770) and CyberGirl Hub (:8787) running"
             }
             nm.createNotificationChannel(ch)
         }
@@ -115,7 +129,7 @@ class LlmNodeService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("Sophia LLM Node")
+            .setContentTitle("Sophia OS (LLM + Hub)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentIntent(openIntent)
@@ -144,6 +158,7 @@ class LlmNodeService : Service() {
         private const val NOTIF_ID = 8770
         const val ACTION_STOP = "com.sanchos.sophiallmnode.ACTION_STOP"
         const val ACTION_UNLOAD = "com.sanchos.sophiallmnode.ACTION_UNLOAD"
+        const val ACTION_RESTART_HUB = "com.sanchos.sophiallmnode.ACTION_RESTART_HUB"
         const val PREFS = "sophia_node_prefs"
         const val KEY_AUTO_START = "auto_start"
 
@@ -166,6 +181,10 @@ class LlmNodeService : Service() {
 
         fun unload(ctx: Context) {
             ctx.startService(Intent(ctx, LlmNodeService::class.java).setAction(ACTION_UNLOAD))
+        }
+
+        fun restartHub(ctx: Context) {
+            ctx.startService(Intent(ctx, LlmNodeService::class.java).setAction(ACTION_RESTART_HUB))
         }
     }
 }
