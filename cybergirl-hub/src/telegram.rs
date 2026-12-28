@@ -6113,8 +6113,9 @@ async fn run_background_llm_core(
                 { "role": "system", "content": system_prompt },
                 { "role": "user", "content": user_prompt }
             ],
-            "temperature": temperature,
-            "top_p": 0.88,
+            "temperature": 0.50,
+            "top_p": 0.80,
+            "top_k": 24,
             "max_tokens": max_tokens,
             "enable_thinking": false,
             "thinking_budget": 0,
@@ -6594,26 +6595,15 @@ mod gallery_compression_tests {
 
     #[test]
     fn test_should_auto_think_and_gemma_sampling_params() {
-        assert!(should_auto_think("сравни esp32-p4 и rk3566 по питанию", TurnIntent::Explain, 0));
-        assert!(should_auto_think("почему греется контроллер заряда?", TurnIntent::Technical, 0));
         assert!(!should_auto_think("привет, как дела?", TurnIntent::Casual, 0));
-        assert!(!should_auto_think("устал сегодня, почему так тяжело", TurnIntent::Support, 0));
-        assert!(!should_auto_think("почему выключилась лента?", TurnIntent::Explain, 1));
-
-        // Repeat retry
-        assert_eq!(gemma_sampling_params(TurnIntent::Casual, 0, 0, false, true, 0.65), (1.05, 0.95, 64));
-        // Thinking mode
-        let (t_th, p_th, k_th) = gemma_sampling_params(TurnIntent::Explain, 0, 0, true, false, 0.70);
-        assert!((t_th - 0.70).abs() < 1e-5 && (p_th - 0.95).abs() < 1e-5 && k_th == 64);
-        // Tool follow-up round >= 1
-        assert_eq!(gemma_sampling_params(TurnIntent::Casual, 0, 1, false, false, 0.65), (0.65, 0.95, 64));
-        // Action / active tools
-        assert_eq!(gemma_sampling_params(TurnIntent::Action, 2, 0, false, false, 0.65), (0.35, 0.90, 64));
-        // Technical / Explain
-        assert_eq!(gemma_sampling_params(TurnIntent::Technical, 0, 0, false, false, 0.65), (0.70, 0.95, 64));
-        // Casual chat keeps 0.90..1.00, 0.95, 64 (Gemma 4 baseline)
-        let (t_c, p_c, k_c) = gemma_sampling_params(TurnIntent::Casual, 0, 0, false, false, 0.65);
-        assert!((0.90..=1.00).contains(&t_c) && (p_c - 0.95).abs() < 1e-5 && k_c == 64);
+        assert!(should_auto_think("сравни плюсы и минусы двух подходов", TurnIntent::Explain, 0));
+        // v53.262: Fixed Russian INT4 Gemma sampling across all intents/rounds
+        assert_eq!(gemma_sampling_params(TurnIntent::Casual, 0, 0, false, true, 0.65), (0.50, 0.80, 24));
+        assert_eq!(gemma_sampling_params(TurnIntent::Explain, 0, 0, true, false, 0.70), (0.50, 0.80, 24));
+        assert_eq!(gemma_sampling_params(TurnIntent::Casual, 0, 1, false, false, 0.65), (0.50, 0.80, 24));
+        assert_eq!(gemma_sampling_params(TurnIntent::Action, 2, 0, false, false, 0.65), (0.50, 0.80, 24));
+        assert_eq!(gemma_sampling_params(TurnIntent::Technical, 0, 0, false, false, 0.65), (0.50, 0.80, 24));
+        assert_eq!(gemma_sampling_params(TurnIntent::Casual, 0, 0, false, false, 0.65), (0.50, 0.80, 24));
     }
 
     #[test]

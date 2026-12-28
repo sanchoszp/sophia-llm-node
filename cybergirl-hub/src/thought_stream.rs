@@ -830,8 +830,9 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
                 { "role": "system", "content": sys_prompt },
                 { "role": "user", "content": user_ctx }
             ],
-            "temperature": 0.72,
-            "top_p": 0.9,
+            "temperature": 0.50,
+            "top_p": 0.80,
+            "top_k": 24,
             "max_tokens": 380,
             "enable_thinking": false,
             "session_id": "bg_thought_stream",

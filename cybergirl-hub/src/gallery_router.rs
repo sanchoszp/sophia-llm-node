@@ -93,32 +93,18 @@ pub(crate) fn should_auto_think(latest_low: &str, intent: TurnIntent, active_too
     ANALYTICAL_KWS.iter().any(|k| has_word_prefix(latest_low, k))
 }
 
-/// v53.260: Intent-aware dynamic sampling aligned with Gemma 4 official baseline (temp=1.0, top_p=0.95, top_k=64).
-/// Returns (temperature, top_p, top_k). `max_tokens` stays untouched (2048) for casual chat.
+/// v53.262: Fixed Russian INT4 sampling for Gemma 4 E4B (live-verified on Ace 2 Pro GPU):
+/// constant (temperature=0.50, top_p=0.80, top_k=24) with zero dynamic drift.
+/// `max_tokens` stays untouched (2048) for casual chat.
 pub(crate) fn gemma_sampling_params(
-    intent: TurnIntent,
-    active_tools_count: usize,
-    round: usize,
-    enable_thinking: bool,
-    did_repeat_retry: bool,
-    base_temp: f32,
+    _intent: TurnIntent,
+    _active_tools_count: usize,
+    _round: usize,
+    _enable_thinking: bool,
+    _did_repeat_retry: bool,
+    _base_temp: f32,
 ) -> (f32, f32, u32) {
-    if did_repeat_retry {
-        return (1.05, 0.95, 64);
-    }
-    if enable_thinking {
-        return (base_temp.clamp(0.60, 0.85), 0.95, 64);
-    }
-    if round >= 1 {
-        return (0.65, 0.95, 64);
-    }
-    if matches!(intent, TurnIntent::Action) || active_tools_count > 0 {
-        return (0.35, 0.90, 64);
-    }
-    if matches!(intent, TurnIntent::Technical | TurnIntent::Explain) {
-        return (0.70, 0.95, 64);
-    }
-    ((base_temp + 0.25).clamp(0.90, 1.00), 0.95, 64)
+    (0.50, 0.80, 24)
 }
 
 pub(crate) fn classify_turn_intent(query: &str, active_tools_count: usize) -> (TurnIntent, &'static str) {

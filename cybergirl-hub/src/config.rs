@@ -251,7 +251,12 @@ fn default_auto_memory_model() -> String { "gemini-3.5-flash-lite".to_string() }
 fn default_morning_time() -> String { "09:00".to_string() }
 fn default_tg_provider() -> String { "gemini".to_string() }
 fn default_nvidia_model() -> String { "meta/llama-3.3-70b-instruct".to_string() }
-fn default_gallery_llm_url() -> String { "http://192.168.1.174:8770".to_string() }
+fn default_gallery_llm_url() -> String {
+    #[cfg(target_os = "android")]
+    { "http://127.0.0.1:8770".to_string() }
+    #[cfg(not(target_os = "android"))]
+    { "http://192.168.1.174:8770".to_string() }
+}
 fn default_gallery_max_context() -> u32 { 6144 }
 fn default_gallery_activation() -> String { "default".to_string() }
 fn default_voice_provider() -> String { "gemini".to_string() }
@@ -449,19 +454,22 @@ pub fn build_bg_qwen_payload(
         });
     }
 
-    let (temp, presence_penalty) = if temperature >= 0.4 {
-        (temperature.min(0.7), 1.5)
+    // v53.262: Live-verified Russian sampling for Qwen3.8-4B Q4_K_M on llama.cpp (DJI RM510B):
+    // presence_penalty=1.5 + min_p=0.0 caused Russian neologisms and broken UTF-8 tokens.
+    let (temp, presence_penalty, repeat_penalty) = if temperature >= 0.4 {
+        (0.38, 0.2, 1.05)
     } else {
-        (temperature.clamp(0.05, 0.39), 0.8)
+        (temperature.clamp(0.05, 0.25), 0.1, 1.03)
     };
     serde_json::json!({
         "model": model,
         "messages": messages,
         "temperature": temp,
-        "top_p": 0.8,
-        "top_k": 20,
-        "min_p": 0.0,
-        "repeat_penalty": 1.0,
+        "top_p": 0.78,
+        "top_k": 18,
+        "min_p": 0.10,
+        "repeat_penalty": repeat_penalty,
+        "repeat_last_n": 64,
         "presence_penalty": presence_penalty,
         "max_tokens": max_tokens,
         "enable_thinking": false,
@@ -1080,19 +1088,22 @@ Clean answer"),
     fn test_build_bg_qwen_payload_sampling() {
         let msgs = serde_json::json!([{"role": "user", "content": "hi"}]);
         let creative = build_bg_qwen_payload("qwen", msgs.clone(), 0.80, 300);
-        assert_eq!(creative["temperature"], 0.7);
-        assert_eq!(creative["top_p"], 0.8);
-        assert_eq!(creative["top_k"], 20);
-        assert_eq!(creative["min_p"], 0.0);
-        assert_eq!(creative["repeat_penalty"], 1.0);
-        assert_eq!(creative["presence_penalty"], 1.5);
+        assert_eq!(creative["temperature"], 0.38);
+        assert_eq!(creative["top_p"], 0.78);
+        assert_eq!(creative["top_k"], 18);
+        assert_eq!(creative["min_p"], 0.10);
+        assert_eq!(creative["repeat_penalty"], 1.05);
+        assert_eq!(creative["repeat_last_n"], 64);
+        assert_eq!(creative["presence_penalty"], 0.2);
         assert_eq!(creative["enable_thinking"], false);
 
         let strict = build_bg_qwen_payload("qwen", msgs, 0.15, 110);
         assert_eq!(strict["temperature"], 0.15);
-        assert_eq!(strict["min_p"], 0.0);
-        assert_eq!(strict["repeat_penalty"], 1.0);
-        assert_eq!(strict["presence_penalty"], 0.8);
+        assert_eq!(strict["top_p"], 0.78);
+        assert_eq!(strict["top_k"], 18);
+        assert_eq!(strict["min_p"], 0.10);
+        assert_eq!(strict["repeat_penalty"], 1.03);
+        assert_eq!(strict["presence_penalty"], 0.1);
     }
 
     #[test]
@@ -1137,9 +1148,10 @@ Clean answer"),
         let msgs = serde_json::json!([{ "role": "user", "content": "hi" }]);
 
         let qwen_gen = build_bg_qwen_payload("Qwen3.5-4B-Q4_K_M", msgs.clone(), 0.7, 200);
-        assert_eq!(qwen_gen["presence_penalty"], 1.5);
-        assert_eq!(qwen_gen["repeat_penalty"], 1.0);
-        assert_eq!(qwen_gen["min_p"], 0.0);
+        assert_eq!(qwen_gen["temperature"], 0.38);
+        assert_eq!(qwen_gen["presence_penalty"], 0.2);
+        assert_eq!(qwen_gen["repeat_penalty"], 1.05);
+        assert_eq!(qwen_gen["min_p"], 0.10);
 
         let cpm_gen = build_bg_qwen_payload("MiniCPM5-15B-A2.5B-Tarkh-v2", msgs.clone(), 0.7, 200);
         assert_eq!(cpm_gen["temperature"], 0.65);

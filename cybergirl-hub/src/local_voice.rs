@@ -572,9 +572,9 @@ async fn stream_gallery_completion(
     let mut payload = json!({
         "model": model,
         "messages": messages,
-        "temperature": 0.45,
-        "top_p": 0.85,
-        "top_k": 40,
+        "temperature": 0.50,
+        "top_p": 0.80,
+        "top_k": 24,
         "max_tokens": 240,
         "stream": true,
         "enable_thinking": false,

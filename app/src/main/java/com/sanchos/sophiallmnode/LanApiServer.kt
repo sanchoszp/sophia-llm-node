@@ -293,6 +293,7 @@ class LanApiServer(
     useCpu: Boolean,
     maxNumTokens: Int,
     activationPref: String? = null,
+    speculativePref: Boolean? = null,
   ): Engine {
     val modelLow = modelFile.name.lowercase(Locale.US)
     val normAct = activationPref?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
@@ -320,11 +321,13 @@ class LanApiServer(
       wantFp16 -> activeActivationType != "float32"
       else -> true
     }
+    val speculativeMatches = speculativePref == null || activeSpeculative == speculativePref
     if (
       activeEngine != null &&
       activeModelPath == modelFile.absolutePath &&
       activeBackendName == wantBackend &&
-      activationMatches
+      activationMatches &&
+      speculativeMatches
     ) {
       return activeEngine!!
     }
@@ -339,12 +342,22 @@ class LanApiServer(
     activeMaxImages = 0
     activeMaxTokens = 0
 
-    val supportsSpeculative = try {
+    val modelDetectedSpeculative = try {
       ModelInfo.from(modelFile.absolutePath).use { info ->
         info is ModelInfo.Llm && info.hasSpeculativeDecodingSupport()
       }
     } catch (_: Exception) {
       false
+    }
+    val autoTrySpeculative = !useCpu && !preferNpu && (
+      modelDetectedSpeculative ||
+      modelLow.contains("mtp") ||
+      modelLow.contains("-gpu")
+    )
+    val speculativeLadder: List<Boolean> = when (speculativePref) {
+      true -> listOf(true, false)
+      false -> listOf(false)
+      null -> if (autoTrySpeculative) listOf(true, false) else listOf(false)
     }
 
     val cacheDir = ctx.getExternalFilesDir(null)?.absolutePath ?: ctx.cacheDir.absolutePath
@@ -406,57 +419,57 @@ class LanApiServer(
     var lastErr: Exception? = null
     for (ctxTokens in contextLadder) {
       for (a in attempts) {
-        try {
-          Log.i(TAG, "Trying ${modelFile.name} [${a.label}] (maxNumTokens=$ctxTokens, speculative=$supportsSpeculative)...")
-          val cfg = EngineConfig(
-            modelPath = modelFile.absolutePath,
-            backend = a.mainBackend,
-            visionBackend = a.vision,
-            audioBackend = a.audio,
-            maxNumTokens = ctxTokens,
-            maxNumImages = a.maxImages,
-            cacheDir = cacheDir,
-            activationDataType = a.actType,
-          )
-          ExperimentalFlags.enableBenchmark = true
-          ExperimentalFlags.enableSpeculativeDecoding = supportsSpeculative
-          val e = Engine(cfg)
+        for (useSpec in speculativeLadder) {
           try {
-            e.initialize()
-            // LiteRT-LM validates missing vision/audio subgraphs (e.g. tf_lite_audio_encoder_hw)
-            // lazily on createConversation(), not during initialize(). Probe once here so models
-            // without audio/vision automatically fall back to vision-only or text-only attempts.
-            if (a.vision != null || a.audio != null) {
-              e.createConversation(ConversationConfig()).close()
+            Log.i(TAG, "Trying ${modelFile.name} [${a.label}] (maxNumTokens=$ctxTokens, speculative=$useSpec)...")
+            val cfg = EngineConfig(
+              modelPath = modelFile.absolutePath,
+              backend = a.mainBackend,
+              visionBackend = a.vision,
+              audioBackend = a.audio,
+              maxNumTokens = ctxTokens,
+              maxNumImages = a.maxImages,
+              cacheDir = cacheDir,
+              activationDataType = a.actType,
+            )
+            ExperimentalFlags.enableBenchmark = true
+            ExperimentalFlags.enableSpeculativeDecoding = useSpec
+            val e = Engine(cfg)
+            try {
+              e.initialize()
+              // LiteRT-LM validates missing vision/audio/MTP subgraphs lazily on createConversation().
+              if (a.vision != null || a.audio != null || useSpec) {
+                e.createConversation(ConversationConfig()).close()
+              }
+            } catch (initEx: Exception) {
+              runCatching { e.close() }
+              throw initEx
+            } finally {
+              ExperimentalFlags.enableSpeculativeDecoding = false
+              ExperimentalFlags.enableBenchmark = false
             }
-          } catch (initEx: Exception) {
-            runCatching { e.close() }
-            throw initEx
-          } finally {
-            ExperimentalFlags.enableSpeculativeDecoding = false
-            ExperimentalFlags.enableBenchmark = false
-          }
 
-          activeEngine = e
-          activeModelPath = modelFile.absolutePath
-          activeModelName = modelFile.name
-          activeBackendName = a.backendName
-          activeSpeculative = supportsSpeculative
-          activeActivationType = a.actLabel
-          activeVision = a.vision != null
-          activeAudio = a.audio != null
-          activeMaxImages = a.maxImages ?: 0
-          activeMaxTokens = ctxTokens
-          lastInitError = null
-          Log.i(
-            TAG,
-            "Loaded ${modelFile.name} [${a.label}] (ctx=$ctxTokens, vision=$activeVision, audio=$activeAudio, activation=$activeActivationType, speculative=$activeSpeculative)",
-          )
-          return e
-        } catch (e: Exception) {
-          lastErr = e
-          lastInitError = "[${a.label} @ $ctxTokens] ${e.message}"
-          Log.w(TAG, "Init [${a.label} @ $ctxTokens] failed: ${e.message}")
+            activeEngine = e
+            activeModelPath = modelFile.absolutePath
+            activeModelName = modelFile.name
+            activeBackendName = a.backendName
+            activeSpeculative = useSpec
+            activeActivationType = a.actLabel
+            activeVision = a.vision != null
+            activeAudio = a.audio != null
+            activeMaxImages = a.maxImages ?: 0
+            activeMaxTokens = ctxTokens
+            lastInitError = null
+            Log.i(
+              TAG,
+              "Loaded ${modelFile.name} [${a.label}] (ctx=$ctxTokens, vision=$activeVision, audio=$activeAudio, activation=$activeActivationType, speculative=$activeSpeculative)",
+            )
+            return e
+          } catch (e: Exception) {
+            lastErr = e
+            lastInitError = "[${a.label} @ $ctxTokens, spec=$useSpec] ${e.message}"
+            Log.w(TAG, "Init [${a.label} @ $ctxTokens, spec=$useSpec] failed: ${e.message}")
+          }
         }
       }
     }
@@ -1265,9 +1278,9 @@ class LanApiServer(
     val systemText = systemParts.joinToString("\n\n")
     val systemInstruction = if (systemText.isNotEmpty()) Contents.of(systemText) else null
 
-    val temperature = req.optDouble("temperature", 0.45).coerceIn(0.0, 2.0)
-    val topP = req.optDouble("top_p", 0.85).coerceIn(0.05, 1.0)
-    val topK = req.optInt("top_k", 40).coerceIn(1, 256)
+    val temperature = req.optDouble("temperature", 0.50).coerceIn(0.0, 2.0)
+    val topP = req.optDouble("top_p", 0.80).coerceIn(0.05, 1.0)
+    val topK = req.optInt("top_k", 24).coerceIn(1, 256)
     val maxTokens = if (req.has("max_tokens")) req.optInt("max_tokens", 512).coerceIn(16, 4096) else null
     val contextSize = req.optInt("max_context_tokens", DEFAULT_CONTEXT_TOKENS).coerceIn(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
     val useCpu = req.optString("backend", "gpu").equals("cpu", ignoreCase = true)
@@ -1284,6 +1297,11 @@ class LanApiServer(
     val resetRequested = req.optBoolean("reset_session", false)
     val lowId = sessionId.lowercase(Locale.US)
     val requestedActivation = req.optString("activation", "").trim().ifEmpty { null }
+    val requestedSpeculative: Boolean? = if (req.has("speculative_decoding") && !req.isNull("speculative_decoding")) {
+      req.optBoolean("speculative_decoding")
+    } else {
+      null
+    }
     val isEphemeral = req.optBoolean("ephemeral", false) ||
       sessionId.isEmpty() ||
       lowId.startsWith("bg_") ||
@@ -1309,7 +1327,7 @@ class LanApiServer(
 
     try {
       synchronized(engineLock) {
-        val engine = getOrLoadEngine(modelFile, useCpu = useCpu, maxNumTokens = contextSize, activationPref = requestedActivation)
+        val engine = getOrLoadEngine(modelFile, useCpu = useCpu, maxNumTokens = contextSize, activationPref = requestedActivation, speculativePref = requestedSpeculative)
 
         if (lastTurn.imagesEncoded.isNotEmpty() && !activeVision) {
           writeJson(
