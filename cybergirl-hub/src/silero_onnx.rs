@@ -392,7 +392,8 @@ struct SileroEngine {
 static ENGINE: OnceLock<Result<SileroEngine, String>> = OnceLock::new();
 
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+    let data = crate::config::data_dir();
+    let mut dirs = vec![data.clone(), data.join("models"), data.join("silero")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(p) = exe.parent() {
             dirs.push(p.to_path_buf());

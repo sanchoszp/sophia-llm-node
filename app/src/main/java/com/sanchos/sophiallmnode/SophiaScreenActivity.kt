@@ -8,9 +8,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
@@ -62,20 +59,11 @@ class SophiaScreenActivity : Activity() {
     private lateinit var tvSubtitle: TextView
     private lateinit var controlsBar: LinearLayout
 
-    private var wsClient: WsDeviceClient? = null
-
-    // Native Gemini Live & Air-Raid Alert Audio (24kHz PCM out, 16kHz PCM mic in) + Wake Word
-    private var voiceTrack: AudioTrack? = null
-    private val trackLock = Any()
+    // Push-to-talk 16kHz PCM mic in (24kHz Gemini Live + alert audio out lives 24/7 in SophiaDeviceBridge)
     private val micRunning = AtomicBoolean(false)
     private var micThread: Thread? = null
     @Volatile private var voiceSessionActive = false
-    @Volatile private var wakeWordEnabled = true
-    @Volatile private var lastVoiceRxMs = 0L
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var wakeListening = false
     private lateinit var btnVoice: Button
-    private lateinit var btnWake: Button
 
     @Volatile private var currentSkin = "default"
     @Volatile private var currentEmotion = "neutral"
@@ -235,11 +223,6 @@ class SophiaScreenActivity : Activity() {
         btnVoice = makeHudBtn("🎙 Голос", "#0284C7") {
             toggleVoiceSession()
         }
-        btnWake = makeHudBtn("👂 Авто", "#059669") {
-            wakeWordEnabled = !wakeWordEnabled
-            btnWake.text = if (wakeWordEnabled) "👂 Авто" else "🔇 Авто"
-            if (wakeWordEnabled) scheduleWakeListen(400L) else stopWakeListen()
-        }
         val bNight = makeHudBtn("Night", "#1E293B") {
             nightMode = !nightMode
             applyNightMode()
@@ -248,7 +231,7 @@ class SophiaScreenActivity : Activity() {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8787"))) }
         }
         val bBack = makeHudBtn("← Node", "#334155") { finish() }
-        listOf(btnVoice, btnWake, bNight, bWeb, bBack).forEach { b ->
+        listOf(btnVoice, bNight, bWeb, bBack).forEach { b ->
             controlsBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 8
             })
@@ -280,26 +263,16 @@ class SophiaScreenActivity : Activity() {
             refreshAvatarVisual()
         }
         handler.post(pollTask)
-        if (wakeWordEnabled && !voiceSessionActive) {
-            scheduleWakeListen(1200L)
-        }
     }
 
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(pollTask)
-        stopWakeListen()
     }
 
     override fun onDestroy() {
-        stopWakeListen()
         stopMicCapture()
-        synchronized(trackLock) {
-            runCatching { voiceTrack?.stop() }
-            runCatching { voiceTrack?.release() }
-            voiceTrack = null
-        }
-        wsClient?.stop()
+        SophiaDeviceBridge.detachUiListener()
         runCatching { videoView.stopPlayback() }
         io.shutdownNow()
         super.onDestroy()
@@ -343,24 +316,9 @@ class SophiaScreenActivity : Activity() {
     }
 
     private fun connectWs() {
-        wsClient = WsDeviceClient(
-            host = "127.0.0.1",
-            port = 8787,
-            path = "/ws/device",
-            helloJson = {
-                JSONObject().apply {
-                    put("type", "hello")
-                    put("device", "Sophia-S25")
-                    put("sd_ok", true)
-                    put("skins", JSONArray(discoverSkinNames()))
-                    put("fw", "android-v2.0")
-                }.toString()
-            },
+        SophiaDeviceBridge.attachUiListener(
             onMessage = { raw ->
                 handler.post { handleHubCommand(raw) }
-            },
-            onBinary = { frame ->
-                handleHubAudioFrame(frame)
             },
             onState = { connected ->
                 handler.post {
@@ -372,7 +330,6 @@ class SophiaScreenActivity : Activity() {
                 }
             },
         )
-        wsClient?.start()
     }
 
     private fun handleHubCommand(raw: String) {
@@ -455,7 +412,6 @@ class SophiaScreenActivity : Activity() {
                 when (st) {
                     "listening", "speaking", "thinking" -> {
                         voiceSessionActive = true
-                        stopWakeListen()
                         startMicCapture()
                         btnVoice.text = "🔴 Стоп"
                         if (changed) refreshAvatarVisual()
@@ -465,7 +421,6 @@ class SophiaScreenActivity : Activity() {
                         stopMicCapture()
                         btnVoice.text = "🎙 Голос"
                         if (changed) refreshAvatarVisual()
-                        if (wakeWordEnabled) scheduleWakeListen(1200L)
                     }
                 }
             }
@@ -726,13 +681,6 @@ class SophiaScreenActivity : Activity() {
         }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 4001 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            if (wakeWordEnabled && !voiceSessionActive) scheduleWakeListen(800L)
-        }
-    }
-
     private fun toggleVoiceSession() {
         if (!hasMicPermission()) {
             ensureMicPermission()
@@ -741,62 +689,13 @@ class SophiaScreenActivity : Activity() {
         if (voiceSessionActive) {
             voiceSessionActive = false
             stopMicCapture()
-            wsClient?.sendText(JSONObject().put("type", "session_stop").toString())
+            SophiaDeviceBridge.sendText(JSONObject().put("type", "session_stop").toString())
             btnVoice.text = "🎙 Голос"
-            if (wakeWordEnabled) scheduleWakeListen(1200L)
         } else {
-            stopWakeListen()
             voiceSessionActive = true
-            wsClient?.sendText(JSONObject().put("type", "wake").toString())
+            SophiaDeviceBridge.sendText(JSONObject().put("type", "wake").toString())
             startMicCapture()
             btnVoice.text = "🔴 Стоп"
-        }
-    }
-
-    private fun handleHubAudioFrame(frame: ByteArray) {
-        if (frame.size <= 1) return
-        val kind = frame[0].toInt() and 0xFF
-        if (kind != 0x02 && kind != 0x03) return
-        lastVoiceRxMs = System.currentTimeMillis()
-        if (wakeListening) {
-            handler.post { stopWakeListen() }
-        }
-        synchronized(trackLock) {
-            try {
-                var tr = voiceTrack
-                if (tr == null || tr.state != AudioTrack.STATE_INITIALIZED) {
-                    val sampleRate = 24000
-                    val minBuf = AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                    ).coerceAtLeast(8192)
-                    tr = AudioTrack.Builder()
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(sampleRate)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .build()
-                        )
-                        .setBufferSizeInBytes(minBuf * 2)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build()
-                    tr.play()
-                    voiceTrack = tr
-                } else if (tr.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    tr.play()
-                }
-                tr.write(frame, 1, frame.size - 1)
-            } catch (e: Exception) {
-                Log.w("SophiaScreen", "AudioTrack write error: ${e.message}")
-            }
         }
     }
 
@@ -831,7 +730,7 @@ class SophiaScreenActivity : Activity() {
                     val read = rec.read(frame, 1, chunkBytes)
                     if (read > 0) {
                         val out = if (read == chunkBytes) frame.copyOf() else frame.copyOf(1 + read)
-                        wsClient?.sendBinary(out)
+                        SophiaDeviceBridge.sendBinary(out)
                     }
                 }
             } catch (e: Exception) {
@@ -850,85 +749,6 @@ class SophiaScreenActivity : Activity() {
     private fun stopMicCapture() {
         micRunning.set(false)
         micThread = null
-    }
-
-    private val wakeRestartRunnable = Runnable { startWakeListenNow() }
-
-    private fun scheduleWakeListen(delayMs: Long) {
-        handler.removeCallbacks(wakeRestartRunnable)
-        if (!wakeWordEnabled || voiceSessionActive) return
-        handler.postDelayed(wakeRestartRunnable, delayMs)
-    }
-
-    private fun stopWakeListen() {
-        handler.removeCallbacks(wakeRestartRunnable)
-        wakeListening = false
-        runCatching { speechRecognizer?.cancel() }
-        runCatching { speechRecognizer?.destroy() }
-        speechRecognizer = null
-    }
-
-    private fun startWakeListenNow() {
-        if (!wakeWordEnabled || voiceSessionActive || !hasMicPermission()) return
-        // Avoid triggering wake word while Sophia or an air-raid alert is speaking
-        if (System.currentTimeMillis() - lastVoiceRxMs < 3500L) {
-            scheduleWakeListen(2000L)
-            return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
-        stopWakeListen()
-        try {
-            val sr = SpeechRecognizer.createSpeechRecognizer(this)
-            speechRecognizer = sr
-            wakeListening = true
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
-                    wakeListening = false
-                    if (wakeWordEnabled && !voiceSessionActive) scheduleWakeListen(1500L)
-                }
-                override fun onResults(results: Bundle?) {
-                    wakeListening = false
-                    if (checkWakeBundle(results)) return
-                    if (wakeWordEnabled && !voiceSessionActive) scheduleWakeListen(600L)
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    checkWakeBundle(partialResults)
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            }
-            sr.startListening(intent)
-        } catch (e: Exception) {
-            wakeListening = false
-            scheduleWakeListen(3000L)
-        }
-    }
-
-    private fun checkWakeBundle(b: Bundle?): Boolean {
-        val list = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return false
-        for (raw in list) {
-            val low = raw.lowercase(Locale.US)
-            if (low.contains("софи") || low.contains("софі") || low.contains("sophia") || low.contains("софья") || low.contains("соня")) {
-                stopWakeListen()
-                voiceSessionActive = true
-                tvSubtitle.text = "🎙 Слушаю тебя..."
-                wsClient?.sendText(JSONObject().put("type", "wake").toString())
-                startMicCapture()
-                btnVoice.text = "🔴 Стоп"
-                return true
-            }
-        }
-        return false
     }
 
     private fun updateClockAndBurnIn() {

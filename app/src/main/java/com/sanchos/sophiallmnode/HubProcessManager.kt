@@ -36,6 +36,7 @@ class HubProcessManager(
         File(dir, "circles").mkdirs()
         File(dir, "sophia_modules").mkdirs()
         File(dir, "sophia_notes").mkdirs()
+        File(dir, "sandbox").mkdirs()
         return dir
     }
 
@@ -60,7 +61,9 @@ class HubProcessManager(
                     val pb = ProcessBuilder(bin.absolutePath).apply {
                         directory(dataDir)
                         redirectErrorStream(true)
+                        context.cacheDir.mkdirs()
                         environment()["CYBERGIRL_DATA_DIR"] = dataDir.absolutePath
+                        environment()["TMPDIR"] = context.cacheDir.absolutePath
                         environment()["RUST_LOG"] = "cybergirl_hub=info,warn"
                         environment()["HOME"] = dataDir.absolutePath
                     }

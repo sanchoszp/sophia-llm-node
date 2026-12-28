@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
+    id("com.chaquo.python")
 }
 
 android {
@@ -12,8 +13,8 @@ android {
         applicationId = "com.sanchos.sophiallmnode"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.1.4"
+        versionCode = 9
+        versionName = "2.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -46,6 +47,20 @@ android {
                 "**/libQnnGpu.so",
             )
             useLegacyPackaging = true
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        pip {
+            install("yt-dlp")
+            install("requests")
+            install("numpy")
+            install("pillow")
+            install("sympy")
+            install("beautifulsoup4")
         }
     }
 }

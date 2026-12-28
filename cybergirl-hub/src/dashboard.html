@@ -1399,7 +1399,7 @@ async function pollStatus() {
     const ibEl = document.getElementById('ibStatus');
     if (ibEl) ibEl.innerHTML = s.inbrowse_ok ? '<b style="color:var(--green)">OK</b>' : '<b style="color:var(--red)">НЕ НАЙДЕН</b>';
     document.getElementById('musicDeps').innerHTML = isAndroid
-      ? `YouTube InnerTube: <b style="color:var(--green)">встроен (OK)</b> · Вывод: <b style="color:var(--cyan)">Samsung S25</b>`
+      ? `yt-dlp (Chaquopy Python): <b style="color:var(--green)">встроен (OK)</b> · Вывод: <b style="color:var(--cyan)">Samsung S25</b>`
       : (`yt-dlp: <b style="color:${s.music.yt_dlp_ok?'var(--green)':'var(--red)'}">${s.music.yt_dlp_ok?'OK':'НЕ НАЙДЕН'}</b> | ` +
          `ffmpeg: <b style="color:${s.music.ffmpeg_ok?'var(--green)':'var(--red)'}">${s.music.ffmpeg_ok?'OK':'НЕ НАЙДЕН'}</b>`);
     if (s.music.playing) {

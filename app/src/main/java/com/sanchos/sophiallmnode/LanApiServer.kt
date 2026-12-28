@@ -877,6 +877,21 @@ class LanApiServer(
           handleMusicStatus(out, keepAlive)
         }
 
+        method == "POST" && path == "/v1/audio/youtube/resolve" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val q = req?.optString("query", "")?.trim().orEmpty()
+          val resp = PythonSandbox.resolveYoutubeAudio(ctx, q)
+          writeJson(out, 200, "OK", resp, keepAlive)
+        }
+
+        method == "POST" && path == "/v1/sandbox/exec" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val code = req?.optString("code", "").orEmpty()
+          val timeoutSec = req?.optLong("timeout_sec", 20L) ?: 20L
+          val resp = PythonSandbox.execCode(ctx, code, timeoutSec)
+          writeJson(out, 200, "OK", resp, keepAlive)
+        }
+
         else -> {
           writeJson(out, 404, "Not Found", JSONObject().put("error", "not found: $path").toString(), keepAlive)
         }

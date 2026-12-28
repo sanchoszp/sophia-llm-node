@@ -445,8 +445,41 @@ fn extract_youtube_id(s: &str) -> Option<String> {
     None
 }
 
-/// Pure-Rust YouTube InnerTube search + direct audio stream resolver (no yt-dlp/ffmpeg needed on Android).
+/// Resolve YouTube audio via embedded Chaquopy yt-dlp on Sophia Node (:8770) first, falling back to InnerTube.
 async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String, String, Vec<(String, String)>), String> {
+    // Priority 1: Embedded Chaquopy yt-dlp inside Sophia LLM Node (http://127.0.0.1:8770/v1/audio/youtube/resolve)
+    if let Ok(local_client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(26))
+        .build()
+    {
+        if let Ok(resp) = local_client
+            .post("http://127.0.0.1:8770/v1/audio/youtube/resolve")
+            .json(&serde_json::json!({ "query": query_or_url }))
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                    if let Some(stream_url) = val.get("stream_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        let title = val.get("title").and_then(|v| v.as_str()).unwrap_or(query_or_url).to_string();
+                        let webpage_url = val.get("webpage_url").and_then(|v| v.as_str()).unwrap_or(query_or_url).to_string();
+                        let mut queued = Vec::new();
+                        if let Some(arr) = val.get("queue").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                if let Some(u) = item.get("url").and_then(|v| v.as_str()) {
+                                    let t = item.get("title").and_then(|v| v.as_str()).unwrap_or(u);
+                                    queued.push((t.to_string(), u.to_string()));
+                                }
+                            }
+                        }
+                        return Ok((title, webpage_url, stream_url.to_string(), queued));
+                    }
+                } else if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+                    tracing::warn!("[Music] Chaquopy yt-dlp error: {}", err);
+                }
+            }
+        }
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(18))
         .user_agent("com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1)")

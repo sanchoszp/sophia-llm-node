@@ -61,6 +61,7 @@ class LlmNodeService : Service() {
             }
             hubManager = hub
             hub.start()
+            SophiaDeviceBridge.start()
 
             updateNotification("$lastStatus · ${HubProcessManager.lastStatus}")
             Log.i(TAG, "Sophia All-in-One started at $lastUrl + :8787")
@@ -70,6 +71,7 @@ class LlmNodeService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        runCatching { SophiaDeviceBridge.stop() }
         runCatching { hubManager?.stop() }
         hubManager = null
         runCatching { server?.stop() }
@@ -141,7 +143,11 @@ class LlmNodeService : Service() {
     private fun startForegroundWithNotification(text: String) {
         val n = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(
+                NOTIF_ID,
+                n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
         } else {
             startForeground(NOTIF_ID, n)
         }
