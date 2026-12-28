@@ -105,12 +105,7 @@ struct MusicInner {
 }
 
 fn music_history_path() -> std::path::PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("music_history.json");
-        }
-    }
-    std::path::PathBuf::from("music_history.json")
+    crate::config::data_dir().join("music_history.json")
 }
 
 fn load_music_history() -> VecDeque<String> {
@@ -145,12 +140,7 @@ fn record_recent_id(recent: &mut VecDeque<String>, id: &str) {
 }
 
 fn music_queries_history_path() -> std::path::PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("music_queries_history.json");
-        }
-    }
-    std::path::PathBuf::from("music_queries_history.json")
+    crate::config::data_dir().join("music_queries_history.json")
 }
 
 fn load_music_queries_history() -> VecDeque<String> {

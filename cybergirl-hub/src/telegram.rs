@@ -5776,9 +5776,7 @@ async fn synthesize_circle_mp4(
         }
     }
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let exe_dir = Some(crate::config::data_dir());
 
     // Priority 1: custom looping circle.mp4 next to exe
     if let Some(mp4_loop) = exe_dir.as_ref().map(|d| d.join("circle.mp4")).filter(|p| p.exists()) {

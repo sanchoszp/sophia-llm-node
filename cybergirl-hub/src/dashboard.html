@@ -11,12 +11,21 @@
     --text: #e6edf7; --muted: #8a9bb8;
   }
   * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
-  h1 { margin: 0 0 16px; font-size: 22px; color: var(--cyan); display: flex; align-items: center; gap: 12px; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; overflow-x: hidden; }
+  h1 { margin: 0 0 16px; font-size: 22px; color: var(--cyan); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
   .ok { background: rgba(34,229,138,.15); color: var(--green); border: 1px solid var(--green); }
   .warn { background: rgba(255,59,92,.18); color: var(--red); border: 1px solid var(--red); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; max-width: 1360px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; max-width: 1360px; margin: 0 auto; }
+  body.is-android .pc-only { display: none !important; }
+  @media (max-width: 720px) {
+    body { padding: 10px; }
+    h1 { font-size: 18px; gap: 6px; margin-bottom: 12px; }
+    .card { padding: 12px; border-radius: 10px; }
+    button { min-height: 36px; padding: 7px 12px; }
+    input, select, textarea { font-size: 14px; padding: 9px 10px; }
+    .badge { font-size: 11px; padding: 2px 8px; }
+  }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--cyan); text-transform: uppercase; letter-spacing: .05em; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
@@ -43,7 +52,7 @@
 <body>
 <div style="max-width:1360px;margin:0 auto;">
   <h1>
-    CyberGirl Hub <span style="font-size:13px;color:var(--muted);font-weight:400;">Gemini Live API + AiKoder S3 LCD</span>
+    CyberGirl Hub <span id="hubSubtitle" style="font-size:13px;color:var(--muted);font-weight:400;">Gemini Live API + AiKoder S3 LCD</span>
     <span id="alertBadge" class="badge ok">Тревога: проверка...</span>
     <span id="devBadge" class="badge ok">Устройств: 0</span>
     <span id="telBadge" class="badge" style="background:rgba(8,145,178,0.18);color:#22d3ee;border:1px solid rgba(34,211,238,0.35);">⚡ LLM: — мс · KV: —% · Fast: 0</span>
@@ -97,8 +106,8 @@
       <label>Характер (System Prompt)</label>
       <textarea id="sysPrompt"></textarea>
       <div class="chk"><input id="enSearch" type="checkbox"><span>Google Search в реальном времени</span></div>
-      <div class="chk"><input id="enPc" type="checkbox"><span>Управление ПК + просмотр экрана (скриншоты)</span></div>
-      <div class="row" style="margin-top:8px;align-items:center;">
+      <div class="chk pc-only"><input id="enPc" type="checkbox"><span>Управление ПК + просмотр экрана (скриншоты)</span></div>
+      <div class="row pc-only" style="margin-top:8px;align-items:center;">
         <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
           <input id="copilotEn" type="checkbox" onchange="setCopilot()" style="width:auto;">
           <span style="color:var(--cyan);">Живой Screen Co-Pilot («смотри мой экран»)</span>
@@ -171,19 +180,21 @@
 
     <!-- Music yt-dlp + ffmpeg -->
     <div class="card">
-      <h2>Музыка (yt-dlp + ffmpeg)</h2>
+      <h2 id="musicTitleH2">Музыка (yt-dlp + ffmpeg)</h2>
       <div id="musicDeps" style="font-size:12px;color:var(--muted);margin-bottom:8px;"></div>
-      <label>Путь к yt-dlp / ffmpeg</label>
-      <div class="row" style="margin-top:0;">
-        <input id="ytPath" style="flex:1;" placeholder="yt-dlp">
-        <input id="ffPath" style="flex:1;" placeholder="ffmpeg"></div>
-      <label>Inbrowse headless-браузер (<span id="ibStatus">проверка...</span>)</label>
-      <div class="row"><input id="inbrowsePath" type="text" placeholder="inbrowse (или путь к inbrowse.exe)" onchange="saveConfig()">
+      <div class="pc-only">
+        <label>Путь к yt-dlp / ffmpeg</label>
+        <div class="row" style="margin-top:0;">
+          <input id="ytPath" style="flex:1;" placeholder="yt-dlp">
+          <input id="ffPath" style="flex:1;" placeholder="ffmpeg"></div>
+        <label>Inbrowse headless-браузер (<span id="ibStatus">проверка...</span>)</label>
+        <div class="row"><input id="inbrowsePath" type="text" placeholder="inbrowse (или путь к inbrowse.exe)" onchange="saveConfig()">
+        </div>
       </div>
       <label>Вывод звука (музыка и голос)</label>
       <select id="musicOut" onchange="saveConfig()">
         <option value="pc">Колонки ПК (Windows)</option>
-        <option value="phone">Телефон (AI Edge Gallery :8770)</option>
+        <option value="phone">Телефон (Samsung S25 / Sophia Node :8770)</option>
         <option value="esp32">Динамик AiKoder S3 LCD</option>
       </select>
       <label>Громкость музыки: <span id="volVal">65</span>%</label>
@@ -200,7 +211,7 @@
 
     <!-- Connected Devices & Visual Controls -->
     <div class="card">
-      <h2>Устройства AiKoder S3 LCD</h2>
+      <h2 id="devTitleH2">Устройства AiKoder S3 LCD</h2>
       <div id="devList" style="font-size:13px;color:var(--muted);margin-bottom:10px;">Нет подключённых плат</div>
       <label>Скин анимаций (microSD /skins/)</label>
       <div class="row" id="skinRow" style="margin-bottom:8px;">
@@ -240,15 +251,17 @@
         <button class="sec" onclick="setDisplay(null, true)">Ночной режим</button>
         <button class="sec" onclick="setDisplay(null, false)">Обычный режим</button>
       </div>
-      <label style="margin-top:10px;">DJ-режим (WASAPI Loopback — эквалайзер со звука ПК)</label>
-      <div class="row" style="align-items:center;">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
-          <input id="djToggle" type="checkbox" checked onchange="setDjConfig()" style="width:auto;">
-          <span>Включён</span>
-        </label>
-        <span style="font-size:12px;color:var(--muted);margin-left:auto;">Чувствительность: <span id="djSensVal">1.0</span>x</span>
+      <div class="pc-only">
+        <label style="margin-top:10px;">DJ-режим (WASAPI Loopback — эквалайзер со звука ПК)</label>
+        <div class="row" style="align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
+            <input id="djToggle" type="checkbox" checked onchange="setDjConfig()" style="width:auto;">
+            <span>Включён</span>
+          </label>
+          <span style="font-size:12px;color:var(--muted);margin-left:auto;">Чувствительность: <span id="djSensVal">1.0</span>x</span>
+        </div>
+        <input id="djSens" type="range" min="0.4" max="2.5" step="0.1" value="1.0" oninput="djSensVal.textContent=Number(this.value).toFixed(1)" onchange="setDjConfig()">
       </div>
-      <input id="djSens" type="range" min="0.4" max="2.5" step="0.1" value="1.0" oninput="djSensVal.textContent=Number(this.value).toFixed(1)" onchange="setDjConfig()">
       <label style="margin-top:10px;">Живая погода и атмосфера на экране: <span id="weatherInfo" style="color:var(--accent);">Запорожье</span></label>
       <div class="row" style="flex-wrap:wrap;gap:6px;">
         <button class="sec" onclick="setWeatherMode('auto')">Авто</button>
@@ -511,7 +524,7 @@
         <input id="proMorningTime" style="width:90px;" type="text" placeholder="09:00">
         <button class="sec" onclick="testMorning()">Тест приветствия</button>
       </div>
-      <div class="chk"><input id="proPcEn" type="checkbox"><span>Предупреждать о высокой нагрузке ПК (&gt;93%)</span></div>
+      <div class="chk pc-only"><input id="proPcEn" type="checkbox"><span>Предупреждать о высокой нагрузке ПК (&gt;93%)</span></div>
       <div class="chk"><input id="livingEn" type="checkbox" onchange="saveConfig()"><span>Живой характер и мягкая проактивность</span></div>
       <div class="row" style="align-items:center;">
         <span style="font-size:12px;color:var(--muted);">Настроение: <b id="moodVal" style="color:var(--cyan);">...</b></span>
@@ -1373,11 +1386,22 @@ async function pollStatus() {
       }
     }
 
+    const isAndroid = s.platform === 'android';
+    if (isAndroid && !document.body.classList.contains('is-android')) {
+      document.body.classList.add('is-android');
+      const sub = document.getElementById('hubSubtitle');
+      if (sub) sub.textContent = 'Pocket Sophia OS · Samsung S25 (' + (s.data_dir || '/sdcard/SophiaHub') + ')';
+      const mh = document.getElementById('musicTitleH2');
+      if (mh) mh.textContent = 'Музыка (YouTube → Samsung S25)';
+      const dh = document.getElementById('devTitleH2');
+      if (dh) dh.textContent = 'Экран Софии (S25 / P4)';
+    }
     const ibEl = document.getElementById('ibStatus');
     if (ibEl) ibEl.innerHTML = s.inbrowse_ok ? '<b style="color:var(--green)">OK</b>' : '<b style="color:var(--red)">НЕ НАЙДЕН</b>';
-    document.getElementById('musicDeps').innerHTML =
-      `yt-dlp: <b style="color:${s.music.yt_dlp_ok?'var(--green)':'var(--red)'}">${s.music.yt_dlp_ok?'OK':'НЕ НАЙДЕН'}</b> | ` +
-      `ffmpeg: <b style="color:${s.music.ffmpeg_ok?'var(--green)':'var(--red)'}">${s.music.ffmpeg_ok?'OK':'НЕ НАЙДЕН'}</b>`;
+    document.getElementById('musicDeps').innerHTML = isAndroid
+      ? `YouTube InnerTube: <b style="color:var(--green)">встроен (OK)</b> · Вывод: <b style="color:var(--cyan)">Samsung S25</b>`
+      : (`yt-dlp: <b style="color:${s.music.yt_dlp_ok?'var(--green)':'var(--red)'}">${s.music.yt_dlp_ok?'OK':'НЕ НАЙДЕН'}</b> | ` +
+         `ffmpeg: <b style="color:${s.music.ffmpeg_ok?'var(--green)':'var(--red)'}">${s.music.ffmpeg_ok?'OK':'НЕ НАЙДЕН'}</b>`);
     if (s.music.playing) {
       document.getElementById('nowPlaying').textContent = 'Играет: ' + s.music.title;
     } else {

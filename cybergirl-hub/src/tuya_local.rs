@@ -407,12 +407,7 @@ pub struct TuyaLocalStore {
 
 impl TuyaLocalStore {
     pub fn store_path() -> PathBuf {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                return dir.join("tuya_local_devices.json");
-            }
-        }
-        PathBuf::from("tuya_local_devices.json")
+        crate::config::data_dir().join("tuya_local_devices.json")
     }
 
     pub fn load() -> Self {

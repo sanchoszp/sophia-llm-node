@@ -173,12 +173,7 @@ impl Default for SelfArchStore {
 
 impl SelfArchStore {
     pub fn store_dir() -> PathBuf {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                return dir.join("sophia_modules");
-            }
-        }
-        PathBuf::from("sophia_modules")
+        crate::config::data_dir().join("sophia_modules")
     }
 
     pub fn registry_path() -> PathBuf {

@@ -1301,9 +1301,7 @@ pub async fn generate_unique_circle_selfie(
 /// Preserves 100% of Sophia's face geometry (`weight=0`, `face_edit=0`) while syncing her lips cleanly to the audio track.
 /// Pick a driver video for FaceFusion from `C:\mcp\circle_drivers\` (random) or `C:\mcp\circle_driver.mp4`.
 pub fn pick_circle_driver_video() -> Option<std::path::PathBuf> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))?;
+    let exe_dir = crate::config::data_dir();
     let drivers_dir = exe_dir.join("circle_drivers");
     if let Ok(rd) = std::fs::read_dir(&drivers_dir) {
         let mut files: Vec<std::path::PathBuf> = rd

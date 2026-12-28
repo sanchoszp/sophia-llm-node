@@ -54,7 +54,8 @@ pub struct HorizonStore {
 
 impl HorizonStore {
     pub fn load() -> Self {
-        if let Ok(txt) = std::fs::read_to_string(HORIZON_FILE) {
+        let path = crate::config::data_dir().join(HORIZON_FILE);
+        if let Ok(txt) = std::fs::read_to_string(&path) {
             if let Ok(mut st) = serde_json::from_str::<Self>(&txt) {
                 if st.next_id == 0 {
                     st.next_id = st.cards.iter().map(|c| c.id).max().unwrap_or(0) + 1;
@@ -70,7 +71,7 @@ impl HorizonStore {
 
     pub fn save(&self) {
         if let Ok(json_s) = serde_json::to_string_pretty(self) {
-            let _ = crate::state::atomic_write_json(HORIZON_FILE, &json_s);
+            let _ = crate::state::atomic_write_json(crate::config::data_dir().join(HORIZON_FILE), &json_s);
         }
     }
 
@@ -150,7 +151,8 @@ pub struct DailyTimeline {
 impl DailyTimeline {
     pub fn load() -> Self {
         let today = Local::now().format("%Y-%m-%d").to_string();
-        if let Ok(txt) = std::fs::read_to_string(TIMELINE_FILE) {
+        let path = crate::config::data_dir().join(TIMELINE_FILE);
+        if let Ok(txt) = std::fs::read_to_string(&path) {
             if let Ok(mut tl) = serde_json::from_str::<Self>(&txt) {
                 tl.rollover_if_needed(&today);
                 return tl;
@@ -164,7 +166,7 @@ impl DailyTimeline {
 
     pub fn save(&self) {
         if let Ok(json_s) = serde_json::to_string_pretty(self) {
-            let _ = crate::state::atomic_write_json(TIMELINE_FILE, &json_s);
+            let _ = crate::state::atomic_write_json(crate::config::data_dir().join(TIMELINE_FILE), &json_s);
         }
     }
 

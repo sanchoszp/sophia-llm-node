@@ -95,7 +95,7 @@ async fn get_next_scene_rgb(ffmpeg_path: &str) -> Result<(&'static str, &'static
 
 /// Scan `<exe_dir>/circles` (or `C:\mcp\circles`) for custom user talking-head MP4/MOV/WEBM videos.
 fn find_custom_circle_videos() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+    let mut dirs = vec![crate::config::data_dir().join("circles")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             dirs.push(parent.join("circles"));

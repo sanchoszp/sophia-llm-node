@@ -143,6 +143,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let mem_count = state.memory.read().await.facts.len();
 
     Json(json!({
+        "platform": if cfg!(target_os = "android") { "android" } else { std::env::consts::OS },
+        "data_dir": crate::config::data_dir().to_string_lossy(),
         "has_api_key": !cfg.gemini_api_key.trim().is_empty(),
         "model": cfg.gemini_model,
         "voice": cfg.gemini_voice,

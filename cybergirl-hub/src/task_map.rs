@@ -50,7 +50,7 @@ static TILE_CACHE: OnceLock<RwLock<HashMap<(u8, u32, u32), RgbaImage>>> = OnceLo
 fn geocode_cache() -> &'static RwLock<HashMap<String, (f64, f64)>> {
     GEOCODE_CACHE.get_or_init(|| {
         let mut map = HashMap::new();
-        let path = PathBuf::from(GEOCODE_CACHE_FILE);
+        let path = crate::config::data_dir().join(GEOCODE_CACHE_FILE);
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<HashMap<String, [f64; 2]>>(&raw) {
                 for (k, [lat, lon]) in parsed {
@@ -68,7 +68,7 @@ fn geocode_cache() -> &'static RwLock<HashMap<String, (f64, f64)>> {
 fn save_geocode_cache(map: &HashMap<String, (f64, f64)>) {
     let ser: HashMap<&String, [f64; 2]> = map.iter().map(|(k, &(a, b))| (k, [a, b])).collect();
     if let Ok(txt) = serde_json::to_string_pretty(&ser) {
-        let _ = crate::state::atomic_write_json(GEOCODE_CACHE_FILE, &txt);
+        let _ = crate::state::atomic_write_json(crate::config::data_dir().join(GEOCODE_CACHE_FILE), &txt);
     }
 }
 
