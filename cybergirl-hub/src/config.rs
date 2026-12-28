@@ -246,7 +246,12 @@ fn default_ffmpeg() -> String { "ffmpeg".to_string() }
 fn default_inbrowse() -> String { "inbrowse".to_string() }
 fn default_music_volume() -> u8 { 65 }
 fn default_voice_gain() -> u16 { 220 }
-fn default_music_output() -> String { "pc".to_string() }
+fn default_music_output() -> String {
+    #[cfg(target_os = "android")]
+    { "phone".to_string() }
+    #[cfg(not(target_os = "android"))]
+    { "pc".to_string() }
+}
 fn default_auto_memory_model() -> String { "gemini-3.5-flash-lite".to_string() }
 fn default_morning_time() -> String { "09:00".to_string() }
 fn default_tg_provider() -> String { "gemini".to_string() }

@@ -17,6 +17,7 @@ class WsDeviceClient(
     private val helloJson: () -> String,
     private val onMessage: (String) -> Unit,
     private val onState: (Boolean) -> Unit,
+    private val onBinary: (ByteArray) -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var socket: Socket? = null
@@ -60,6 +61,15 @@ class WsDeviceClient(
         synchronized(writeLock) {
             runCatching {
                 writeFrame(out, 0x1, payload)
+            }
+        }
+    }
+
+    fun sendBinary(payload: ByteArray) {
+        val out = outStream ?: return
+        synchronized(writeLock) {
+            runCatching {
+                writeFrame(out, 0x2, payload)
             }
         }
     }
@@ -135,6 +145,7 @@ class WsDeviceClient(
 
             when (opcode) {
                 0x1 -> onMessage(String(payload, Charsets.UTF_8))
+                0x2 -> onBinary(payload)
                 0x8 -> break // Close
                 0x9 -> synchronized(writeLock) { runCatching { writeFrame(out, 0xA, payload) } } // Pong
             }

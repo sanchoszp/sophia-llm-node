@@ -440,6 +440,172 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
     None
 }
 
+
+fn extract_youtube_id(s: &str) -> Option<String> {
+    if let Some(idx) = s.find("v=") {
+        let rest = &s[idx + 2..];
+        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if id.len() == 11 { return Some(id); }
+    }
+    if let Some(idx) = s.find("youtu.be/") {
+        let rest = &s[idx + 9..];
+        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if id.len() == 11 { return Some(id); }
+    }
+    None
+}
+
+/// Pure-Rust YouTube InnerTube search + direct audio stream resolver (no yt-dlp/ffmpeg needed on Android).
+async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String, String, Vec<(String, String)>), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(18))
+        .user_agent("com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1)")
+        .build()
+        .map_err(|e| format!("InnerTube HTTP client error: {}", e))?;
+
+    let mut queued: Vec<(String, String)> = Vec::new();
+    let video_id = if let Some(vid) = extract_youtube_id(query_or_url) {
+        vid
+    } else {
+        let search_body = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "ru",
+                    "gl": "UA"
+                }
+            },
+            "query": query_or_url
+        });
+        let resp = client
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .json(&search_body)
+            .send()
+            .await
+            .map_err(|e| format!("YouTube search failed: {}", e))?;
+        let text = resp.text().await.map_err(|e| format!("YouTube search read failed: {}", e))?;
+        let mut found: Vec<String> = Vec::new();
+        let needle = "\"videoId\":\"";
+        let mut pos = 0usize;
+        while let Some(idx) = text[pos..].find(needle) {
+            let start = pos + idx + needle.len();
+            if start + 11 <= text.len() {
+                let id = &text[start..start + 11];
+                if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && !found.iter().any(|x| x == id)
+                {
+                    found.push(id.to_string());
+                    if found.len() >= 15 {
+                        break;
+                    }
+                }
+            }
+            pos = start;
+        }
+        if found.is_empty() {
+            return Err(format!("Трек '{}' не найден через YouTube InnerTube", query_or_url));
+        }
+        let first = found.remove(0);
+        for id in found.into_iter().take(10) {
+            queued.push((format!("https://www.youtube.com/watch?v={}", id), id));
+        }
+        first
+    };
+
+    let webpage_url = format!("https://www.youtube.com/watch?v={}", video_id);
+    let clients = [
+        (
+            "ANDROID_VR",
+            "1.60.19",
+            serde_json::json!({
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32,
+                "hl": "en"
+            }),
+        ),
+        (
+            "IOS",
+            "19.29.1",
+            serde_json::json!({
+                "clientName": "IOS",
+                "clientVersion": "19.29.1",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "17.5.1.21F90",
+                "hl": "en"
+            }),
+        ),
+        (
+            "ANDROID",
+            "19.29.37",
+            serde_json::json!({
+                "clientName": "ANDROID",
+                "clientVersion": "19.29.37",
+                "androidSdkVersion": 34,
+                "hl": "en"
+            }),
+        ),
+    ];
+
+    let mut last_err = String::from("no playable audio format");
+    for (cname, _cver, ctx) in clients {
+        let body = serde_json::json!({
+            "context": { "client": ctx },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let Ok(resp) = client
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .json(&body)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(val) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        let title = val
+            .pointer("/videoDetails/title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&video_id)
+            .to_string();
+        if let Some(formats) = val.pointer("/streamingData/adaptiveFormats").and_then(|v| v.as_array()) {
+            // Prefer audio/mp4 (AAC M4A, natively playable by Android MediaPlayer) then any audio/*
+            let best_m4a = formats
+                .iter()
+                .filter(|f| {
+                    f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/mp4")
+                        && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                })
+                .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
+            let best_any = formats
+                .iter()
+                .filter(|f| {
+                    f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/")
+                        && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                })
+                .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
+            if let Some(picked) = best_m4a.or(best_any) {
+                if let Some(u) = picked.get("url").and_then(|x| x.as_str()) {
+                    info!("YouTube InnerTube ({}) resolved '{}' -> audio stream", cname, title);
+                    return Ok((title, webpage_url, u.to_string(), queued));
+                }
+            }
+        }
+        last_err = format!("{}: {}", cname, val.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()).unwrap_or("no audio url"));
+    }
+    Err(format!("YouTube InnerTube error: {}", last_err))
+}
+
 async fn resolve_single_track(yt_dlp_bin: &str, url: &str) -> Option<(String, String)> {
     if let Some(p) = url.strip_prefix("local://") {
         let name = std::path::Path::new(p)
@@ -1359,6 +1525,11 @@ impl MusicManager {
     }
 
     pub async fn check_binaries(yt_dlp: &str, ffmpeg: &str) -> (bool, bool) {
+        #[cfg(target_os = "android")]
+        {
+            let _ = (yt_dlp, ffmpeg);
+            return (true, true);
+        }
         static CACHE: std::sync::OnceLock<
             std::sync::Mutex<Option<(String, String, bool, bool, std::time::Instant)>>,
         > = std::sync::OnceLock::new();
@@ -1654,8 +1825,8 @@ impl MusicManager {
             chosen_url.unwrap_or_else(|| format!("ytsearch1:{}", query))
         };
 
-        info!("yt-dlp resolving stream: {}", search_arg);
-        let out = Command::new(&yt_dlp_bin)
+        info!("Resolving YouTube stream: {}", search_arg);
+        let yt_attempt = Command::new(&yt_dlp_bin)
             .args([
                 "-f",
                 "bestaudio[ext=m4a]/bestaudio/best",
@@ -1671,29 +1842,43 @@ impl MusicManager {
                 &search_arg,
             ])
             .output()
-            .await
-            .map_err(|e| format!("Не удалось запустить yt-dlp ({}): {}", yt_dlp_bin, e))?;
+            .await;
 
-        if !out.status.success() {
-            let err_txt = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("yt-dlp ошибка: {}", err_txt.trim()));
-        }
-
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-        if lines.len() < 2 {
-            return Err("Трек не найден через yt-dlp".to_string());
-        }
-        let title = lines[0].trim().to_string();
-        let (webpage_url, stream_url) = if lines.len() >= 3 {
-            (lines[1].trim().to_string(), lines[2].trim().to_string())
-        } else {
-            (search_arg.clone(), lines[1].trim().to_string())
+        let (title, webpage_url, stream_url) = match yt_attempt {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+                if lines.len() >= 2 {
+                    let t = lines[0].trim().to_string();
+                    let (wu, su) = if lines.len() >= 3 {
+                        (lines[1].trim().to_string(), lines[2].trim().to_string())
+                    } else {
+                        (search_arg.clone(), lines[1].trim().to_string())
+                    };
+                    (t, wu, su)
+                } else {
+                    let (t, wu, su, q) = resolve_youtube_innertube(&query).await?;
+                    if pre_queued.is_empty() { pre_queued = q; }
+                    (t, wu, su)
+                }
+            }
+            _ => {
+                info!("yt-dlp unavailable, using built-in Rust YouTube InnerTube resolver for '{}'", query);
+                let (t, wu, su, q) = resolve_youtube_innertube(&query).await?;
+                if pre_queued.is_empty() { pre_queued = q; }
+                (t, wu, su)
+            }
         };
         let vol_pct = volume_pct.min(100);
         let play_on_esp32 = output_target.eq_ignore_ascii_case("esp32");
-        let phone_url_cur = { self.state.lock().await.phone_url.clone() };
-        let play_on_phone = output_target.eq_ignore_ascii_case("phone") && !phone_url_cur.is_empty();
+        #[allow(unused_mut)]
+        let mut phone_url_cur = { self.state.lock().await.phone_url.clone() };
+        #[cfg(target_os = "android")]
+        if phone_url_cur.is_empty() {
+            phone_url_cur = "http://127.0.0.1:8770".to_string();
+            self.state.lock().await.phone_url = phone_url_cur.clone();
+        }
+        let play_on_phone = (output_target.eq_ignore_ascii_case("phone") || cfg!(target_os = "android")) && !phone_url_cur.is_empty();
 
         info!(
             "Playing music on {}: {} (vol={}%)",
