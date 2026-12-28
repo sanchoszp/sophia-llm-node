@@ -1,8 +1,6 @@
-name: Build Sophia LLM Node APK
+name: Build Sophia OS All-in-One APK
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -10,6 +8,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cross-compile cybergirl-hub for Android arm64-v8a
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR="$(ls -d ${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/* | sort -V | tail -n 1)"
+          fi
+          echo "Using Android NDK: $NDK_DIR"
+          NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android29-clang++"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android29-clang"
+          cd cybergirl-hub
+          cargo build --release --target aarch64-linux-android
+          mkdir -p ../app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/cybergirl-hub ../app/src/main/jniLibs/arm64-v8a/libcybergirl_hub.so
+          ls -lh ../app/src/main/jniLibs/arm64-v8a/libcybergirl_hub.so
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -28,5 +51,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: sophia-llm-node-apk
+          name: sophia-os-v2.0-apk
           path: app/build/outputs/apk/debug/app-debug.apk
