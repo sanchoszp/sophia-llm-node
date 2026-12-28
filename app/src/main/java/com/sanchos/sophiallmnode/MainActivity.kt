@@ -183,18 +183,11 @@ class MainActivity : Activity() {
 
     private fun refreshUi() {
         tvStatus.text = if (LlmNodeService.isRunning) {
-            "RUNNING · ${LlmNodeService.lastUrl}
-${LlmNodeService.lastStatus}"
+            "RUNNING · ${LlmNodeService.lastUrl}\n${LlmNodeService.lastStatus}"
         } else {
             "STOPPED · ${LlmNodeService.lastStatus}"
         }
-        tvModels.text = "Watched folders:
-/sdcard/SophiaModels
-/sdcard/Download
-${getExternalFilesDir(null)?.absolutePath}
-
-Found models:
-" +
+        tvModels.text = "Watched folders:\n/sdcard/SophiaModels\n/sdcard/Download\n${getExternalFilesDir(null)?.absolutePath}\n\nFound models:\n" +
             findModelsSummary()
 
         if (!LlmNodeService.isRunning) {
@@ -242,8 +235,7 @@ Found models:
                 .filter { it.isFile && it.length() > 10_000_000L && it.name.endsWith(".litertlm", true) }
                 .forEach { found.add("${it.name} (${it.length() / 1_000_000} MB)") }
         }
-        return if (found.isEmpty()) "(none yet — put .litertlm in /sdcard/SophiaModels or /sdcard/Download)" else found.joinToString("
-")
+        return if (found.isEmpty()) "(none yet — put .litertlm in /sdcard/SophiaModels or /sdcard/Download)" else found.joinToString("\n")
     }
 
     private fun makeButton(label: String, colorHex: String, onClick: () -> Unit): Button =

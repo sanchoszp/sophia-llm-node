@@ -32,7 +32,7 @@ class LlmNodeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_UNLOAD -> {
-                server?.unloadModel()
+                server?.unloadEngine()
                 updateNotification("Model unloaded (RAM freed)")
                 return START_STICKY
             }
