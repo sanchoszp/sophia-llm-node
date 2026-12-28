@@ -1,0 +1,171 @@
+package com.sanchos.sophiallmnode
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+
+class LlmNodeService : Service() {
+
+    private var server: LanApiServer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_UNLOAD -> {
+                server?.unloadModel()
+                updateNotification("Model unloaded (RAM freed)")
+                return START_STICKY
+            }
+        }
+
+        if (server == null) {
+            acquireWakeLock()
+            val s = LanApiServer(applicationContext) { status ->
+                lastStatus = status
+                updateNotification(status)
+            }
+            server = s
+            startForegroundWithNotification("Starting :8770...")
+            s.start()
+            isRunning = true
+            lastUrl = s.lanUrl()
+            lastStatus = "Running at $lastUrl"
+            updateNotification(lastStatus)
+            Log.i(TAG, "Sophia LLM Node started at $lastUrl")
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        runCatching { server?.stop() }
+        server = null
+        releaseWakeLock()
+        lastStatus = "Stopped"
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SophiaLlmNode::ServerLock").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Sophia LLM Server",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Keeps the local LiteRT-LM server running on port 8770"
+            }
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LlmNodeService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle("Sophia LLM Node")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
+            .build()
+    }
+
+    private fun startForegroundWithNotification(text: String) {
+        val n = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    companion object {
+        private const val TAG = "LlmNodeService"
+        private const val CHANNEL_ID = "sophia_llm_node"
+        private const val NOTIF_ID = 8770
+        const val ACTION_STOP = "com.sanchos.sophiallmnode.ACTION_STOP"
+        const val ACTION_UNLOAD = "com.sanchos.sophiallmnode.ACTION_UNLOAD"
+        const val PREFS = "sophia_node_prefs"
+        const val KEY_AUTO_START = "auto_start"
+
+        @Volatile var isRunning: Boolean = false
+        @Volatile var lastStatus: String = "Stopped"
+        @Volatile var lastUrl: String = "http://127.0.0.1:8770"
+
+        fun start(ctx: Context) {
+            val intent = Intent(ctx, LlmNodeService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        }
+
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, LlmNodeService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun unload(ctx: Context) {
+            ctx.startService(Intent(ctx, LlmNodeService::class.java).setAction(ACTION_UNLOAD))
+        }
+    }
+}
