@@ -318,7 +318,11 @@ object SdImageEngine {
             if (!waitPortReady(SD_PORT, 45_000L, proc)) {
                 runCatching { logThread.join(600L) }
                 val exitInfo = if (!proc.isAlive) "exit=${runCatching { proc.exitValue() }.getOrDefault(-1)}" else "timeout"
-                val tail = synchronized(logLines) { logLines.takeLast(10).joinToString(" | ") }.take(420)
+                val tail = synchronized(logLines) {
+                    val head = logLines.take(6)
+                    val end = if (logLines.size > 6) logLines.takeLast(4) else emptyList()
+                    (head + end).distinct().joinToString(" | ")
+                }.take(480)
                 val msg = if (tail.isNotBlank()) {
                     "libstable_diffusion_core.so failed ($exitInfo): $tail"
                 } else {
@@ -401,14 +405,31 @@ object SdImageEngine {
     }
 
     private fun buildStartCommand(bin: File, dir: File, nativeLibDir: String, helpText: String): List<String> {
-        val hasModelDirCli = helpText.contains("--model_dir") && !helpText.contains("--unet")
+        val hasModelDirCli = helpText.contains("--model_dir") || helpText.contains("--anima_seq_dit")
         val cmd = mutableListOf(bin.absolutePath)
         if (hasModelDirCli) {
-            if (helpText.contains("--type")) cmd += listOf("--type", "sd15")
-            cmd += listOf("--model_dir", dir.absolutePath)
-            if (helpText.contains("--lib_dir")) cmd += listOf("--lib_dir", nativeLibDir)
-            if (helpText.contains("--use_cpu_clip")) cmd += "--use_cpu_clip"
-            if (helpText.contains("--lowram")) cmd += "--lowram"
+            if (helpText.contains("--type")) {
+                val typeLine = helpText.lineSequence().firstOrNull { it.contains("--type") }.orEmpty().lowercase()
+                val sdType = when {
+                    typeLine.contains("sd1.5") -> "sd1.5"
+                    typeLine.contains("sd15") -> "sd15"
+                    typeLine.contains("sd1") -> "sd1"
+                    else -> "sd15"
+                }
+                cmd += listOf("--type", sdType)
+            }
+            if (helpText.contains("--model_dir")) {
+                cmd += listOf("--model_dir", dir.absolutePath)
+            } else {
+                cmd += listOf("--model", dir.absolutePath)
+            }
+            if (helpText.contains("--lib_dir")) {
+                cmd += listOf("--lib_dir", nativeLibDir)
+            }
+            if (helpText.contains("--backend")) {
+                val qnnHtp = File(nativeLibDir, "libQnnHtp.so")
+                if (qnnHtp.exists()) cmd += listOf("--backend", qnnHtp.absolutePath)
+            }
             cmd += listOf("--port", SD_PORT.toString())
             return cmd
         }
@@ -424,11 +445,8 @@ object SdImageEngine {
         if (vaeEnc.exists()) {
             cmd += listOf("--vae_encoder", vaeEnc.absolutePath)
         }
-        if (helpText.isBlank() || helpText.contains("--use_cpu_clip")) {
+        if (helpText.contains("--use_cpu_clip")) {
             cmd += "--use_cpu_clip"
-        }
-        if (helpText.isBlank() || helpText.contains("--lowram")) {
-            cmd += "--lowram"
         }
         if (helpText.contains("--lib_dir")) {
             cmd += listOf("--lib_dir", nativeLibDir)
@@ -440,9 +458,6 @@ object SdImageEngine {
         val qnnSys = File(nativeLibDir, "libQnnSystem.so")
         if (helpText.contains("--system_library") && qnnSys.exists()) {
             cmd += listOf("--system_library", qnnSys.absolutePath)
-        }
-        if (helpText.contains("--text_embedding_size")) {
-            cmd += listOf("--text_embedding_size", "768")
         }
         return cmd
     }

@@ -114,6 +114,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/camera/latest.jpg", get(api_camera_latest_jpg))
         .route("/api/camera/analyze", post(api_camera_analyze))
         .route("/api/tuya/devices", get(api_tuya_devices))
+        .route("/api/zoe/schedule", get(api_zoe_schedule))
         .route("/api/tuya/sync_cloud", post(api_tuya_sync_cloud))
         .route("/api/tuya/local_device", post(api_tuya_save_local_device))
         .route("/api/tuya/toggle", post(api_tuya_toggle))
@@ -1636,6 +1637,11 @@ async fn api_nightmare_test(State(state): State<Arc<AppState>>) -> Json<Value> {
     }
 }
 
+
+async fn api_zoe_schedule() -> Json<Value> {
+    let report = crate::zoe_power::build_svet_report(None).await;
+    Json(json!({ "ok": true, "report": report }))
+}
 
 async fn api_tuya_devices(State(state): State<Arc<AppState>>) -> Json<Value> {
     let cfg = state.config.read().await.clone();

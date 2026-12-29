@@ -1143,13 +1143,19 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
 
     private fun loadQuickPanelData() {
         io.execute {
-            // 1. Check ZOE cache file summary
-            val zoeFile = File(HubProcessManager.dataDirPath, "zoe_queues_cache.json")
-            val zoeLine = if (zoeFile.isFile && zoeFile.length() > 10L) {
-                val mins = ((System.currentTimeMillis() - zoeFile.lastModified()) / 60000L).coerceAtLeast(0)
-                "💡 Кэш ЗОЭ: загружен (${zoeFile.length() / 1024} КБ, обновлён $mins мин назад)"
-            } else {
-                "💡 Кэш ЗОЭ: пока нет данных"
+            // 1. Fetch live ZOE today schedule from hub
+            var zoeLine = "💡 График ЗОЭ: загрузка..."
+            runCatching {
+                val zc = (URL("http://127.0.0.1:8787/api/zoe/schedule").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2500
+                    readTimeout = 8000
+                }
+                val ztxt = zc.inputStream.bufferedReader().readText()
+                zc.disconnect()
+                val rep = JSONObject(ztxt).optString("report", "").trim()
+                if (rep.isNotBlank()) zoeLine = rep
+            }.onFailure {
+                zoeLine = "💡 График ЗОЭ: нет связи с хабом"
             }
 
             handler.post {
