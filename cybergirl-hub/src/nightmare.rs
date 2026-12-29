@@ -555,7 +555,8 @@ async fn generate_image_sized(
             "steps": steps,
             "cfg_scale": cfg_scale,
             "width": width,
-            "height": height
+            "height": height,
+            "upscale": cfg.nightmare_selfie_klein_upscale
         });
         let mut a_req = client
             .post(format!("{}/sdapi/v1/txt2img", base))

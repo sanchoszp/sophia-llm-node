@@ -13,20 +13,31 @@ android {
         applicationId = "com.sanchos.sophiallmnode"
         minSdk = 29
         targetSdk = 35
-        versionCode = 18
-        versionName = "2.4.4"
+        versionCode = 21
+        versionName = "2.4.7"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("sophia-debug.jks")
+            storePassword = "android"
+            keyAlias = "sophia_debug"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -41,6 +52,8 @@ android {
                 "**/liblitertlm_jni.so",
                 "**/libLiteRt*.so",
                 "**/libc++_shared.so",
+                "**/libMNN*.so",
+                "**/libomp.so",
             )
             excludes += setOf(
                 "**/libQnnDsp*.so",

@@ -44,6 +44,8 @@ object SdImageEngine {
     @Volatile private var activeProcess: Process? = null
     @Volatile private var downloadProgress: Int = 0
     @Volatile private var downloadStatus: String = "idle"
+    @Volatile private var lastError: String = ""
+    @Volatile private var cachedHelpText: String? = null
 
     fun modelDir(): File = File(BASE_DIR, MODEL_SUBDIR)
     fun upscalerDir(): File = File(BASE_DIR, UPSCALER_SUBDIR)
@@ -83,6 +85,7 @@ object SdImageEngine {
             put("download_progress", downloadProgress)
             put("download_status", downloadStatus)
             put("busy", activeProcess != null)
+            put("last_error", lastError)
         }
     }
 
@@ -275,21 +278,9 @@ object SdImageEngine {
 
         val dir = modelDir()
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
-        val cmd = mutableListOf(
-            bin.absolutePath,
-            // String trigger: Local Dream main.cpp detects ending "clip.mnn" to auto-load clip_v2.mnn + pos_emb/token_emb
-            "--clip", File(dir, "clip.mnn").absolutePath,
-            "--unet", File(dir, "unet.bin").absolutePath,
-            "--vae_decoder", File(dir, "vae_decoder.bin").absolutePath,
-            "--tokenizer", File(dir, "tokenizer.json").absolutePath,
-            "--use_cpu_clip",
-            "--lowram",
-            "--port", SD_PORT.toString(),
-        )
-        val vaeEnc = File(dir, "vae_encoder.bin")
-        if (vaeEnc.exists()) {
-            cmd += listOf("--vae_encoder", vaeEnc.absolutePath)
-        }
+        val helpText = probeHelpText(context, bin, nativeLibDir)
+        val cmd = buildStartCommand(bin, dir, nativeLibDir, helpText)
+        Log.i(TAG, "Launching sd_core: ${cmd.joinToString(" ")}")
 
         val pb = ProcessBuilder(cmd).apply {
             directory(dir)
@@ -301,26 +292,42 @@ object SdImageEngine {
             env["TMPDIR"] = context.cacheDir.absolutePath
         }
 
+        val logLines = java.util.Collections.synchronizedList(ArrayList<String>())
         val proc: Process
         try {
             stopServer()
             proc = pb.start()
             activeProcess = proc
-            Thread({
+            val logThread = Thread({
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                         var line = br.readLine()
                         while (line != null) {
                             Log.d(TAG, "[sd_core] $line")
+                            synchronized(logLines) {
+                                if (logLines.size >= 40) logLines.removeAt(0)
+                                logLines.add(line)
+                            }
                             line = br.readLine()
                         }
                     }
                 }
-            }, "sd-core-log").apply { isDaemon = true }.start()
+            }, "sd-core-log").apply { isDaemon = true }
+            logThread.start()
 
             if (!waitPortReady(SD_PORT, 45_000L, proc)) {
-                return Result.failure(IllegalStateException("libstable_diffusion_core.so failed to start on :$SD_PORT"))
+                runCatching { logThread.join(600L) }
+                val exitInfo = if (!proc.isAlive) "exit=${runCatching { proc.exitValue() }.getOrDefault(-1)}" else "timeout"
+                val tail = synchronized(logLines) { logLines.takeLast(10).joinToString(" | ") }.take(420)
+                val msg = if (tail.isNotBlank()) {
+                    "libstable_diffusion_core.so failed ($exitInfo): $tail"
+                } else {
+                    "libstable_diffusion_core.so failed to start on :$SD_PORT ($exitInfo)"
+                }
+                lastError = msg
+                return Result.failure(IllegalStateException(msg))
             }
+            lastError = ""
 
             val reqJson = JSONObject().apply {
                 put("prompt", prompt)
@@ -370,6 +377,74 @@ object SdImageEngine {
         } finally {
             stopServer()
         }
+    }
+
+    private fun probeHelpText(context: Context, bin: File, nativeLibDir: String): String {
+        cachedHelpText?.let { return it }
+        val text = runCatching {
+            val pb = ProcessBuilder(bin.absolutePath, "--help").apply {
+                redirectErrorStream(true)
+                val env = environment()
+                env["LD_LIBRARY_PATH"] = "$nativeLibDir:/vendor/lib64:/system/lib64"
+                env["TMPDIR"] = context.cacheDir.absolutePath
+            }
+            val p = pb.start()
+            val out = BufferedReader(InputStreamReader(p.inputStream)).readText()
+            p.waitFor()
+            out
+        }.getOrDefault("")
+        if (text.isNotBlank()) {
+            Log.d(TAG, "[sd_core --help] ${text.take(600)}")
+            cachedHelpText = text
+        }
+        return text
+    }
+
+    private fun buildStartCommand(bin: File, dir: File, nativeLibDir: String, helpText: String): List<String> {
+        val hasModelDirCli = helpText.contains("--model_dir") && !helpText.contains("--unet")
+        val cmd = mutableListOf(bin.absolutePath)
+        if (hasModelDirCli) {
+            if (helpText.contains("--type")) cmd += listOf("--type", "sd15")
+            cmd += listOf("--model_dir", dir.absolutePath)
+            if (helpText.contains("--lib_dir")) cmd += listOf("--lib_dir", nativeLibDir)
+            if (helpText.contains("--use_cpu_clip")) cmd += "--use_cpu_clip"
+            if (helpText.contains("--lowram")) cmd += "--lowram"
+            cmd += listOf("--port", SD_PORT.toString())
+            return cmd
+        }
+        // Classic Local Dream SD 1.5 CLI: --clip .../clip.mnn triggers clip_v2.mnn + pos_emb/token_emb
+        cmd += listOf(
+            "--clip", File(dir, "clip.mnn").absolutePath,
+            "--unet", File(dir, "unet.bin").absolutePath,
+            "--vae_decoder", File(dir, "vae_decoder.bin").absolutePath,
+            "--tokenizer", File(dir, "tokenizer.json").absolutePath,
+            "--port", SD_PORT.toString(),
+        )
+        val vaeEnc = File(dir, "vae_encoder.bin")
+        if (vaeEnc.exists()) {
+            cmd += listOf("--vae_encoder", vaeEnc.absolutePath)
+        }
+        if (helpText.isBlank() || helpText.contains("--use_cpu_clip")) {
+            cmd += "--use_cpu_clip"
+        }
+        if (helpText.isBlank() || helpText.contains("--lowram")) {
+            cmd += "--lowram"
+        }
+        if (helpText.contains("--lib_dir")) {
+            cmd += listOf("--lib_dir", nativeLibDir)
+        }
+        val qnnHtp = File(nativeLibDir, "libQnnHtp.so")
+        if (helpText.contains("--backend") && qnnHtp.exists()) {
+            cmd += listOf("--backend", qnnHtp.absolutePath)
+        }
+        val qnnSys = File(nativeLibDir, "libQnnSystem.so")
+        if (helpText.contains("--system_library") && qnnSys.exists()) {
+            cmd += listOf("--system_library", qnnSys.absolutePath)
+        }
+        if (helpText.contains("--text_embedding_size")) {
+            cmd += listOf("--text_embedding_size", "768")
+        }
+        return cmd
     }
 
     private data class RawGenResult(val bytes: ByteArray, val width: Int, val height: Int)

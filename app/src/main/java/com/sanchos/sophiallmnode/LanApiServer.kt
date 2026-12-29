@@ -912,8 +912,33 @@ class LanApiServer(
           writeJson(out, 200, "OK", resp, keepAlive)
         }
 
-        method == "GET" && path == "/v1/image/status" -> {
-          writeJson(out, 200, "OK", SdImageEngine.statusJson(ctx).toString(), keepAlive)
+        method == "GET" && (path == "/v1/image/status" || path == "/info") -> {
+          val j = SdImageEngine.statusJson(ctx)
+            .put("ok", true)
+            .put("name", "Sophia Built-in NPU SD")
+            .put("version", API_VERSION)
+            .put("backend", "qnn-hexagon")
+          writeJson(out, 200, "OK", j.toString(), keepAlive)
+        }
+
+        method == "GET" && path == "/models" -> {
+          val arr = org.json.JSONArray()
+          if (!SdImageEngine.isEnginePresent(ctx)) {
+            arr.put(JSONObject().put("id", "⚠️ нет libstable_diffusion_core.so"))
+          } else if (!SdImageEngine.isModelReady()) {
+            arr.put(JSONObject().put("id", "absolutereality (не скачана — нажми 🎨 SD в приложении)"))
+          } else {
+            arr.put(JSONObject().put("id", "absolutereality").put("type", "sd15_qnn"))
+            val up = SdImageEngine.findUpscalerBin()
+            if (up != null) {
+              arr.put(JSONObject().put("id", "upscaler_realistic (4x)").put("file", up.name))
+            }
+          }
+          val resp = JSONObject()
+            .put("ok", true)
+            .put("models", arr)
+            .put("status", SdImageEngine.statusJson(ctx))
+          writeJson(out, 200, "OK", resp.toString(), keepAlive)
         }
 
         method == "POST" && path == "/v1/image/download" -> {
