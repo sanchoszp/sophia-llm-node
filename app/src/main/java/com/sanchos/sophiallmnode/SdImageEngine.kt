@@ -325,8 +325,32 @@ object SdImageEngine {
         val runtimeDir = prepareQnnRuntimeDir(context)
         val runtimePath = runtimeDir.absolutePath
         val helpText = probeHelpText(context, bin, nativeLibDir)
-        val cmd = buildStartCommand(bin, dir, runtimePath, helpText)
-        Log.i(TAG, "Launching sd_core: ${cmd.joinToString(" ")}")
+
+        // Resolve SD 1.5 NPU dimensions + matching .patch file (exact BackendService.kt behavior)
+        var genW = ((width / 64) * 64).coerceIn(512, 768)
+        var genH = ((height / 64) * 64).coerceIn(512, 768)
+        var patchFile: File? = null
+        if (genW != 512 || genH != 512) {
+            val cand = if (genW == genH) {
+                File(dir, "$genW.patch").takeIf { it.exists() } ?: File(dir, "${genW}x${genH}.patch")
+            } else {
+                File(dir, "${genW}x${genH}.patch")
+            }
+            if (cand.exists()) {
+                patchFile = cand
+            } else {
+                Log.w(TAG, "Patch ${cand.name} not found in ${dir.absolutePath}; falling back to 512x512")
+                genW = 512
+                genH = 512
+            }
+        }
+        // AbsoluteReality is SD 1.5 (not Flux Klein 4-step): protect against Klein's steps=4 / cfg=1.0
+        val sdSteps = if (steps < 12) 20 else steps.coerceIn(12, 35)
+        val sdCfg = if (cfg < 3.0) 7.0 else cfg.coerceIn(4.0, 12.0)
+        val sdSeed = if (seed >= 0L) seed else kotlin.random.Random.nextLong(1L, 2_147_483_647L)
+
+        val cmd = buildStartCommand(bin, dir, runtimePath, helpText, patchFile)
+        Log.i(TAG, "Launching sd_core (${genW}x${genH}, steps=$sdSteps, cfg=$sdCfg, seed=$sdSeed): ${cmd.joinToString(" ")}")
 
         val dspPath = listOf(
             runtimePath,
@@ -408,12 +432,13 @@ object SdImageEngine {
             val reqJson = JSONObject().apply {
                 put("prompt", prompt)
                 put("negative_prompt", negativePrompt)
-                put("steps", steps.coerceIn(4, 40))
-                put("cfg", cfg.coerceIn(1.0, 15.0))
-                put("width", width.coerceIn(256, 768))
-                put("height", height.coerceIn(256, 768))
+                put("steps", sdSteps)
+                put("cfg", sdCfg)
+                put("width", genW)
+                put("height", genH)
                 put("scheduler", "dpm")
-                if (seed >= 0L) put("seed", seed)
+                put("seed", sdSeed)
+                put("show_diffusion_process", false)
             }
 
             val rawImage = postGenerateSse(reqJson)
@@ -476,7 +501,13 @@ object SdImageEngine {
         return text
     }
 
-    private fun buildStartCommand(bin: File, dir: File, runtimePath: String, helpText: String): List<String> {
+    private fun buildStartCommand(
+        bin: File,
+        dir: File,
+        runtimePath: String,
+        helpText: String,
+        patchFile: File? = null,
+    ): List<String> {
         val hasModelDirCli = helpText.contains("--model_dir") || helpText.contains("--anima_seq_dit")
         val cmd = mutableListOf(bin.absolutePath)
         if (hasModelDirCli) {
@@ -488,6 +519,9 @@ object SdImageEngine {
             )
             if (helpText.contains("--no_img2img")) {
                 cmd += "--no_img2img"
+            }
+            if (patchFile != null && patchFile.exists()) {
+                cmd += listOf("--patch", patchFile.absolutePath)
             }
             if (File(dir, "V_PRED").exists() && helpText.contains("--use_v_pred")) {
                 cmd += "--use_v_pred"
