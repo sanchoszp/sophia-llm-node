@@ -24,9 +24,12 @@ import java.util.zip.ZipInputStream
 /**
  * Built-in Snapdragon Hexagon NPU (QNN) Stable Diffusion 1.5 (AbsoluteReality) + 4x Upscale engine.
  *
- * Runs `libstable_diffusion_core.so` (bundled in jniLibs/arm64-v8a) on-demand on 127.0.0.1:18081,
- * serialized via [engineLock] (Hexagon DSP handles 1 request at a time), and terminates the process
- * immediately after generation so idle RAM usage stays at 0 MB alongside Gemma 4 E4B.
+ * Mirrors upstream xororz/local-dream BackendService.kt:
+ * - Extracts bundled `assets/qnnlibs/*` into `filesDir/sd_qnn_runtime` with r+x permissions.
+ * - Runs `libstable_diffusion_core.so` from `nativeLibraryDir` on 127.0.0.1:18081 with
+ *   `--type sd15npu --model_dir <dir> --port 18081 --lib_dir <runtimeDir> --no_img2img`.
+ * - Sets `LD_LIBRARY_PATH`, `DSP_LIBRARY_PATH`, and `ADSP_LIBRARY_PATH` pointing to `<runtimeDir>`.
+ * - Serialized via [engineLock] and tears down immediately after generation (0 MB idle RAM).
  */
 object SdImageEngine {
     private const val TAG = "SdImageEngine"
@@ -34,6 +37,8 @@ object SdImageEngine {
     private const val BASE_DIR = "/sdcard/SophiaHub/sd_models"
     private const val MODEL_SUBDIR = "absolutereality"
     private const val UPSCALER_SUBDIR = "upscaler"
+    private const val QNN_RUNTIME_DIR = "sd_qnn_runtime"
+    private const val QNN_RUNTIME_STAMP = ".qnn_runtime_v2413"
     private const val ABS_REALITY_URL =
         "https://huggingface.co/xororz/sd-qnn/resolve/main/AbsoluteReality_qnn2.28_8gen2.zip"
 
@@ -74,8 +79,10 @@ object SdImageEngine {
 
     fun statusJson(context: Context): JSONObject {
         val up = findUpscalerBin()
+        val qnnAssets = runCatching { context.assets.list("qnnlibs")?.size ?: 0 }.getOrDefault(0)
         return JSONObject().apply {
             put("engine_binary_present", isEnginePresent(context))
+            put("qnn_runtime_assets", qnnAssets)
             put("model_ready", isModelReady())
             put("model_name", "absolutereality")
             put("model_dir", modelDir().absolutePath)
@@ -96,6 +103,43 @@ object SdImageEngine {
             runCatching { p.destroy() }
             runCatching { p.destroyForcibly() }
         }
+    }
+
+    /**
+     * Extracts Local Dream's bundled `assets/qnnlibs/*` into `filesDir/sd_qnn_runtime` with
+     * readable+executable flags, matching upstream BackendService.prepareRuntimeDir().
+     * Falls back to `nativeLibraryDir` only if `assets/qnnlibs` was not bundled.
+     */
+    private fun prepareQnnRuntimeDir(context: Context): File {
+        val assetList = runCatching { context.assets.list("qnnlibs") }.getOrNull()
+        if (assetList.isNullOrEmpty()) {
+            Log.w(TAG, "assets/qnnlibs not present in APK; falling back to nativeLibraryDir")
+            return File(context.applicationInfo.nativeLibraryDir)
+        }
+        val runtimeDir = File(context.filesDir, QNN_RUNTIME_DIR)
+        val stamp = File(runtimeDir, QNN_RUNTIME_STAMP)
+        val hasCoreQnn = File(runtimeDir, "libQnnHtp.so").exists() && File(runtimeDir, "libQnnSystem.so").exists()
+        if (stamp.exists() && hasCoreQnn) {
+            return runtimeDir
+        }
+        if (runtimeDir.exists()) {
+            runtimeDir.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+        runtimeDir.mkdirs()
+        for (fileName in assetList) {
+            if (fileName.isBlank()) continue
+            val target = File(runtimeDir, fileName)
+            context.assets.open("qnnlibs/$fileName").use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            target.setReadable(true, true)
+            target.setExecutable(true, true)
+        }
+        runCatching { stamp.writeText("ok") }
+        Log.i(TAG, "Extracted ${assetList.size} QNN runtime libs into ${runtimeDir.absolutePath}")
+        return runtimeDir
     }
 
     fun startDownloadAsync(includeUpscaler: Boolean = true): Boolean {
@@ -278,17 +322,27 @@ object SdImageEngine {
 
         val dir = modelDir()
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
+        val runtimeDir = prepareQnnRuntimeDir(context)
+        val runtimePath = runtimeDir.absolutePath
         val helpText = probeHelpText(context, bin, nativeLibDir)
-        val cmd = buildStartCommand(bin, dir, nativeLibDir, helpText)
+        val cmd = buildStartCommand(bin, dir, runtimePath, helpText)
         Log.i(TAG, "Launching sd_core: ${cmd.joinToString(" ")}")
 
+        val dspPath = listOf(
+            runtimePath,
+            "/vendor/lib/rfsa/adsp",
+            "/vendor/dsp/cdsp",
+            "/system/lib/rfsa/adsp",
+            "/dsp",
+        ).joinToString(";")
+
         val pb = ProcessBuilder(cmd).apply {
-            directory(dir)
+            directory(File(nativeLibDir))
             redirectErrorStream(true)
             val env = environment()
-            env["LD_LIBRARY_PATH"] = nativeLibDir
-            env["ADSP_LIBRARY_PATH"] =
-                "$nativeLibDir;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
+            env["LD_LIBRARY_PATH"] = "$runtimePath:$nativeLibDir"
+            env["DSP_LIBRARY_PATH"] = dspPath
+            env["ADSP_LIBRARY_PATH"] = dspPath
             env["TMPDIR"] = context.cacheDir.absolutePath
         }
 
@@ -305,7 +359,7 @@ object SdImageEngine {
                         while (line != null) {
                             Log.d(TAG, "[sd_core] $line")
                             synchronized(logLines) {
-                                if (logLines.size >= 40) logLines.removeAt(0)
+                                if (logLines.size >= 120) logLines.removeAt(0)
                                 logLines.add(line)
                             }
                             line = br.readLine()
@@ -319,10 +373,17 @@ object SdImageEngine {
                 runCatching { logThread.join(600L) }
                 val exitInfo = if (!proc.isAlive) "exit=${runCatching { proc.exitValue() }.getOrDefault(-1)}" else "timeout"
                 val tail = synchronized(logLines) {
-                    val head = logLines.take(6)
-                    val end = if (logLines.size > 6) logLines.takeLast(4) else emptyList()
-                    (head + end).distinct().joinToString(" | ")
-                }.take(480)
+                    val errs = logLines.filter {
+                        it.contains("ERROR", ignoreCase = true) ||
+                            it.contains("FAIL", ignoreCase = true) ||
+                            it.contains("ERR", ignoreCase = true) ||
+                            it.contains("cannot", ignoreCase = true) ||
+                            it.contains("missing", ignoreCase = true) ||
+                            it.contains("unsupported", ignoreCase = true)
+                    }
+                    val picked = if (errs.isNotEmpty()) errs.takeLast(12) else logLines.takeLast(10)
+                    picked.joinToString(" | ")
+                }.take(700)
                 val msg = if (tail.isNotBlank()) {
                     "libstable_diffusion_core.so failed ($exitInfo): $tail"
                 } else {
@@ -404,60 +465,35 @@ object SdImageEngine {
         return text
     }
 
-    private fun buildStartCommand(bin: File, dir: File, nativeLibDir: String, helpText: String): List<String> {
+    private fun buildStartCommand(bin: File, dir: File, runtimePath: String, helpText: String): List<String> {
         val hasModelDirCli = helpText.contains("--model_dir") || helpText.contains("--anima_seq_dit")
         val cmd = mutableListOf(bin.absolutePath)
         if (hasModelDirCli) {
-            if (helpText.contains("--type")) {
-                val typeLine = helpText.lineSequence().firstOrNull { it.contains("--type") }.orEmpty().lowercase()
-                val sdType = when {
-                    typeLine.contains("sd15npu") -> "sd15npu"
-                    typeLine.contains("sd1.5") -> "sd1.5"
-                    typeLine.contains("sd15") -> "sd15"
-                    else -> "sd15npu"
-                }
-                cmd += listOf("--type", sdType)
+            cmd += listOf(
+                "--type", "sd15npu",
+                "--model_dir", dir.absolutePath,
+                "--port", SD_PORT.toString(),
+                "--lib_dir", runtimePath,
+            )
+            if (helpText.contains("--no_img2img")) {
+                cmd += "--no_img2img"
             }
-            if (helpText.contains("--model_dir")) {
-                cmd += listOf("--model_dir", dir.absolutePath)
-            } else {
-                cmd += listOf("--model", dir.absolutePath)
+            if (File(dir, "V_PRED").exists() && helpText.contains("--use_v_pred")) {
+                cmd += "--use_v_pred"
             }
-            if (helpText.contains("--lib_dir")) {
-                cmd += listOf("--lib_dir", nativeLibDir)
-            }
-            if (helpText.contains("--backend")) {
-                val qnnHtp = File(nativeLibDir, "libQnnHtp.so")
-                if (qnnHtp.exists()) cmd += listOf("--backend", qnnHtp.absolutePath)
-            }
-            cmd += listOf("--port", SD_PORT.toString())
             return cmd
         }
-        // Classic Local Dream SD 1.5 CLI: --clip .../clip.mnn triggers clip_v2.mnn + pos_emb/token_emb
+        // Classic Local Dream SD 1.5 CLI fallback
         cmd += listOf(
             "--clip", File(dir, "clip.mnn").absolutePath,
             "--unet", File(dir, "unet.bin").absolutePath,
             "--vae_decoder", File(dir, "vae_decoder.bin").absolutePath,
             "--tokenizer", File(dir, "tokenizer.json").absolutePath,
             "--port", SD_PORT.toString(),
+            "--lib_dir", runtimePath,
         )
-        val vaeEnc = File(dir, "vae_encoder.bin")
-        if (vaeEnc.exists()) {
-            cmd += listOf("--vae_encoder", vaeEnc.absolutePath)
-        }
         if (helpText.contains("--use_cpu_clip")) {
             cmd += "--use_cpu_clip"
-        }
-        if (helpText.contains("--lib_dir")) {
-            cmd += listOf("--lib_dir", nativeLibDir)
-        }
-        val qnnHtp = File(nativeLibDir, "libQnnHtp.so")
-        if (helpText.contains("--backend") && qnnHtp.exists()) {
-            cmd += listOf("--backend", qnnHtp.absolutePath)
-        }
-        val qnnSys = File(nativeLibDir, "libQnnSystem.so")
-        if (helpText.contains("--system_library") && qnnSys.exists()) {
-            cmd += listOf("--system_library", qnnSys.absolutePath)
         }
         return cmd
     }
@@ -532,7 +568,7 @@ object SdImageEngine {
     }
 
     private fun tryNativeUpscale(rawBytes: ByteArray, w: Int, h: Int): ByteArray? {
-        if (findUpscalerBin() == null) return null
+        val upBin = findUpscalerBin() ?: return null
         return runCatching {
             val conn = (URL("http://127.0.0.1:$SD_PORT/upscale").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -542,6 +578,7 @@ object SdImageEngine {
                 setRequestProperty("Content-Type", "application/octet-stream")
                 setRequestProperty("X-Image-Width", w.toString())
                 setRequestProperty("X-Image-Height", h.toString())
+                setRequestProperty("X-Upscaler-Path", upBin.absolutePath)
             }
             conn.outputStream.use { it.write(rawBytes) }
             if (conn.responseCode in 200..299) {
