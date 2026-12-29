@@ -26,6 +26,8 @@ mod local_chat;
 mod local_voice;
 mod silero_onnx;
 mod supertonic_onnx;
+mod lora_flywheel;
+mod dynamic_tools;
 mod web_tools;
 mod tuya;
 mod tuya_local;

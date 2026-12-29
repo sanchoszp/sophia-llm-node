@@ -88,7 +88,7 @@
       <div class="row" style="margin-top:2px;">
         <select id="voiceProvider" style="flex:1.4;" onchange="toggleVoiceProvider(); saveConfig()">
           <option value="gemini">Google Gemini Live (облако)</option>
-          <option value="local">Локальный голос (GigaAM STT + Gallery GPU + Silero v5)</option>
+          <option value="local">Локальный голос (GigaAM STT + Gallery GPU + Supertonic 3 / Silero v5)</option>
         </select>
         <button class="sec" id="sttTestBtn" style="display:none;" onclick="testSttApi()">Проверить STT</button>
       </div>
@@ -376,7 +376,7 @@
       <label style="margin-top:8px;">Синтез голоса (TTS для голосовых, кружков и /call)</label>
       <select id="ttsProvider" onchange="toggleTtsProvider(); saveConfig()">
         <option value="gemini">Google Gemini Live (облако, Aoede)</option>
-        <option value="silero">Silero TTS v5 ONNX локально (без Python, ПК CPU)</option>
+        <option value="silero">Supertonic 3 (Sarah) / Silero v5 ONNX локально (CPU)</option>
       </select>
       <div id="sileroBox" style="display:none;margin-top:6px;">
         <div class="row">
@@ -389,6 +389,22 @@
             <option value="eugene">eugene (мужской)</option>
           </select>
           <button class="sec" onclick="testSileroApi()">Проверить</button>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <select id="supertonicVoice" style="flex:1.1;" onchange="saveConfig()">
+            <option value="F1">Supertonic 3: Sarah (F1 · дефолт)</option>
+            <option value="F2">Supertonic 3: Lily (F2)</option>
+            <option value="F3">Supertonic 3: Jessica (F3)</option>
+            <option value="F4">Supertonic 3: Olivia (F4)</option>
+            <option value="F5">Supertonic 3: Emily (F5)</option>
+            <option value="M1">Supertonic 3: Alex (M1)</option>
+            <option value="M2">Supertonic 3: James (M2)</option>
+            <option value="M3">Supertonic 3: Robert (M3)</option>
+            <option value="M4">Supertonic 3: Sam (M4)</option>
+            <option value="M5">Supertonic 3: Daniel (M5)</option>
+          </select>
+          <input id="supertonicSteps" type="number" min="2" max="12" value="5" title="Шаги ODE Supertonic 3 (2-12)" style="flex:0.45;" onchange="saveConfig()">
+          <input id="supertonicSpeed" type="number" min="0.7" max="1.5" step="0.05" value="1.05" title="Скорость речи Supertonic 3" style="flex:0.45;" onchange="saveConfig()">
         </div>
         <div id="sileroStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
       </div>
@@ -786,6 +802,9 @@ async function loadConfig() {
   document.getElementById('ttsProvider').value = cfgCache.tts_provider || 'gemini';
   document.getElementById('sileroUrl').value = cfgCache.silero_tts_url || 'http://127.0.0.1:8788';
   document.getElementById('sileroSpeaker').value = cfgCache.silero_speaker || 'xenia';
+  if (document.getElementById('supertonicVoice')) document.getElementById('supertonicVoice').value = cfgCache.supertonic_voice || 'F1';
+  if (document.getElementById('supertonicSteps')) document.getElementById('supertonicSteps').value = cfgCache.supertonic_steps || 5;
+  if (document.getElementById('supertonicSpeed')) document.getElementById('supertonicSpeed').value = cfgCache.supertonic_speed || 1.05;
   toggleTtsProvider();
   if ((cfgCache.tts_provider || '') === 'silero') testSileroApi(true);
   document.getElementById('tgSpontEn').checked = cfgCache.telegram_spontaneous_enabled !== false;
@@ -885,6 +904,9 @@ async function saveConfig() {
   cfgCache.tts_provider = document.getElementById('ttsProvider').value || 'gemini';
   cfgCache.silero_tts_url = document.getElementById('sileroUrl').value.trim() || 'http://127.0.0.1:8788';
   cfgCache.silero_speaker = document.getElementById('sileroSpeaker').value || 'xenia';
+  if (document.getElementById('supertonicVoice')) cfgCache.supertonic_voice = document.getElementById('supertonicVoice').value || 'F1';
+  if (document.getElementById('supertonicSteps')) cfgCache.supertonic_steps = parseInt(document.getElementById('supertonicSteps').value || '5', 10);
+  if (document.getElementById('supertonicSpeed')) cfgCache.supertonic_speed = parseFloat(document.getElementById('supertonicSpeed').value || '1.05');
   cfgCache.telegram_voice_replies = (cfgCache.telegram_reply_mode === 'voice');
   cfgCache.telegram_spontaneous_enabled = document.getElementById('tgSpontEn').checked;
   cfgCache.nightmare_api_url = document.getElementById('nightmareUrl').value.trim();

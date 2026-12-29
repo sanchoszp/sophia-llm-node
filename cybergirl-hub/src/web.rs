@@ -69,6 +69,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/bg_llm/health", get(api_bg_llm_health))
         .route("/api/silero/health", get(api_silero_health))
         .route("/api/supertonic/health", get(api_supertonic_health))
+        .route("/api/lora/stats", get(api_lora_stats))
+        .route("/api/lora/export", get(api_lora_export))
+        .route("/api/lora/fix", post(api_lora_fix))
+        .route("/api/lora/eval", post(api_lora_eval))
+        .route("/api/tools/custom", get(api_custom_tools_list))
+        .route("/api/tools/custom/test", post(api_custom_tools_test))
+        .route("/api/tools/custom/save", post(api_custom_tools_save))
+        .route("/api/tools/custom/run", post(api_custom_tools_run))
+        .route("/api/tools/custom/:name", axum::routing::delete(api_custom_tools_delete))
         .route("/api/stt/health", get(api_stt_health))
         .route("/api/nightmare/test", get(api_nightmare_test))
         .route("/api/llmhub_video/test", get(api_llmhub_video_test))
@@ -2794,5 +2803,188 @@ async fn api_local_chat_tts(
             .into_response(),
         Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("tts join: {}", e)).into_response(),
+    }
+}
+
+
+// ===== v2.7.0: LoRA Flywheel & Dynamic Custom Tools API =====
+
+async fn api_lora_stats() -> Json<Value> {
+    Json(crate::lora_flywheel::stats_json())
+}
+
+#[derive(Deserialize)]
+struct LoraExportQuery {
+    #[serde(default = "default_sft_fmt")]
+    format: String,
+}
+fn default_sft_fmt() -> String { "sft".to_string() }
+
+async fn api_lora_export(axum::extract::Query(q): axum::extract::Query<LoraExportQuery>) -> impl IntoResponse {
+    let fmt = if q.format.eq_ignore_ascii_case("dpo") { "dpo" } else { "sft" };
+    match crate::lora_flywheel::export_jsonl(fmt) {
+        Ok(data) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    if fmt == "dpo" {
+                        r#"attachment; filename="sophia_dpo.jsonl""#
+                    } else {
+                        r#"attachment; filename="sophia_sft.jsonl""#
+                    },
+                ),
+            ],
+            data,
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LoraFixReq {
+    chosen: String,
+    #[serde(default)]
+    rejected: String,
+    #[serde(default)]
+    prompt: String,
+}
+
+async fn api_lora_fix(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoraFixReq>,
+) -> Json<Value> {
+    let sys_prompt = state.config.read().await.system_prompt.clone();
+    let ctx = if req.prompt.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![crate::lora_flywheel::ChatTurn {
+            role: "user".to_string(),
+            content: req.prompt,
+        }]
+    };
+    match crate::lora_flywheel::record_fix(&sys_prompt, &ctx, &req.rejected, &req.chosen, "api") {
+        Ok(v) => Json(v),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+#[derive(Deserialize)]
+struct LoraEvalReq {
+    #[serde(default = "default_eval_limit")]
+    limit: usize,
+}
+fn default_eval_limit() -> usize { 10 }
+
+async fn api_lora_eval(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<LoraEvalReq>>,
+) -> Json<Value> {
+    let limit = body.map(|b| b.limit).unwrap_or(10);
+    Json(crate::lora_flywheel::run_regression_eval(state, limit).await)
+}
+
+async fn api_custom_tools_list() -> Json<Value> {
+    let tools = crate::dynamic_tools::list_tools();
+    let pending = crate::dynamic_tools::get_pending_draft();
+    Json(json!({
+        "ok": true,
+        "count": tools.len(),
+        "tools": tools,
+        "pending_draft": pending,
+    }))
+}
+
+#[derive(Deserialize)]
+struct CustomToolTestReq {
+    #[serde(default = "default_py_rt")]
+    runtime: String,
+    code: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_ro_true")]
+    read_only: bool,
+    #[serde(default)]
+    args: Value,
+}
+fn default_py_rt() -> String { "python".to_string() }
+fn default_ro_true() -> bool { true }
+
+async fn api_custom_tools_test(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CustomToolTestReq>,
+) -> Json<Value> {
+    Json(
+        crate::dynamic_tools::test_draft(
+            state,
+            &req.runtime,
+            &req.code,
+            &req.description,
+            req.read_only,
+            req.args,
+        )
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+struct CustomToolSaveReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    runtime: String,
+    #[serde(default)]
+    code: String,
+    #[serde(default = "default_ro_true")]
+    read_only: bool,
+}
+
+async fn api_custom_tools_save(Json(req): Json<CustomToolSaveReq>) -> Json<Value> {
+    let res = if req.code.trim().is_empty() {
+        crate::dynamic_tools::save_pending_draft(
+            &req.name,
+            if req.description.trim().is_empty() { None } else { Some(&req.description) },
+        )
+    } else {
+        crate::dynamic_tools::save_tool(crate::dynamic_tools::CustomToolSpec {
+            name: req.name,
+            description: req.description,
+            runtime: if req.runtime.trim().is_empty() { "python".to_string() } else { req.runtime },
+            code: req.code,
+            parameters: json!({"type": "object"}),
+            read_only: req.read_only,
+            timeout_secs: 15,
+            created_at: String::new(),
+            runs: 0,
+            failures: 0,
+        })
+    };
+    match res {
+        Ok(spec) => Json(json!({ "ok": true, "tool": spec })),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+#[derive(Deserialize)]
+struct CustomToolRunReq {
+    name: String,
+    #[serde(default)]
+    args: Value,
+}
+
+async fn api_custom_tools_run(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CustomToolRunReq>,
+) -> Json<Value> {
+    Json(crate::dynamic_tools::run_tool(state, &req.name, req.args).await)
+}
+
+async fn api_custom_tools_delete(axum::extract::Path(name): axum::extract::Path<String>) -> Json<Value> {
+    match crate::dynamic_tools::delete_tool(&name) {
+        Ok(deleted) => Json(json!({ "ok": deleted, "deleted": deleted, "name": name })),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
     }
 }

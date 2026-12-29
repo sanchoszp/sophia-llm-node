@@ -458,6 +458,162 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         });
     }
 
+    // Command: /fix <правильный ответ> -> LoRA Flywheel DPO+SFT capture
+    if !has_img && !has_doc && (raw_trimmed == "/fix" || raw_trimmed.starts_with("/fix ")) {
+        let chosen = raw_trimmed.strip_prefix("/fix").unwrap_or("").trim();
+        let reply = if chosen.is_empty() {
+            "Использование: `/fix <как надо было ответить>` — сохранит пару (контекст, прошлый ответ → правильный ответ) в датасет для дообучения LoRA.".to_string()
+        } else {
+            let recent = store.messages.clone();
+            let mut ctx_turns = Vec::new();
+            let mut last_assistant = String::new();
+            for m in recent.iter().rev() {
+                if m.id == user_msg.id { continue; }
+                if last_assistant.is_empty() && m.role == "assistant" {
+                    last_assistant = m.text.clone();
+                    continue;
+                }
+                if ctx_turns.len() < 4 {
+                    ctx_turns.push(crate::lora_flywheel::ChatTurn {
+                        role: m.role.clone(),
+                        content: m.text.clone(),
+                    });
+                }
+            }
+            ctx_turns.reverse();
+            match crate::lora_flywheel::record_fix(&cfg.system_prompt, &ctx_turns, &last_assistant, chosen, "local_chat") {
+                Ok(v) => format!(
+                    "✅ Правка сохранена в LoRA-датасет (ID `{}`).
+• SFT-примеров: {}
+• DPO/Regression-кейсов: {}
+Экспорт: `/api/lora/export?format=sft` и `format=dpo`",
+                    v["id"].as_str().unwrap_or(""),
+                    v["stats"]["sft_count"].as_u64().unwrap_or(0),
+                    v["stats"]["dpo_count"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => format!("⚠️ Не удалось сохранить правку: {}", e),
+            }
+        };
+        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
+        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
+    }
+
+    // Command: /lora -> LoRA Flywheel stats
+    if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/lora") {
+        let st = crate::lora_flywheel::stats_json();
+        let reply = format!(
+            "🧬 LoRA Flywheel (авто-датасет Софии):
+• SFT-примеров (messages): {}
+• DPO / Regression кейсов (/fix): {}
+• Экспорт SFT: GET /api/lora/export?format=sft
+• Экспорт DPO: GET /api/lora/export?format=dpo
+• Проверка новой модели: POST /api/lora/eval
+
+Чтобы зафиксировать правку после любого ответа: `/fix <как надо было ответить>`",
+            st["sft_count"].as_u64().unwrap_or(0),
+            st["dpo_count"].as_u64().unwrap_or(0),
+        );
+        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
+        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
+    }
+
+    // Command: /tools -> list custom sandbox tools
+    if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/tools") {
+        let tools = crate::dynamic_tools::list_tools();
+        let mut lines = Vec::new();
+        if tools.is_empty() {
+            lines.push("🛠 Пользовательских инструментов пока нет.".to_string());
+        } else {
+            lines.push(format!("🛠 Сохранённые инструменты ({}):", tools.len()));
+            for t in &tools {
+                lines.push(format!("• `{}` ({}) — {} [запусков: {}]", t.name, t.runtime, t.description, t.runs));
+            }
+        }
+        if let Some(d) = crate::dynamic_tools::get_pending_draft() {
+            lines.push(format!("
+📝 Есть проверенный черновик ({}, exit={}) — сохранить: `/tool save <имя>`", d.runtime, d.last_exit_code));
+        }
+        lines.push("
+Команды: `/tool test py <код>` · `/tool save <имя> [описание]` · `/tool run <имя> [json]` · `/tool delete <имя>`".to_string());
+        let assistant_msg = store.push_message("assistant", lines.join("
+"), None, None, Some(user_msg.id), None, false, "local");
+        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
+    }
+
+    // Command: /tool <test|save|run|delete> ...
+    if !has_img && !has_doc && raw_trimmed.starts_with("/tool ") {
+        let rest = raw_trimmed.strip_prefix("/tool ").unwrap_or("").trim();
+        let reply = if let Some(after_test) = rest.strip_prefix("test ") {
+            let mut parts = after_test.trim().splitn(2, char::is_whitespace);
+            let rt = parts.next().unwrap_or("python").trim();
+            let code = parts.next().unwrap_or("").trim();
+            if code.is_empty() {
+                "Использование: `/tool test py <код>` или `/tool test sh <команда>`".to_string()
+            } else {
+                let runtime = if rt.eq_ignore_ascii_case("sh") || rt.eq_ignore_ascii_case("bash") { "bash" } else { "python" };
+                let res = crate::dynamic_tools::test_draft(state.clone(), runtime, code, "", true, json!({})).await;
+                if res["ok"].as_bool().unwrap_or(false) {
+                    format!(
+                        "✅ Тест пройден ({}, {} мс):
+{}
+
+Сохранить на постоянку: `/tool save <имя> [описание]`",
+                        res["backend"].as_str().unwrap_or("sandbox"),
+                        res["elapsed_ms"].as_u64().unwrap_or(0),
+                        res["stdout"].as_str().unwrap_or("(пустой вывод)").trim()
+                    )
+                } else {
+                    format!(
+                        "❌ Тест завершился с ошибкой:
+{}",
+                        res["stderr"].as_str().or_else(|| res["error"].as_str()).unwrap_or("unknown error").trim()
+                    )
+                }
+            }
+        } else if let Some(after_save) = rest.strip_prefix("save ") {
+            let mut parts = after_save.trim().splitn(2, char::is_whitespace);
+            let name = parts.next().unwrap_or("").trim();
+            let desc = parts.next().map(|x| x.trim()).filter(|x| !x.is_empty());
+            match crate::dynamic_tools::save_pending_draft(name, desc) {
+                Ok(spec) => format!("✅ Инструмент `{}` ({}) сохранён! Запуск: `/tool run {}`", spec.name, spec.runtime, spec.name),
+                Err(e) => format!("⚠️ {}", e),
+            }
+        } else if let Some(after_run) = rest.strip_prefix("run ") {
+            let mut parts = after_run.trim().splitn(2, char::is_whitespace);
+            let name = parts.next().unwrap_or("").trim();
+            let args_raw = parts.next().unwrap_or("").trim();
+            let args: Value = if args_raw.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(args_raw).unwrap_or_else(|_| json!({ "input": args_raw }))
+            };
+            let res = crate::dynamic_tools::run_tool(state.clone(), name, args).await;
+            if res["ok"].as_bool().unwrap_or(false) {
+                format!(
+                    "🛠 `{}` ({}, {} мс):
+{}",
+                    name,
+                    res["backend"].as_str().unwrap_or("sandbox"),
+                    res["elapsed_ms"].as_u64().unwrap_or(0),
+                    res["stdout"].as_str().unwrap_or("(пустой вывод)").trim()
+                )
+            } else {
+                format!("❌ `{}`: {}", name, res["stderr"].as_str().or_else(|| res["error"].as_str()).unwrap_or("error").trim())
+            }
+        } else if let Some(after_del) = rest.strip_prefix("delete ") {
+            let name = after_del.trim();
+            match crate::dynamic_tools::delete_tool(name) {
+                Ok(true) => format!("🗑 Инструмент `{}` удалён.", name),
+                Ok(false) => format!("⚠️ Инструмент `{}` не найден.", name),
+                Err(e) => format!("⚠️ {}", e),
+            }
+        } else {
+            "Команды: `/tool test py <код>` · `/tool save <имя> [описание]` · `/tool run <имя> [json]` · `/tool delete <имя>`".to_string()
+        };
+        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
+        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
+    }
+
     // Command: /selfie [desc]
     if !has_img && !has_doc && (raw_trimmed == "/selfie" || raw_trimmed.starts_with("/selfie ")) {
         let desc = raw_trimmed
@@ -625,6 +781,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     let rel_block = state.relationship.read().await.as_prompt_block();
     let ep_block = state.episodes.read().await.as_prompt_block();
     let journal_block = state.life_journal.read().await.as_prompt_block();
+    let custom_tools_block = crate::dynamic_tools::tool_prompt_block();
 
     let base_prompt = if cfg.system_prompt.trim().is_empty() {
         "Ты — София, живая, тёплая и остроумная киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Общайся естественно, живо, без канцелярита и без шаблона «чем помочь».".to_string()
@@ -632,8 +789,8 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         cfg.system_prompt.clone()
     };
     let sys_prompt = format!(
-        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}",
-        base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block
+        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}{}",
+        base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
@@ -694,6 +851,14 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     let reply_res = call_local_llm(&state, &cfg, messages, max_tok).await;
     match reply_res {
         Ok(reply_text) => {
+            if !has_img && !has_doc && !raw_trimmed.starts_with('/') && reply_text.chars().count() >= 16 {
+                let _ = crate::lora_flywheel::record_sft_success(
+                    &base_prompt,
+                    raw_trimmed,
+                    &reply_text,
+                    "local_chat",
+                );
+            }
             {
                 let mut hist = state.chat_history.write().await;
                 hist.add_turn("assistant", reply_text.clone());
