@@ -340,6 +340,7 @@ object SdImageEngine {
         val ldPath = listOf(
             runtimePath,
             nativeLibDir,
+            "/system/lib64",
             "/vendor/lib64",
             "/vendor/lib64/egl",
         ).distinct().joinToString(":")
