@@ -21,6 +21,8 @@ import android.os.BatteryManager
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.widget.Toast
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -77,6 +79,7 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
     @Volatile private var voiceSessionActive = false
     private lateinit var btnVoice: Button
     private lateinit var btnCam: Button
+    private lateinit var ivCamPip: ImageView
     private var sensorManager: SensorManager? = null
     private var manualNightOverride = false
     private var faceDownSinceMs = 0L
@@ -302,6 +305,22 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         }
 
         // Layer 5: Translucent AMOLED Quick Panel (Threats + ZOE + Tuya)
+        ivCamPip = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(Color.parseColor("#CC0F172A"))
+            setPadding(4, 4, 4, 4)
+            visibility = View.GONE
+            setOnClickListener { toggleFrontCamera() }
+        }
+        val pipW = (112 * resources.displayMetrics.density).toInt()
+        val pipH = (148 * resources.displayMetrics.density).toInt()
+        val pipMargin = (14 * resources.displayMetrics.density).toInt()
+        root.addView(ivCamPip, FrameLayout.LayoutParams(pipW, pipH).apply {
+            gravity = Gravity.TOP or Gravity.END
+            topMargin = pipMargin * 2
+            marginEnd = pipMargin
+        })
+
         quickPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#EB090F1E"))
@@ -1049,26 +1068,61 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         }
     }
 
+    private fun startFrontCameraWithPreview() {
+        btnCam.text = "⏳ Кам"
+        FrontCameraBridge.start(
+            this,
+            onFrame = { jpg, orientation ->
+                val raw = runCatching { BitmapFactory.decodeByteArray(jpg, 0, jpg.size) }.getOrNull() ?: return@start
+                val bmp = if (orientation != 0) {
+                    val m = Matrix().apply { postRotate(orientation.toFloat()) }
+                    runCatching { android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true) }.getOrDefault(raw)
+                } else {
+                    raw
+                }
+                handler.post {
+                    if (FrontCameraBridge.isRunning()) {
+                        ivCamPip.setImageBitmap(bmp)
+                        ivCamPip.visibility = View.VISIBLE
+                    }
+                }
+            },
+            onState = { active, err ->
+                handler.post {
+                    btnCam.text = if (active) "🟢 Кам" else "📷 Кам"
+                    if (!active) {
+                        ivCamPip.visibility = View.GONE
+                        ivCamPip.setImageDrawable(null)
+                    }
+                    if (!err.isNullOrBlank()) {
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        )
+    }
+
     private fun toggleFrontCamera() {
         if (FrontCameraBridge.isRunning()) {
             FrontCameraBridge.stop()
             btnCam.text = "📷 Кам"
+            ivCamPip.visibility = View.GONE
             return
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 4002)
             return
         }
-        if (FrontCameraBridge.start(this)) {
-            btnCam.text = "🟢 Кам"
-        }
+        startFrontCameraWithPreview()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 4002 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            if (FrontCameraBridge.start(this)) {
-                btnCam.text = "🟢 Кам"
+        if (requestCode == 4002) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startFrontCameraWithPreview()
+            } else {
+                Toast.makeText(this, "Нужно разрешение на камеру", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1098,41 +1152,88 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
                 "💡 Кэш ЗОЭ: пока нет данных"
             }
 
-            // 2. Fetch Tuya devices from local hub
-            val devices = mutableListOf<Triple<String, String, Boolean>>()
-            runCatching {
+            handler.post {
+                tvPanelZoe.text = zoeLine
+                if (tuyaContainer.childCount == 0) {
+                    tuyaContainer.addView(TextView(this).apply {
+                        text = "⏳ Загружаю устройства Tuya..."
+                        textSize = 13f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                    })
+                }
+            }
+
+            // 2. Fetch Tuya devices from local hub (LAN probe across 20+ devices can take 4-10s)
+            data class PanelTuyaDev(
+                val id: String,
+                val name: String,
+                val isOn: Boolean,
+                val dpCode: String,
+                val online: Boolean,
+                val lanReady: Boolean,
+            )
+            val devices = mutableListOf<PanelTuyaDev>()
+            var fetchErr: String? = null
+            try {
                 val conn = (URL("http://127.0.0.1:8787/api/tuya/devices").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 1500
-                    readTimeout = 2500
+                    connectTimeout = 3000
+                    readTimeout = 18000
                 }
                 val txt = conn.inputStream.bufferedReader().readText()
                 conn.disconnect()
                 val j = JSONObject(txt)
                 val arr = j.optJSONArray("devices")
                 if (arr != null) {
-                    for (i in 0 until arr.length().coerceAtMost(12)) {
+                    for (i in 0 until arr.length()) {
                         val d = arr.optJSONObject(i) ?: continue
                         val id = d.optString("id", "").trim()
                         val name = d.optString("name", id).trim()
-                        val on = d.optBoolean("on", false)
-                        if (id.isNotEmpty()) devices.add(Triple(id, name, on))
+                        val on = d.optBoolean("is_on", d.optBoolean("on", false))
+                        val dp = d.optString("switch_code", "switch_1").ifBlank { "switch_1" }
+                        val online = d.optBoolean("online", false)
+                        val lanReady = d.optBoolean("lan_ready", false)
+                        if (id.isNotEmpty()) {
+                            devices.add(PanelTuyaDev(id, name, on, dp, online, lanReady))
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                fetchErr = e.message ?: "timeout"
             }
+
+            val sorted = devices.sortedWith(
+                compareByDescending<PanelTuyaDev> { it.lanReady }
+                    .thenByDescending { it.online }
+                    .thenBy { it.name.lowercase() }
+            ).take(20)
 
             handler.post {
                 tvPanelZoe.text = zoeLine
                 tuyaContainer.removeAllViews()
-                if (devices.isEmpty()) {
+                if (sorted.isEmpty()) {
                     tuyaContainer.addView(TextView(this).apply {
-                        text = "Нет устройств Tuya (проверь локальный список в :8787)"
+                        text = if (fetchErr != null) {
+                            "Ошибка загрузки Tuya: $fetchErr"
+                        } else {
+                            "Нет устройств Tuya (проверь локальный список в :8787)"
+                        }
                         textSize = 13f
                         setTextColor(Color.parseColor("#94A3B8"))
                     })
                 } else {
-                    for ((id, name, isOn) in devices) {
-                        var stateOn = isOn
-                        val btn = makeHudBtn("${if (stateOn) "🟢" else "⚫"} $name", if (stateOn) "#0F766E" else "#1E293B") {
+                    for (dev in sorted) {
+                        var stateOn = dev.isOn
+                        val dot = when {
+                            stateOn -> "🟢"
+                            dev.lanReady || dev.online -> "⚪"
+                            else -> "🔴"
+                        }
+                        val suffix = when {
+                            dev.lanReady -> " [LAN]"
+                            dev.online -> ""
+                            else -> " (офлайн)"
+                        }
+                        val btn = makeHudBtn("$dot ${dev.name}$suffix", if (stateOn) "#0F766E" else "#1E293B") {
                             val nextOn = !stateOn
                             stateOn = nextOn
                             io.execute {
@@ -1140,12 +1241,13 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
                                     val c = (URL("http://127.0.0.1:8787/api/tuya/toggle").openConnection() as HttpURLConnection).apply {
                                         requestMethod = "POST"
                                         doOutput = true
-                                        connectTimeout = 1500
+                                        connectTimeout = 3000
+                                        readTimeout = 8000
                                         setRequestProperty("Content-Type", "application/json")
                                     }
                                     val body = JSONObject()
-                                        .put("device_id", id)
-                                        .put("dp_code", "switch_1")
+                                        .put("device_id", dev.id)
+                                        .put("dp_code", dev.dpCode)
                                         .put("on", nextOn)
                                         .toString()
                                     c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -1169,7 +1271,9 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 12f
+            maxLines = 1
+            textSize = 11.5f
+            setPadding(8, 6, 8, 6)
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor(colorHex))
             setOnClickListener { onClick() }

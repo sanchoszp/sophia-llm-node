@@ -286,7 +286,7 @@ object SdImageEngine {
             directory(dir)
             redirectErrorStream(true)
             val env = environment()
-            env["LD_LIBRARY_PATH"] = "$nativeLibDir:/vendor/lib64:/system/lib64"
+            env["LD_LIBRARY_PATH"] = nativeLibDir
             env["ADSP_LIBRARY_PATH"] =
                 "$nativeLibDir;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
             env["TMPDIR"] = context.cacheDir.absolutePath
@@ -385,7 +385,7 @@ object SdImageEngine {
             val pb = ProcessBuilder(bin.absolutePath, "--help").apply {
                 redirectErrorStream(true)
                 val env = environment()
-                env["LD_LIBRARY_PATH"] = "$nativeLibDir:/vendor/lib64:/system/lib64"
+                env["LD_LIBRARY_PATH"] = nativeLibDir
                 env["TMPDIR"] = context.cacheDir.absolutePath
             }
             val p = pb.start()
