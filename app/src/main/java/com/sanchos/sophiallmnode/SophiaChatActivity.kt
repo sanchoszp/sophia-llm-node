@@ -7,6 +7,7 @@ import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,23 +18,29 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Base64
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -54,6 +61,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipInputStream
+import kotlin.math.max
 
 class SophiaChatActivity : Activity() {
 
@@ -64,10 +73,19 @@ class SophiaChatActivity : Activity() {
         val timeStr: String,
         val dateStr: String,
         val imageFile: String?,
+        val attachmentName: String?,
         val replyToId: Long?,
         val replyPreview: String?,
         val isVoice: Boolean,
         val source: String,
+    )
+
+    private data class PendingAttachment(
+        val name: String,
+        val summary: String,
+        val imageB64: String?,
+        val documentText: String?,
+        val previewThumb: Bitmap?,
     )
 
     companion object {
@@ -75,6 +93,9 @@ class SophiaChatActivity : Activity() {
         private const val PREFS_NAME = "sophia_chat_prefs"
         private const val KEY_AUTO_VOICE = "auto_voice"
         private const val REQ_AUDIO = 4102
+        private const val REQ_PICK_IMAGE = 4103
+        private const val REQ_PICK_DOC = 4104
+        private const val MAX_DOC_CHARS = 24_000
 
         // Telegram Dark palette
         private const val COL_BG = 0xFF0E1621.toInt()
@@ -109,18 +130,23 @@ class SophiaChatActivity : Activity() {
     private var replyPreviewText: String? = null
     private var replySenderName: String? = null
 
+    // Staged offline attachment
+    private var pendingAttachment: PendingAttachment? = null
+
     // Voice recording state (manual tap-to-record, never always-on)
     private val isRecording = AtomicBoolean(false)
     private var recordThread: Thread? = null
     private var recordStartMs = 0L
     private var isSending = false
     private var autoVoice = false
+    private var activityActive = false
 
     // Active TTS playback
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
 
     // UI references
+    private lateinit var topBar: LinearLayout
     private lateinit var ivAvatar: ImageView
     private lateinit var tvSubtitle: TextView
     private lateinit var tvAutoVoiceBtn: TextView
@@ -133,6 +159,10 @@ class SophiaChatActivity : Activity() {
     private lateinit var replyBar: LinearLayout
     private lateinit var tvReplyAuthor: TextView
     private lateinit var tvReplySnippet: TextView
+    private lateinit var attachPreviewBar: LinearLayout
+    private lateinit var ivAttachThumb: ImageView
+    private lateinit var tvAttachName: TextView
+    private lateinit var tvAttachSub: TextView
     private lateinit var etInput: EditText
     private lateinit var btnAction: TextView
     private lateinit var recordingBanner: LinearLayout
@@ -158,9 +188,17 @@ class SophiaChatActivity : Activity() {
             val m = sec / 60L
             val s = sec % 60L
             val t = String.format(Locale.US, "%d:%02d", m, s)
-            tvRecordingTimer.text = "● Запись голоса $t — нажмите 🎙 чтобы отправить"
+            tvRecordingTimer.text = "● Запись голоса $t — нажмите ⏹ чтобы отправить"
             tvSubtitle.text = "запись голоса $t..."
             handler.postDelayed(this, 250L)
+        }
+    }
+
+    private val liveSyncTask = object : Runnable {
+        override fun run() {
+            if (!activityActive) return
+            if (!isSending) pollNewMessages()
+            handler.postDelayed(this, 4000L)
         }
     }
 
@@ -183,8 +221,9 @@ class SophiaChatActivity : Activity() {
             setBackgroundColor(COL_BG)
         }
 
-        // 1. Telegram-style Top Action Bar
-        root.addView(buildTopBar())
+        // 1. Telegram-style Top Action Bar (padded for Android 15 status bar inset below)
+        topBar = buildTopBar()
+        root.addView(topBar)
         root.addView(makeDivider())
 
         // 2. Chat area with wallpaper + messages + floating scroll-down button
@@ -261,18 +300,56 @@ class SophiaChatActivity : Activity() {
         replyBar = buildReplyBar()
         root.addView(replyBar)
 
-        // 5. Voice recording banner (collapsible)
+        // 5. Staged attachment preview bar (collapsible)
+        attachPreviewBar = buildAttachPreviewBar()
+        root.addView(attachPreviewBar)
+
+        // 6. Voice recording banner (collapsible)
         recordingBanner = buildRecordingBanner()
         root.addView(recordingBanner)
 
-        // 6. Bottom input bar
+        // 7. Bottom input bar
         root.addView(makeDivider())
         root.addView(buildInputBar())
 
+        // Android 15 edge-to-edge safe insets: keep topBar below status bar & input bar above nav/keyboard
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val topInset: Int
+            val bottomInset: Int
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                topInset = sys.top
+                bottomInset = max(sys.bottom, ime.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                topInset = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                bottomInset = insets.systemWindowInsetBottom
+            }
+            topBar.setPadding(dp(6), dp(8) + topInset, dp(8), dp(8))
+            v.setPadding(0, 0, 0, bottomInset)
+            insets
+        }
+
         setContentView(root)
+        root.requestApplyInsets()
 
         loadAvatarBitmap()
         loadInitialMessages()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activityActive = true
+        handler.removeCallbacks(liveSyncTask)
+        handler.postDelayed(liveSyncTask, 3500L)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        activityActive = false
+        handler.removeCallbacks(liveSyncTask)
     }
 
     private fun makeDivider(): View = View(this).apply {
@@ -506,6 +583,61 @@ class SophiaChatActivity : Activity() {
         return bar
     }
 
+    private fun buildAttachPreviewBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xFF1D2B3A.toInt())
+            setPadding(dp(12), dp(8), dp(10), dp(8))
+            visibility = View.GONE
+        }
+        ivAttachThumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpF(8f)
+                setColor(0xFF2B5278.toInt())
+            }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dpF(8f))
+                }
+            }
+            clipToOutline = true
+        }
+        bar.addView(ivAttachThumb, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        tvAttachName = TextView(this).apply {
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(COL_TEXT_PRIMARY)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        tvAttachSub = TextView(this).apply {
+            textSize = 12f
+            setTextColor(COL_ACCENT)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        col.addView(tvAttachName)
+        col.addView(tvAttachSub)
+        bar.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val btnClearAtt = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(COL_TEXT_SECONDARY)
+            setOnClickListener { clearPendingAttachment() }
+        }
+        bar.addView(btnClearAtt, LinearLayout.LayoutParams(dp(36), dp(36)))
+        return bar
+    }
+
     private fun buildRecordingBanner(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -559,7 +691,7 @@ class SophiaChatActivity : Activity() {
         }
         bar.addView(btnSlash, LinearLayout.LayoutParams(dp(34), dp(34)).apply {
             marginStart = dp(4)
-            marginEnd = dp(6)
+            marginEnd = dp(4)
             bottomMargin = dp(4)
         })
 
@@ -572,7 +704,7 @@ class SophiaChatActivity : Activity() {
             background = null
             maxLines = 4
             isVerticalScrollBarEnabled = true
-            setPadding(dp(6), dp(8), dp(8), dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -583,6 +715,17 @@ class SophiaChatActivity : Activity() {
             })
         }
         bar.addView(etInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Attachment paperclip button [📎]
+        val btnAttach = TextView(this).apply {
+            text = "📎"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setOnClickListener { showAttachmentPickerMenu() }
+        }
+        bar.addView(btnAttach, LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            bottomMargin = dp(2)
+        })
 
         // Dynamic Send / Mic button
         btnAction = TextView(this).apply {
@@ -596,7 +739,7 @@ class SophiaChatActivity : Activity() {
             }
             setOnClickListener {
                 val txt = etInput.text.toString().trim()
-                if (txt.isNotEmpty()) {
+                if (txt.isNotEmpty() || pendingAttachment != null) {
                     etInput.setText("")
                     commandTray.visibility = View.GONE
                     sendMessageText(txt, isVoice = false)
@@ -606,21 +749,282 @@ class SophiaChatActivity : Activity() {
             }
         }
         bar.addView(btnAction, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-            marginStart = dp(6)
+            marginStart = dp(4)
         })
 
         return bar
     }
 
+    private fun showAttachmentPickerMenu() {
+        val options = arrayOf(
+            "🖼 Фото / Скриншот (Vision Gemma 4)",
+            "📄 Документ (PDF, DOCX, XLSX, TXT, MD, CSV)",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Прикрепить (офлайн)")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        }
+                        runCatching { startActivityForResult(intent, REQ_PICK_IMAGE) }
+                    }
+                    1 -> {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        runCatching { startActivityForResult(intent, REQ_PICK_DOC) }
+                    }
+                }
+            }
+            .show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data ?: return
+        when (requestCode) {
+            REQ_PICK_IMAGE -> prepareImageAttachment(uri)
+            REQ_PICK_DOC -> prepareDocumentAttachment(uri)
+        }
+    }
+
+    private fun queryFileName(uri: Uri): String {
+        var name = "file"
+        runCatching {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) {
+                    val v = c.getString(idx)
+                    if (!v.isNullOrBlank()) name = v
+                }
+            }
+        }
+        return name
+    }
+
+    private fun downscaleAndEncodeJpeg(src: Bitmap, maxSide: Int = 1024): Pair<String, Bitmap> {
+        val w = src.width
+        val h = src.height
+        val scale = if (w > maxSide || h > maxSide) {
+            maxSide.toFloat() / max(w, h).toFloat()
+        } else {
+            1f
+        }
+        val resized = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                src,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            src
+        }
+        val out = ByteArrayOutputStream()
+        resized.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return b64 to resized
+    }
+
+    private fun prepareImageAttachment(uri: Uri) {
+        val fname = queryFileName(uri)
+        Toast.makeText(this, "Подготовка фото...", Toast.LENGTH_SHORT).show()
+        netPool.execute {
+            runCatching {
+                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Не удалось прочитать фото")
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                    ?: error("Неподдерживаемый формат изображения")
+                val (b64, thumb) = downscaleAndEncodeJpeg(bmp, 1024)
+                val kb = (b64.length * 3 / 4) / 1024
+                val att = PendingAttachment(
+                    name = fname,
+                    summary = "Фото · ${thumb.width}×${thumb.height} · $kb КБ (Vision)",
+                    imageB64 = b64,
+                    documentText = null,
+                    previewThumb = thumb,
+                )
+                handler.post { setPendingAttachment(att) }
+            }.onFailure { e ->
+                handler.post {
+                    Toast.makeText(this, "Ошибка фото: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun prepareDocumentAttachment(uri: Uri) {
+        val fname = queryFileName(uri)
+        val ext = fname.substringAfterLast('.', "").lowercase(Locale.US)
+        Toast.makeText(this, "Читаю $fname...", Toast.LENGTH_SHORT).show()
+
+        netPool.execute {
+            runCatching {
+                when (ext) {
+                    "jpg", "jpeg", "png", "webp" -> {
+                        val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("Не удалось прочитать файл")
+                        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                            ?: error("Некорректное изображение")
+                        val (b64, thumb) = downscaleAndEncodeJpeg(bmp, 1024)
+                        val att = PendingAttachment(
+                            name = fname,
+                            summary = "Изображение · ${thumb.width}×${thumb.height} (Vision)",
+                            imageB64 = b64,
+                            documentText = null,
+                            previewThumb = thumb,
+                        )
+                        handler.post { setPendingAttachment(att) }
+                    }
+                    "pdf" -> {
+                        val pfd = contentResolver.openFileDescriptor(uri, "r")
+                            ?: error("Не удалось открыть PDF")
+                        var pageCount = 0
+                        var b64: String? = null
+                        var thumb: Bitmap? = null
+                        pfd.use { fd ->
+                            PdfRenderer(fd).use { renderer ->
+                                pageCount = renderer.pageCount
+                                if (pageCount > 0) {
+                                    renderer.openPage(0).use { page ->
+                                        val targetW = 1024
+                                        val targetH = ((page.height.toFloat() / page.width.toFloat()) * targetW)
+                                            .toInt()
+                                            .coerceIn(400, 1600)
+                                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                        bmp.eraseColor(Color.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        val enc = downscaleAndEncodeJpeg(bmp, 1024)
+                                        b64 = enc.first
+                                        thumb = enc.second
+                                    }
+                                }
+                            }
+                        }
+                        if (b64 == null) error("PDF пустой")
+                        val att = PendingAttachment(
+                            name = fname,
+                            summary = "PDF ($pageCount стр., стр. 1 → Vision Gemma 4)",
+                            imageB64 = b64,
+                            documentText = null,
+                            previewThumb = thumb,
+                        )
+                        handler.post { setPendingAttachment(att) }
+                    }
+                    "docx" -> {
+                        val text = extractZipXmlText(uri, setOf("word/document.xml"))
+                        if (text.isBlank()) error("Не удалось извлечь текст из DOCX")
+                        val att = PendingAttachment(
+                            name = fname,
+                            summary = "DOCX · ${text.length} симв. извлечено локально",
+                            imageB64 = null,
+                            documentText = text.take(MAX_DOC_CHARS),
+                            previewThumb = null,
+                        )
+                        handler.post { setPendingAttachment(att) }
+                    }
+                    "xlsx" -> {
+                        val text = extractZipXmlText(uri, setOf("xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"))
+                        if (text.isBlank()) error("Не удалось извлечь текст из XLSX")
+                        val att = PendingAttachment(
+                            name = fname,
+                            summary = "XLSX · ${text.length} симв. извлечено локально",
+                            imageB64 = null,
+                            documentText = text.take(MAX_DOC_CHARS),
+                            previewThumb = null,
+                        )
+                        handler.post { setPendingAttachment(att) }
+                    }
+                    else -> {
+                        val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("Не удалось прочитать файл")
+                        val text = String(raw, Charsets.UTF_8).trim()
+                        if (text.isBlank()) error("Файл пустой")
+                        val att = PendingAttachment(
+                            name = fname,
+                            summary = "Документ · ${text.length} симв.",
+                            imageB64 = null,
+                            documentText = text.take(MAX_DOC_CHARS),
+                            previewThumb = null,
+                        )
+                        handler.post { setPendingAttachment(att) }
+                    }
+                }
+            }.onFailure { e ->
+                handler.post {
+                    Toast.makeText(this, "Ошибка файла: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun extractZipXmlText(uri: Uri, targetEntries: Set<String>): String {
+        val sb = StringBuilder()
+        contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (entry.name in targetEntries) {
+                        val xml = zis.readBytes().toString(Charsets.UTF_8)
+                        val cleaned = xml
+                            .replace(Regex("</w:p>|</row>|</si>"), "\n")
+                            .replace(Regex("<[^>]+>"), " ")
+                            .replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&quot;", "\"")
+                            .replace(Regex("[ \\t]+"), " ")
+                            .replace(Regex("\\n{3,}"), "\n\n")
+                            .trim()
+                        if (cleaned.isNotEmpty()) {
+                            if (sb.isNotEmpty()) sb.append("\n\n")
+                            sb.append(cleaned)
+                        }
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun setPendingAttachment(att: PendingAttachment) {
+        pendingAttachment = att
+        tvAttachName.text = att.name
+        tvAttachSub.text = att.summary
+        if (att.previewThumb != null) {
+            ivAttachThumb.setImageBitmap(att.previewThumb)
+            ivAttachThumb.visibility = View.VISIBLE
+        } else {
+            ivAttachThumb.setImageDrawable(null)
+            ivAttachThumb.visibility = View.GONE
+        }
+        attachPreviewBar.visibility = View.VISIBLE
+        updateActionButtonState()
+    }
+
+    private fun clearPendingAttachment() {
+        pendingAttachment = null
+        attachPreviewBar.visibility = View.GONE
+        updateActionButtonState()
+    }
+
     private fun updateActionButtonState() {
         val hasText = etInput.text.toString().trim().isNotEmpty()
+        val hasAtt = pendingAttachment != null
         val bg = btnAction.background as? GradientDrawable
         when {
             isRecording.get() -> {
                 btnAction.text = "⏹"
                 bg?.setColor(COL_RECORD_RED)
             }
-            hasText -> {
+            hasText || hasAtt -> {
                 btnAction.text = "➤"
                 bg?.setColor(COL_SEND_BG)
             }
@@ -782,7 +1186,7 @@ class SophiaChatActivity : Activity() {
             )
         }
 
-        // Inline photo for /selfie and /img
+        // Inline photo for /selfie, /img, or attached image/PDF
         if (!msg.imageFile.isNullOrBlank()) {
             val imgW = (resources.displayMetrics.widthPixels * 0.68f).toInt()
             val imgH = (imgW * 1.25f).toInt()
@@ -805,6 +1209,32 @@ class SophiaChatActivity : Activity() {
                 bottomMargin = dp(6)
             })
             loadMediaInto(msg.imageFile, iv)
+        }
+
+        // Document badge if a file was attached
+        if (!msg.attachmentName.isNullOrBlank()) {
+            val tvDoc = TextView(this).apply {
+                text = "📄 ${msg.attachmentName}"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(COL_ACCENT)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpF(8f)
+                    setColor(0x330E1621)
+                }
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+            }
+            bubble.addView(
+                tvDoc,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(5)
+                    if (!msg.imageFile.isNullOrBlank()) {
+                        marginStart = dp(6)
+                        marginEnd = dp(6)
+                    }
+                },
+            )
         }
 
         // Voice badge
@@ -933,7 +1363,7 @@ class SophiaChatActivity : Activity() {
         frame.addView(
             btnClose,
             FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(24)
+                topMargin = dp(36)
                 marginEnd = dp(18)
             },
         )
@@ -1025,6 +1455,34 @@ class SophiaChatActivity : Activity() {
         }
     }
 
+    private fun pollNewMessages() {
+        val lastId = messages.filter { it.id > 0 }.maxOfOrNull { it.id } ?: 0L
+        netPool.execute {
+            runCatching {
+                val conn = URL("$HUB_BASE/api/local_chat/messages?after_id=$lastId").openConnection() as HttpURLConnection
+                conn.connectTimeout = 2500
+                conn.readTimeout = 3500
+                if (conn.responseCode != 200) {
+                    conn.disconnect()
+                    return@runCatching
+                }
+                val body = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val arr = JSONObject(body).optJSONArray("messages") ?: return@runCatching
+                if (arr.length() == 0) return@runCatching
+                val fresh = mutableListOf<ChatMsg>()
+                for (i in 0 until arr.length()) {
+                    fresh.add(parseMsg(arr.getJSONObject(i)))
+                }
+                handler.post {
+                    for (m in fresh) {
+                        appendMessageAndRender(m)
+                    }
+                }
+            }
+        }
+    }
+
     private fun parseMsg(o: JSONObject): ChatMsg = ChatMsg(
         id = o.optLong("id", System.currentTimeMillis()),
         role = o.optString("role", "assistant"),
@@ -1032,6 +1490,7 @@ class SophiaChatActivity : Activity() {
         timeStr = o.optString("time_str", SimpleDateFormat("HH:mm", Locale.US).format(Date())),
         dateStr = o.optString("date_str", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())),
         imageFile = o.optString("image_file", "").ifBlank { null },
+        attachmentName = o.optString("attachment_name", "").ifBlank { null },
         replyToId = if (o.has("reply_to_id") && !o.isNull("reply_to_id")) o.optLong("reply_to_id") else null,
         replyPreview = o.optString("reply_preview", "").ifBlank { null },
         isVoice = o.optBoolean("is_voice", false),
@@ -1040,15 +1499,24 @@ class SophiaChatActivity : Activity() {
 
     private fun sendMessageText(rawText: String, isVoice: Boolean) {
         val text = rawText.trim()
-        if (text.isEmpty() || isSending) return
+        val att = pendingAttachment
+        if ((text.isEmpty() && att == null) || isSending) return
 
         val repId = replyToId
         val repPrev = replyPreviewText
         clearReply()
+        clearPendingAttachment()
 
-        val isSelfie = text == "/selfie" || text.startsWith("/selfie ")
-        val isImg = text.startsWith("/img ") || text.startsWith("/draw ")
-        val isClear = text.equals("/clear", ignoreCase = true)
+        val isSelfie = att == null && (text == "/selfie" || text.startsWith("/selfie "))
+        val isImg = att == null && (text.startsWith("/img ") || text.startsWith("/draw "))
+        val isClear = att == null && text.equals("/clear", ignoreCase = true)
+
+        val displayOutText = if (text.isEmpty() && att != null) {
+            if (att.documentText != null) "Проанализируй и кратко суммаризируй: ${att.name}"
+            else "Посмотри на это изображение"
+        } else {
+            text
+        }
 
         // Optimistic outgoing bubble (except /clear)
         val tempId = -System.currentTimeMillis()
@@ -1059,10 +1527,11 @@ class SophiaChatActivity : Activity() {
                 ChatMsg(
                     id = tempId,
                     role = "user",
-                    text = text,
+                    text = displayOutText,
                     timeStr = nowTime,
                     dateStr = nowDate,
                     imageFile = null,
+                    attachmentName = att?.name,
                     replyToId = repId,
                     replyPreview = repPrev,
                     isVoice = isVoice,
@@ -1076,6 +1545,8 @@ class SophiaChatActivity : Activity() {
             when {
                 isSelfie -> "Делаю селфи на NPU"
                 isImg -> "Генерирую картинку на NPU"
+                att?.imageB64 != null -> "Изучаю изображение (Vision)"
+                att?.documentText != null -> "Читаю документ"
                 else -> "София печатает"
             },
         )
@@ -1087,11 +1558,16 @@ class SophiaChatActivity : Activity() {
                     put("is_voice", isVoice)
                     if (repId != null) put("reply_to_id", repId)
                     if (!repPrev.isNullOrBlank()) put("reply_preview", repPrev)
+                    if (att != null) {
+                        put("attachment_name", att.name)
+                        if (att.imageB64 != null) put("image_b64", att.imageB64)
+                        if (att.documentText != null) put("document_text", att.documentText)
+                    }
                 }
                 val conn = URL("$HUB_BASE/api/local_chat/send").openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 5000
-                conn.readTimeout = if (isSelfie || isImg) 180_000 else 130_000
+                conn.readTimeout = if (isSelfie || isImg || att != null) 180_000 else 130_000
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.doOutput = true
                 conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -1116,12 +1592,17 @@ class SophiaChatActivity : Activity() {
                         return@post
                     }
 
-                    // Replace optimistic tempId with persisted server ID
+                    // Replace optimistic tempId with persisted server message (including saved imageFile thumbnail!)
                     if (realUser != null) {
                         val idx = messages.indexOfFirst { it.id == tempId }
                         if (idx >= 0) {
+                            val hadImgUpgrade = messages[idx].imageFile == null && realUser.imageFile != null
                             messages[idx] = realUser
-                            chatList.findViewWithTag<View>(tempId)?.tag = realUser.id
+                            if (hadImgUpgrade) {
+                                renderAllMessages()
+                            } else {
+                                chatList.findViewWithTag<View>(tempId)?.tag = realUser.id
+                            }
                         }
                     }
 
@@ -1144,6 +1625,7 @@ class SophiaChatActivity : Activity() {
                             timeStr = SimpleDateFormat("HH:mm", Locale.US).format(Date()),
                             dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
                             imageFile = null,
+                            attachmentName = null,
                             replyToId = null,
                             replyPreview = null,
                             isVoice = false,
@@ -1437,6 +1919,7 @@ class SophiaChatActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        activityActive = false
         cancelVoiceRecording()
         stopTtsPlayback()
         handler.removeCallbacksAndMessages(null)

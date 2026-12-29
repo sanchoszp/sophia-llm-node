@@ -1,4 +1,5 @@
 use crate::state::{atomic_write_json, AppState, ForegroundLlmGuard};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -6,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 const MAX_LOCAL_MESSAGES: usize = 500;
+const MAX_DOC_TEXT_CHARS: usize = 24_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalChatMessage {
@@ -17,6 +19,8 @@ pub struct LocalChatMessage {
     pub date_str: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,11 +73,13 @@ impl LocalChatStore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn push_message(
         &mut self,
         role: &str,
         text: String,
         image_file: Option<String>,
+        attachment_name: Option<String>,
         reply_to_id: Option<u64>,
         reply_preview: Option<String>,
         is_voice: bool,
@@ -91,6 +97,7 @@ impl LocalChatStore {
             time_str: now.format("%H:%M").to_string(),
             date_str: now.format("%Y-%m-%d").to_string(),
             image_file,
+            attachment_name,
             reply_to_id,
             reply_preview,
             is_voice,
@@ -127,7 +134,8 @@ impl LocalChatStore {
             return;
         }
         let start = state_turns.len().saturating_sub(30);
-        let mut base_ts = chrono::Local::now().timestamp_millis() - ((state_turns.len() - start) as i64 * 60_000);
+        let mut base_ts =
+            chrono::Local::now().timestamp_millis() - ((state_turns.len() - start) as i64 * 60_000);
         for t in &state_turns[start..] {
             let role = if t.role == "user" { "user" } else { "assistant" };
             let (date_str, time_str) = split_turn_time(&t.time);
@@ -141,6 +149,7 @@ impl LocalChatStore {
                 time_str,
                 date_str,
                 image_file: None,
+                attachment_name: None,
                 reply_to_id: None,
                 reply_preview: None,
                 is_voice: false,
@@ -152,13 +161,46 @@ impl LocalChatStore {
     }
 }
 
+/// Mirror a live Telegram message (user prompt, Sophia reply, or photo) into the local messenger store.
+pub fn mirror_telegram_message(role: &str, text: &str, image_file: Option<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() && image_file.is_none() {
+        return;
+    }
+    let mut store = LocalChatStore::load();
+    // Avoid immediate duplicate if the last message has the same role and text within 5 seconds
+    if let Some(last) = store.messages.last() {
+        let now_ms = chrono::Local::now().timestamp_millis();
+        if last.role == role
+            && last.text == trimmed
+            && last.image_file == image_file
+            && (now_ms - last.timestamp_ms).abs() < 5_000
+        {
+            return;
+        }
+    }
+    store.push_message(
+        role,
+        trimmed.to_string(),
+        image_file,
+        None,
+        None,
+        None,
+        false,
+        "telegram",
+    );
+}
+
 fn split_turn_time(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
     if let Some((d, t)) = trimmed.split_once(' ') {
         return (d.to_string(), t.chars().take(5).collect());
     }
     let now = chrono::Local::now();
-    (now.format("%Y-%m-%d").to_string(), now.format("%H:%M").to_string())
+    (
+        now.format("%Y-%m-%d").to_string(),
+        now.format("%H:%M").to_string(),
+    )
 }
 
 pub fn sanitize_media_filename(name: &str) -> Option<String> {
@@ -214,6 +256,7 @@ pub fn read_media_file(name: &str) -> Option<(&'static str, Vec<u8>)> {
 
 #[derive(Debug, Deserialize)]
 pub struct LocalChatSendReq {
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub reply_to_id: Option<u64>,
@@ -221,21 +264,43 @@ pub struct LocalChatSendReq {
     pub reply_preview: Option<String>,
     #[serde(default)]
     pub is_voice: bool,
+    #[serde(default)]
+    pub image_b64: Option<String>,
+    #[serde(default)]
+    pub attachment_name: Option<String>,
+    #[serde(default)]
+    pub document_text: Option<String>,
 }
 
-pub async fn get_messages_json(state: &Arc<AppState>, limit: usize) -> Value {
+pub async fn get_messages_json(
+    state: &Arc<AppState>,
+    limit: usize,
+    after_id: Option<u64>,
+) -> Value {
     let mut store = LocalChatStore::load();
     if store.messages.is_empty() {
         let hist = state.chat_history.read().await;
         store.seed_from_chat_history_if_empty(&hist.turns);
     }
-    let lim = limit.clamp(1, MAX_LOCAL_MESSAGES);
-    let start = store.messages.len().saturating_sub(lim);
-    let slice = &store.messages[start..];
+
+    let msgs: Vec<LocalChatMessage> = if let Some(aid) = after_id {
+        store
+            .messages
+            .iter()
+            .filter(|m| m.id > aid)
+            .cloned()
+            .collect()
+    } else {
+        let lim = limit.clamp(1, MAX_LOCAL_MESSAGES);
+        let start = store.messages.len().saturating_sub(lim);
+        store.messages[start..].to_vec()
+    };
 
     let cfg = state.config.read().await.clone();
     let mood = state.relationship.read().await.mood.clone();
-    let activity = crate::state::activity_label_ru(&state.living_core.read().await.current_routine).to_string();
+    let activity =
+        crate::state::activity_label_ru(&state.living_core.read().await.current_routine)
+            .to_string();
     let model = if cfg.gallery_llm_model.trim().is_empty() {
         "local-llm".to_string()
     } else {
@@ -244,7 +309,7 @@ pub async fn get_messages_json(state: &Arc<AppState>, limit: usize) -> Value {
 
     json!({
         "ok": true,
-        "messages": slice,
+        "messages": msgs,
         "sophia_status": {
             "online": true,
             "mood": mood,
@@ -258,8 +323,19 @@ pub async fn get_messages_json(state: &Arc<AppState>, limit: usize) -> Value {
 }
 
 pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
-    let trimmed = req.text.trim();
-    if trimmed.is_empty() {
+    let raw_trimmed = req.text.trim();
+    let has_img = req
+        .image_b64
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_doc = req
+        .document_text
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    if raw_trimmed.is_empty() && !has_img && !has_doc {
         return json!({ "ok": false, "error": "Пустое сообщение" });
     }
 
@@ -274,11 +350,12 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 
     // Command: /clear
-    if trimmed.eq_ignore_ascii_case("/clear") {
+    if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/clear") {
         store.clear();
         let sys_msg = store.push_message(
             "system",
             "Лента локального чата очищена (долговременная память Софии сохранена).".to_string(),
+            None,
             None,
             None,
             None,
@@ -292,10 +369,50 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         });
     }
 
+    // Optional incoming image attachment -> decode & persist to local_chat_media/
+    let mut saved_user_image: Option<String> = None;
+    let mut clean_image_b64: Option<String> = None;
+    if let Some(ref b64_raw) = req.image_b64 {
+        let stripped = b64_raw
+            .trim()
+            .strip_prefix("data:image/jpeg;base64,")
+            .or_else(|| b64_raw.trim().strip_prefix("data:image/png;base64,"))
+            .or_else(|| b64_raw.trim().strip_prefix("data:image/webp;base64,"))
+            .unwrap_or(b64_raw.trim());
+        if !stripped.is_empty() {
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(stripped) {
+                if let Ok(fname) = save_media_bytes("att", &bytes) {
+                    saved_user_image = Some(fname);
+                }
+                clean_image_b64 = Some(stripped.to_string());
+            }
+        }
+    }
+
+    let att_name = req
+        .attachment_name
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let display_text = if raw_trimmed.is_empty() {
+        if has_doc {
+            format!(
+                "Проанализируй и кратко суммаризируй: {}",
+                att_name.as_deref().unwrap_or("документ")
+            )
+        } else {
+            "Посмотри на это изображение".to_string()
+        }
+    } else {
+        raw_trimmed.to_string()
+    };
+
     let user_msg = store.push_message(
         "user",
-        trimmed.to_string(),
-        None,
+        display_text.clone(),
+        saved_user_image,
+        att_name.clone(),
         req.reply_to_id,
         req.reply_preview.clone(),
         req.is_voice,
@@ -305,7 +422,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     let cfg = state.config.read().await.clone();
 
     // Command: /status
-    if trimmed.eq_ignore_ascii_case("/status") {
+    if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/status") {
         let mood = state.relationship.read().await.mood.clone();
         let mem_cnt = state.memory.read().await.facts.len();
         let llm_url = if cfg.gallery_llm_url.trim().is_empty() {
@@ -323,7 +440,16 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
             if crate::silero_onnx::is_available() { "готов" } else { "нет модели" },
             mem_cnt,
         );
-        let assistant_msg = store.push_message("assistant", status_text, None, Some(user_msg.id), None, false, "local");
+        let assistant_msg = store.push_message(
+            "assistant",
+            status_text,
+            None,
+            None,
+            Some(user_msg.id),
+            None,
+            false,
+            "local",
+        );
         return json!({
             "ok": true,
             "user_message": user_msg,
@@ -332,8 +458,12 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 
     // Command: /selfie [desc]
-    if trimmed == "/selfie" || trimmed.starts_with("/selfie ") {
-        let desc = trimmed.strip_prefix("/selfie").unwrap_or("").trim().to_string();
+    if !has_img && !has_doc && (raw_trimmed == "/selfie" || raw_trimmed.starts_with("/selfie ")) {
+        let desc = raw_trimmed
+            .strip_prefix("/selfie")
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let model_name = if cfg.nightmare_model.trim().is_empty() {
             "absolutereality"
         } else {
@@ -351,6 +481,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                         "assistant",
                         cap,
                         Some(filename),
+                        None,
                         Some(user_msg.id),
                         None,
                         false,
@@ -370,6 +501,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                         "assistant",
                         format!("Не удалось сохранить селфи: {}", e),
                         None,
+                        None,
                         Some(user_msg.id),
                         None,
                         false,
@@ -387,6 +519,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                     "assistant",
                     format!("Не получилось сделать селфи: {}", e),
                     None,
+                    None,
                     Some(user_msg.id),
                     None,
                     false,
@@ -402,10 +535,13 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 
     // Command: /img <desc> or /draw <desc>
-    if trimmed.starts_with("/img ") || trimmed.starts_with("/draw ") {
-        let desc = trimmed
+    if !has_img
+        && !has_doc
+        && (raw_trimmed.starts_with("/img ") || raw_trimmed.starts_with("/draw "))
+    {
+        let desc = raw_trimmed
             .strip_prefix("/img ")
-            .or_else(|| trimmed.strip_prefix("/draw "))
+            .or_else(|| raw_trimmed.strip_prefix("/draw "))
             .unwrap_or("")
             .trim()
             .to_string();
@@ -416,6 +552,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                         "assistant",
                         format!("🎨 {}", desc),
                         Some(filename),
+                        None,
                         Some(user_msg.id),
                         None,
                         false,
@@ -431,6 +568,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                     let assistant_msg = store.push_message(
                         "assistant",
                         format!("Не удалось сохранить картинку: {}", e),
+                        None,
                         None,
                         Some(user_msg.id),
                         None,
@@ -449,6 +587,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                     "assistant",
                     format!("Не получилось сгенерировать картинку: {}", e),
                     None,
+                    None,
                     Some(user_msg.id),
                     None,
                     false,
@@ -463,20 +602,20 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         }
     }
 
-    // Normal conversation turn: update Sophia's living state + shared chat history
+    // Normal conversation / attachment turn: update Sophia's living state + shared chat history
     let mood_now = {
         let mut rel = state.relationship.write().await;
-        rel.on_user_message(trimmed, false);
+        rel.on_user_message(&display_text, has_img);
         {
             let mut lc = state.living_core.write().await;
             let mut kg = state.knowledge_graph.write().await;
-            lc.on_user_message(trimmed, false, &mut kg);
+            lc.on_user_message(&display_text, has_img, &mut kg);
         }
         rel.mood.clone()
     };
     {
         let mut eps = state.episodes.write().await;
-        eps.maybe_capture_heuristic(trimmed, false, &mood_now, "local_chat");
+        eps.maybe_capture_heuristic(&display_text, has_img, &mood_now, "local_chat");
     }
 
     let mem_block = state.memory.read().await.as_prompt_block();
@@ -492,7 +631,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         cfg.system_prompt.clone()
     };
     let sys_prompt = format!(
-        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Отвечай естественно, живо и по делу.{}{}{}{}{}{}",
+        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}",
         base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block
     );
 
@@ -507,25 +646,51 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         }
     }
 
-    let effective_user_text = if let Some(ref prev) = req.reply_preview {
+    let mut effective_user_text = String::new();
+    if let Some(ref prev) = req.reply_preview {
         let p = prev.trim();
         if !p.is_empty() {
-            format!("[В ответ на сообщение: «{}»]\n{}", p, trimmed)
-        } else {
-            trimmed.to_string()
+            effective_user_text.push_str(&format!("[В ответ на сообщение: «{}»]\n", p));
         }
+    }
+    if let Some(ref doc_raw) = req.document_text {
+        let doc_trimmed: String = doc_raw.trim().chars().take(MAX_DOC_TEXT_CHARS).collect();
+        if !doc_trimmed.is_empty() {
+            let doc_label = att_name.as_deref().unwrap_or("документ");
+            effective_user_text.push_str(&format!(
+                "[Прикреплённый файл: {}]\n---\n{}\n---\n\n",
+                doc_label, doc_trimmed
+            ));
+        }
+    }
+    effective_user_text.push_str(&display_text);
+
+    if let Some(ref b64) = clean_image_b64 {
+        let data_url = format!("data:image/jpeg;base64,{}", b64);
+        messages.push(json!({
+            "role": "user",
+            "content": [
+                { "type": "image_url", "image_url": { "url": data_url } },
+                { "type": "text", "text": effective_user_text }
+            ]
+        }));
     } else {
-        trimmed.to_string()
-    };
-    messages.push(json!({ "role": "user", "content": effective_user_text }));
+        messages.push(json!({ "role": "user", "content": effective_user_text }));
+    }
 
     // Save user turn to shared chat_history
     {
         let mut hist = state.chat_history.write().await;
-        hist.add_turn("user", trimmed.to_string());
+        let hist_entry = if let Some(ref name) = att_name {
+            format!("[Файл: {}] {}", name, display_text)
+        } else {
+            display_text.clone()
+        };
+        hist.add_turn("user", hist_entry);
     }
 
-    let reply_res = call_local_llm(&state, &cfg, messages).await;
+    let max_tok = if has_doc || has_img { 1024 } else { 512 };
+    let reply_res = call_local_llm(&state, &cfg, messages, max_tok).await;
     match reply_res {
         Ok(reply_text) => {
             {
@@ -535,6 +700,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
             let assistant_msg = store.push_message(
                 "assistant",
                 reply_text,
+                None,
                 None,
                 None,
                 None,
@@ -555,6 +721,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                 None,
                 None,
                 None,
+                None,
                 false,
                 "local",
             );
@@ -572,6 +739,7 @@ async fn call_local_llm(
     state: &Arc<AppState>,
     cfg: &crate::config::AppConfig,
     messages: Vec<Value>,
+    max_tokens: u32,
 ) -> Result<String, String> {
     let raw_url = cfg.gallery_llm_url.trim().trim_end_matches('/');
     let base = if raw_url.is_empty() {
@@ -591,9 +759,9 @@ async fn call_local_llm(
     let mut body = json!({
         "model": model,
         "messages": messages,
-        "temperature": 0.78,
+        "temperature": 0.72,
         "top_p": 0.90,
-        "max_tokens": 512,
+        "max_tokens": max_tokens,
         "stream": false,
         "enable_thinking": false,
         "thinking_budget": 0,
@@ -606,7 +774,7 @@ async fn call_local_llm(
         state
             .http_lan
             .post(&url)
-            .timeout(std::time::Duration::from_secs(120)),
+            .timeout(std::time::Duration::from_secs(150)),
         &cfg.gallery_llm_api_key,
     )
     .json(&body)

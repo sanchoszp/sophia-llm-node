@@ -127,7 +127,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tuya/cycles/:id/flip", post(api_tuya_flip_cycle))
         .route("/api/local_chat/messages", get(api_local_chat_messages))
         .route("/api/local_chat/messages/:id", delete(api_local_chat_delete))
-        .route("/api/local_chat/send", post(api_local_chat_send))
+        .route("/api/local_chat/send", post(api_local_chat_send).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/local_chat/media/:name", get(api_local_chat_media))
         .route("/api/local_chat/voice", post(api_local_chat_voice).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/local_chat/tts", post(api_local_chat_tts))
@@ -2698,13 +2698,14 @@ async fn api_agi_status(State(state): State<Arc<AppState>>) -> Json<Value> {
 #[derive(Deserialize)]
 struct LocalChatQuery {
     limit: Option<usize>,
+    after_id: Option<u64>,
 }
 
 async fn api_local_chat_messages(
     State(state): State<Arc<AppState>>,
     Query(q): Query<LocalChatQuery>,
 ) -> Json<Value> {
-    Json(crate::local_chat::get_messages_json(&state, q.limit.unwrap_or(100)).await)
+    Json(crate::local_chat::get_messages_json(&state, q.limit.unwrap_or(100), q.after_id).await)
 }
 
 async fn api_local_chat_delete(Path(id): Path<u64>) -> Json<Value> {

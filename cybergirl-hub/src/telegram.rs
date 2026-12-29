@@ -423,6 +423,9 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                                     } else {
                                         format!("✨ {}", desc)
                                     };
+                                    if let Ok(fname) = crate::local_chat::save_media_bytes("selfie", &img) {
+                                        crate::local_chat::mirror_telegram_message("assistant", &cap, Some(fname));
+                                    }
                                     let _ = send_telegram_photo(&cli, &tok, chat_id, img, &cap).await;
                                     st_c.push_log("info", format!("[Nightmare] Селфи отправлено в Telegram ({})", model_name)).await;
                                 }
@@ -449,6 +452,9 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                         tokio::spawn(async move {
                             match crate::nightmare::generate_image(&cfg_snap, &desc, false).await {
                                 Ok(img) => {
+                                    if let Ok(fname) = crate::local_chat::save_media_bytes("img", &img) {
+                                        crate::local_chat::mirror_telegram_message("assistant", &desc, Some(fname));
+                                    }
                                     let _ = send_telegram_photo(&cli, &tok, chat_id, img, &desc).await;
                                     st_c.push_log("info", format!("[Nightmare] Картинка отправлена в Telegram: {}", desc)).await;
                                 }
@@ -2319,6 +2325,11 @@ stderr:
                 state.record_user_interaction().await;
                 state.push_log("user", format!("TG: {}", log_preview)).await;
                 {
+                    let mut ch = state.chat_history.write().await;
+                    ch.add_turn("user", log_preview.clone());
+                }
+                crate::local_chat::mirror_telegram_message("user", &log_preview, None);
+                {
                     let c_ty = client.clone();
                     let t_ty = token.clone();
                     tokio::spawn(async move {
@@ -2348,6 +2359,11 @@ stderr:
                             };
                             // v53.177 + v53.188: Zero artificial sleep; skip re-sending if already live-streamed via SSE
                             state.push_log("ai", format!("TG: {}", clean_reply.trim())).await;
+                            {
+                                let mut ch = state.chat_history.write().await;
+                                ch.add_turn("assistant", clean_reply.trim().to_string());
+                            }
+                            crate::local_chat::mirror_telegram_message("assistant", clean_reply.trim(), None);
                             if !already_streamed {
                                 if chunks.len() > 1 {
                                     for (idx, part) in chunks.iter().enumerate() {
