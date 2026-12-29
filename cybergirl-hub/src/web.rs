@@ -68,6 +68,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/gallery/unload", post(api_gallery_unload))
         .route("/api/bg_llm/health", get(api_bg_llm_health))
         .route("/api/silero/health", get(api_silero_health))
+        .route("/api/supertonic/health", get(api_supertonic_health))
         .route("/api/stt/health", get(api_stt_health))
         .route("/api/nightmare/test", get(api_nightmare_test))
         .route("/api/llmhub_video/test", get(api_llmhub_video_test))
@@ -506,6 +507,13 @@ async fn api_stt_health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "mode": if has_key { "gemini-flash-fallback" } else { "missing" },
         "error": if has_key { "v2_ctc.int8.onnx не найден — работает резервный Gemini Flash STT" } else { "Положи v2_ctc.int8.onnx рядом с cybergirl-hub.exe или задай GEMINI_API_KEY" }
     }))
+}
+
+async fn api_supertonic_health() -> Json<Value> {
+    let v = tokio::task::spawn_blocking(crate::supertonic_onnx::health_json)
+        .await
+        .unwrap_or_else(|e| json!({ "ok": false, "error": format!("join error: {}", e) }));
+    Json(v)
 }
 
 async fn api_silero_health(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -2760,7 +2768,18 @@ async fn api_local_chat_tts(
     }
     let speaker = {
         let cfg = state.config.read().await;
-        if cfg.silero_speaker.trim().is_empty() {
+        crate::supertonic_onnx::set_runtime_defaults(
+            &cfg.supertonic_voice,
+            cfg.supertonic_steps,
+            cfg.supertonic_speed,
+        );
+        if crate::supertonic_onnx::is_available() {
+            if cfg.supertonic_voice.trim().is_empty() {
+                "F1".to_string()
+            } else {
+                cfg.supertonic_voice.trim().to_string()
+            }
+        } else if cfg.silero_speaker.trim().is_empty() {
             "xenia".to_string()
         } else {
             cfg.silero_speaker.trim().to_string()

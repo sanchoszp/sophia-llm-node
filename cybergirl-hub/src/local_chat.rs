@@ -316,6 +316,7 @@ pub async fn get_messages_json(
             "activity": activity,
             "model": model,
             "tts_ready": crate::silero_onnx::is_available(),
+            "tts_engine": crate::silero_onnx::active_engine_name(),
             "stt_ready": crate::gigaam_stt::is_available(),
             "sd_model": if cfg.nightmare_model.trim().is_empty() { "absolutereality" } else { cfg.nightmare_model.trim() },
         }
@@ -437,7 +438,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
             if cfg.gallery_llm_model.trim().is_empty() { "default" } else { cfg.gallery_llm_model.trim() },
             if cfg.nightmare_model.trim().is_empty() { "absolutereality" } else { cfg.nightmare_model.trim() },
             if crate::gigaam_stt::is_available() { "готов" } else { "нет модели" },
-            if crate::silero_onnx::is_available() { "готов" } else { "нет модели" },
+            match crate::silero_onnx::active_engine_name() { "supertonic-3" => "Supertonic 3 (Sarah)", "silero-v5" => "Silero v5", _ => "нет модели" },
             mem_cnt,
         );
         let assistant_msg = store.push_message(

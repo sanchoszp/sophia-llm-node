@@ -25,6 +25,7 @@ mod gigaam_stt;
 mod local_chat;
 mod local_voice;
 mod silero_onnx;
+mod supertonic_onnx;
 mod web_tools;
 mod tuya;
 mod tuya_local;
@@ -96,6 +97,7 @@ async fn main() {
             c.vitals_api_token = config::generate_vitals_token();
             let _ = c.save();
         }
+        supertonic_onnx::set_runtime_defaults(&c.supertonic_voice, c.supertonic_steps, c.supertonic_speed);
         (c.bind_addr.clone(), c.vitals_bind_addr.clone(), c.gallery_llm_url.clone())
     };
     state.music.set_phone_url(init_phone_url).await;

@@ -102,6 +102,12 @@ pub struct AppConfig {
     pub silero_tts_url: String,
     #[serde(default = "default_silero_speaker")]
     pub silero_speaker: String,
+    #[serde(default = "default_supertonic_voice")]
+    pub supertonic_voice: String,
+    #[serde(default = "default_supertonic_steps")]
+    pub supertonic_steps: u32,
+    #[serde(default = "default_supertonic_speed")]
+    pub supertonic_speed: f32,
     // Auto-memory & Proactive Companion
     #[serde(default = "default_true")]
     pub auto_memory_enabled: bool,
@@ -274,6 +280,9 @@ fn default_voice_provider() -> String { "gemini".to_string() }
 fn default_tts_provider() -> String { "gemini".to_string() }
 fn default_silero_tts_url() -> String { "http://127.0.0.1:8788".to_string() }
 fn default_silero_speaker() -> String { "xenia".to_string() }
+fn default_supertonic_voice() -> String { "F1".to_string() }
+fn default_supertonic_steps() -> u32 { 5 }
+fn default_supertonic_speed() -> f32 { 1.05 }
 fn default_tg_channel() -> String { "eyes_everywhere_ua".to_string() }
 fn default_tg_channel_region() -> String { "Запоріжжя, Запорізька область".to_string() }
 fn default_tg_channel_llm_mode() -> String { "auto".to_string() }
@@ -362,6 +371,9 @@ impl Default for AppConfig {
             tts_provider: default_tts_provider(),
             silero_tts_url: default_silero_tts_url(),
             silero_speaker: default_silero_speaker(),
+            supertonic_voice: default_supertonic_voice(),
+            supertonic_steps: default_supertonic_steps(),
+            supertonic_speed: default_supertonic_speed(),
             auto_memory_enabled: true,
             auto_memory_model: default_auto_memory_model(),
             proactive_morning_enabled: true,

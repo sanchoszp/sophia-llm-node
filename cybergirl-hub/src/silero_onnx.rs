@@ -509,7 +509,7 @@ fn get_engine() -> Result<&'static SileroEngine, String> {
     }
 }
 
-pub fn is_available() -> bool {
+fn silero_files_available() -> bool {
     find_file(&["silero_v5_ru_tts.onnx"]).is_some()
         && find_file(&[
             #[cfg(windows)]
@@ -520,10 +520,32 @@ pub fn is_available() -> bool {
         .is_some()
 }
 
+pub fn active_engine_name() -> &'static str {
+    if crate::supertonic_onnx::is_available() {
+        "supertonic-3"
+    } else if silero_files_available() {
+        "silero-v5"
+    } else {
+        "none"
+    }
+}
+
+pub fn is_available() -> bool {
+    crate::supertonic_onnx::is_available() || silero_files_available()
+}
+
 pub fn health_json() -> serde_json::Value {
+    if crate::supertonic_onnx::is_available() {
+        let mut v = crate::supertonic_onnx::health_json();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("silero_fallback".to_string(), serde_json::json!(silero_files_available()));
+        }
+        return v;
+    }
     match get_engine() {
         Ok(eng) => serde_json::json!({
             "ok": true,
+            "engine": "silero-v5",
             "mode": "native-onnx",
             "model": eng.model_path,
             "dll": eng.dll_path,
@@ -533,6 +555,7 @@ pub fn health_json() -> serde_json::Value {
         }),
         Err(e) => serde_json::json!({
             "ok": false,
+            "engine": "none",
             "mode": "native-onnx",
             "error": e
         }),
@@ -853,6 +876,17 @@ impl SileroEngine {
 
 /// Synthesize Russian text into 24 kHz mono 16-bit signed LE PCM bytes (for Telegram OGG/Opus & EDTalk).
 pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
+    if crate::supertonic_onnx::is_available() {
+        match crate::supertonic_onnx::synthesize_pcm24k(text, speaker) {
+            Ok(pcm) => return Ok(pcm),
+            Err(e) => {
+                warn!("[Supertonic 3 ONNX] synthesis failed ({}), falling back to Silero v5", e);
+                if !silero_files_available() {
+                    return Err(e);
+                }
+            }
+        }
+    }
     let eng = get_engine()?;
     let cleaned = expand_numbers_and_clean(text);
     let chunks = split_chunks(&cleaned, 200);
