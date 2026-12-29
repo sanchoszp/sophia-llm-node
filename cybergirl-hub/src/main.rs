@@ -22,6 +22,7 @@ mod memory_auto;
 mod proactive;
 mod relationship;
 mod gigaam_stt;
+mod local_chat;
 mod local_voice;
 mod silero_onnx;
 mod web_tools;

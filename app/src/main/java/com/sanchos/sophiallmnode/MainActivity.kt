@@ -82,11 +82,15 @@ class MainActivity : Activity() {
         val btnScreen = makeButton("Sophia Screen", "#7C3AED") {
             startActivity(Intent(this, SophiaScreenActivity::class.java))
         }
-        val btnDash = makeButton("Dashboard :8787", "#0F766E") {
+        val btnChat = makeButton("💬 Чат", "#2563EB") {
+            startActivity(Intent(this, SophiaChatActivity::class.java))
+        }
+        val btnDash = makeButton(":8787", "#0F766E") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8787"))) }
         }
-        sophiaRow.addView(btnScreen, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 10 })
-        sophiaRow.addView(btnDash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sophiaRow.addView(btnScreen, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = 8 })
+        sophiaRow.addView(btnChat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+        sophiaRow.addView(btnDash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
 
         // Service controls
         val btnRow = LinearLayout(this).apply {

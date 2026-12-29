@@ -275,6 +275,9 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         btnCam = makeHudBtn("📷 Кам", "#475569") {
             toggleFrontCamera()
         }
+        val bChat = makeHudBtn("💬 Чат", "#2563EB") {
+            startActivity(Intent(this, SophiaChatActivity::class.java))
+        }
         val bPanel = makeHudBtn("⚡ Панель", "#7C3AED") {
             toggleQuickPanel()
         }
@@ -287,7 +290,7 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8787"))) }
         }
         val bBack = makeHudBtn("←", "#334155") { finish() }
-        listOf(btnVoice, btnCam, bPanel, bNight, bWeb, bBack).forEach { b ->
+        listOf(btnVoice, bChat, btnCam, bPanel, bNight, bWeb, bBack).forEach { b ->
             controlsBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 8
             })

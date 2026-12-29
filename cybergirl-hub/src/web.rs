@@ -125,6 +125,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tuya/cycles/:id", delete(api_tuya_delete_cycle))
         .route("/api/tuya/cycles/:id/toggle", post(api_tuya_toggle_cycle))
         .route("/api/tuya/cycles/:id/flip", post(api_tuya_flip_cycle))
+        .route("/api/local_chat/messages", get(api_local_chat_messages))
+        .route("/api/local_chat/messages/:id", delete(api_local_chat_delete))
+        .route("/api/local_chat/send", post(api_local_chat_send))
+        .route("/api/local_chat/media/:name", get(api_local_chat_media))
+        .route("/api/local_chat/voice", post(api_local_chat_voice).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
+        .route("/api/local_chat/tts", post(api_local_chat_tts))
         .with_state(state)
 }
 
@@ -2687,4 +2693,86 @@ async fn api_agi_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "playbooks": playbooks,
         "sandbox_url": sandbox_url,
     }))
+}
+
+#[derive(Deserialize)]
+struct LocalChatQuery {
+    limit: Option<usize>,
+}
+
+async fn api_local_chat_messages(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<LocalChatQuery>,
+) -> Json<Value> {
+    Json(crate::local_chat::get_messages_json(&state, q.limit.unwrap_or(100)).await)
+}
+
+async fn api_local_chat_delete(Path(id): Path<u64>) -> Json<Value> {
+    let mut store = crate::local_chat::LocalChatStore::load();
+    let deleted = store.delete_message(id);
+    Json(json!({ "ok": deleted, "id": id }))
+}
+
+async fn api_local_chat_send(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<crate::local_chat::LocalChatSendReq>,
+) -> Json<Value> {
+    Json(crate::local_chat::handle_send(state, req).await)
+}
+
+async fn api_local_chat_media(Path(name): Path<String>) -> impl IntoResponse {
+    match crate::local_chat::read_media_file(&name) {
+        Some((mime, bytes)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "public, max-age=604800")],
+            bytes,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+async fn api_local_chat_voice(body: Bytes) -> Json<Value> {
+    if body.len() < 1600 {
+        return Json(json!({ "ok": false, "error": "Запись слишком короткая" }));
+    }
+    let raw = body.to_vec();
+    match tokio::task::spawn_blocking(move || crate::gigaam_stt::transcribe_pcm16k(&raw)).await {
+        Ok(Ok(transcript)) => Json(json!({ "ok": true, "transcript": transcript.trim() })),
+        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
+        Err(e) => Json(json!({ "ok": false, "error": format!("stt task join: {}", e) })),
+    }
+}
+
+#[derive(Deserialize)]
+struct LocalChatTtsReq {
+    text: String,
+}
+
+async fn api_local_chat_tts(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LocalChatTtsReq>,
+) -> impl IntoResponse {
+    let text = req.text.trim().to_string();
+    if text.is_empty() {
+        return (StatusCode::BAD_REQUEST, "empty text").into_response();
+    }
+    let speaker = {
+        let cfg = state.config.read().await;
+        if cfg.silero_speaker.trim().is_empty() {
+            "xenia".to_string()
+        } else {
+            cfg.silero_speaker.trim().to_string()
+        }
+    };
+    match tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k(&text, &speaker)).await {
+        Ok(Ok(pcm)) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "audio/pcm")],
+            pcm,
+        )
+            .into_response(),
+        Ok(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("tts join: {}", e)).into_response(),
+    }
 }
