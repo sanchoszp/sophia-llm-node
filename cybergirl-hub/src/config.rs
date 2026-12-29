@@ -213,6 +213,12 @@ pub struct AppConfig {
     pub userside_web_password: String,
     #[serde(default)]
     pub userside_notepad_sync: bool,
+    #[serde(default = "default_true")]
+    pub userside_voice_alerts: bool,
+    #[serde(default)]
+    pub pc_bridge_url: String,
+    #[serde(default)]
+    pub pc_bridge_token: String,
     #[serde(default)]
     pub tg_mtproto_api_id: i32,
     #[serde(default)]
@@ -409,6 +415,9 @@ impl Default for AppConfig {
             userside_web_login: String::new(),
             userside_web_password: String::new(),
             userside_notepad_sync: false,
+            userside_voice_alerts: true,
+            pc_bridge_url: String::new(),
+            pc_bridge_token: String::new(),
             tg_mtproto_api_id: 0,
             tg_mtproto_api_hash: String::new(),
             watch_together_enabled: false,

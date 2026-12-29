@@ -10,6 +10,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.audiofx.Visualizer
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -99,6 +100,7 @@ class LanApiServer(
   private val voiceLock = Any()
   private val musicLock = Any()
   @Volatile private var musicPlayer: MediaPlayer? = null
+  @Volatile private var musicVisualizer: Visualizer? = null
   @Volatile private var musicVolume: Float = 0.70f
   @Volatile private var musicPaused: Boolean = false
   @Volatile private var voicePlayingCount: Int = 0
@@ -892,6 +894,86 @@ class LanApiServer(
           writeJson(out, 200, "OK", resp, keepAlive)
         }
 
+        method == "GET" && path == "/v1/image/status" -> {
+          writeJson(out, 200, "OK", SdImageEngine.statusJson(ctx).toString(), keepAlive)
+        }
+
+        method == "POST" && path == "/v1/image/download" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val incUp = req?.optBoolean("upscaler", true) ?: true
+          val started = SdImageEngine.startDownloadAsync(incUp)
+          val j = SdImageEngine.statusJson(ctx).put("started", started)
+          writeJson(out, 200, "OK", j.toString(), keepAlive)
+        }
+
+        method == "POST" && path == "/sdapi/v1/unload-checkpoint" -> {
+          SdImageEngine.stopServer()
+          writeJson(out, 200, "OK", JSONObject().put("ok", true).toString(), keepAlive)
+        }
+
+        method == "POST" && (path == "/sdapi/v1/txt2img" || path == "/v1/image/generate") -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+          val prompt = req.optString("prompt", "").trim()
+          val neg = req.optString("negative_prompt", "").trim()
+          val steps = req.optInt("steps", 20)
+          val cfg = req.optDouble("cfg_scale", req.optDouble("cfg", 7.0))
+          val w = req.optInt("width", 512)
+          val h = req.optInt("height", 512)
+          val upscale = req.optBoolean("upscale", true)
+          val seed = req.optLong("seed", -1L)
+          val res = SdImageEngine.generatePngBase64(ctx, prompt, neg, steps, cfg, w, h, upscale, seed)
+          if (res.isSuccess) {
+            val arr = org.json.JSONArray().put(res.getOrThrow())
+            val resp = JSONObject().put("ok", true).put("images", arr)
+            writeJson(out, 200, "OK", resp.toString(), keepAlive)
+          } else {
+            val err = res.exceptionOrNull()?.message ?: "SD generation failed"
+            writeJson(out, 500, "Internal Server Error", JSONObject().put("ok", false).put("error", err).toString(), keepAlive)
+          }
+        }
+
+        method == "POST" && path == "/v1/browser/fetch" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val u = req?.optString("url", "")?.trim().orEmpty()
+          val waitMs = req?.optLong("wait_ms", 2200L) ?: 2200L
+          val resp = WebViewBrowser.fetchText(ctx, u, waitMs)
+          writeJson(out, 200, "OK", resp, keepAlive)
+        }
+
+        method == "POST" && path == "/v1/browser/eval" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val u = req?.optString("url", "")?.trim().orEmpty()
+          val js = req?.optString("js", "document.title").orEmpty()
+          val waitMs = req?.optLong("wait_ms", 2200L) ?: 2200L
+          val resp = WebViewBrowser.evalJs(ctx, u, js, waitMs)
+          writeJson(out, 200, "OK", resp, keepAlive)
+        }
+
+        method == "POST" && path == "/v1/browser/screenshot" -> {
+          val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
+          val u = req?.optString("url", "")?.trim().orEmpty()
+          val waitMs = req?.optLong("wait_ms", 2600L) ?: 2600L
+          val png = WebViewBrowser.screenshotPng(ctx, u, waitMs)
+          if (png != null && png.size > 100) {
+            val headers = buildString {
+              append("HTTP/1.1 200 OK
+")
+              append("Content-Type: image/png
+")
+              append("Content-Length: ${png.size}
+")
+              append("Connection: close
+
+")
+            }
+            out.write(headers.toByteArray(Charsets.US_ASCII))
+            out.write(png)
+            out.flush()
+          } else {
+            writeJson(out, 500, "Internal Server Error", JSONObject().put("ok", false).put("error", "WebView screenshot failed").toString(), keepAlive)
+          }
+        }
+
         else -> {
           writeJson(out, 404, "Not Found", JSONObject().put("error", "not found: $path").toString(), keepAlive)
         }
@@ -1654,6 +1736,9 @@ class LanApiServer(
   private fun stopMusicPlayback() {
     synchronized(musicLock) {
       musicPaused = false
+      runCatching { musicVisualizer?.enabled = false; musicVisualizer?.release() }
+      musicVisualizer = null
+      musicBeatEnergy = 0f
       val mp = musicPlayer
       musicPlayer = null
       if (mp != null) {
@@ -1812,6 +1897,25 @@ class LanApiServer(
         musicVolume = v
         musicPaused = false
         musicPlayer = mp
+        runCatching {
+          val viz = Visualizer(mp.audioSessionId)
+          viz.captureSize = Visualizer.getCaptureSizeRange()[0].coerceAtLeast(128)
+          viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
+              if (waveform == null || waveform.isEmpty()) return
+              var sum = 0.0
+              for (b in waveform) {
+                val centered = (b.toInt() and 0xFF) - 128
+                sum += centered * centered
+              }
+              val rms = kotlin.math.sqrt(sum / waveform.size) / 64.0
+              musicBeatEnergy = (musicBeatEnergy * 0.55f + rms.toFloat().coerceIn(0f, 1f) * 0.45f)
+            }
+            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {}
+          }, Visualizer.getMaxCaptureRate() / 2, true, false)
+          viz.enabled = true
+          musicVisualizer = viz
+        }
         updateMusicGainLocked()
         if (seekMs > 0 && (durMs <= 0 || seekMs < durMs - 1000)) {
           runCatching { mp.seekTo(seekMs) }
@@ -1964,6 +2068,7 @@ class LanApiServer(
   }
 
   companion object {
+    @Volatile var musicBeatEnergy: Float = 0f
     private const val TAG = "GalleryLanApi"
     const val API_VERSION = "v7.4-sophia-node"
     const val DEFAULT_PORT = 8770

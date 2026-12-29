@@ -1222,7 +1222,7 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
     // v53.258: Keep 100% of static instructions at the BEGINNING so local LLM KV-prefix cache
     // (Tarkh / llama.cpp / Gallery) hits the entire rules block (~150 tokens) across consecutive posts.
     let static_prefix = format!(
-        "Фильтр угроз ПВО.\nРегион: {}\nВерни ТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"коротко\",\"summary\":\"1 фраза по-русски\"}}.\nПравила: critical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/мінус; notify=false=реклама/другие области. Не меняй указанный тип цели.",
+        "Фильтр угроз ПВО.\nРегион: {}\nВерни ТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"коротко по-русски\",\"summary\":\"1 фраза строго по-русски для озвучки\"}}.\nПравила: critical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/мінус; notify=false=реклама/другие области. Переводи с украинского все слова и районы (Південний->Южный, Піски->Пески, Балабине->Балабино, Запоріжжя->Запорожье) и расшифровывай аббревиатуры для голоса (БПЛА->беспилотник, КАБ->авиабомба, ППО->ПВО). Не меняй указанный тип цели.",
         truncate_chars(region, 80)
     );
     if ctx_compact.is_empty() {
@@ -1465,6 +1465,83 @@ async fn classify_threat_post(
 /// - "critical" (Red): urgent voice alert + red AiKoder emotion + full PVO animation & red bubble on sophia-pet
 /// - "warning" (Yellow): calm yellow bubble/badge on sophia-pet + log, NO panic voice spam
 /// - "clear" (Green): calm all-clear green bubble + auto-reset of active alert state
+/// Deterministically translates common Ukrainian Zaporizhzhia / air-raid channel terms &
+/// abbreviations into clean spoken Russian so both local Silero v5 RU TTS and cloud Gemini Live
+/// pronounce threat alerts naturally without stumbling on Ukrainian characters or acronyms.
+pub fn normalize_threat_text_ru_tts(input: &str) -> String {
+    let mut s = input.to_string();
+    const PAIRS: &[(&str, &str)] = &[
+        ("Запорізької області", "Запорожской области"),
+        ("Запорізькій області", "Запорожской области"),
+        ("Запорізьку область", "Запорожскую область"),
+        ("Запорізька область", "Запорожская область"),
+        ("Запоріжжя", "Запорожье"),
+        ("Запоріжжю", "Запорожью"),
+        ("Запоріжжі", "Запорожье"),
+        ("Південний", "Южный"),
+        ("південний", "южный"),
+        ("Південного", "Южного"),
+        ("Південному", "Южному"),
+        ("Піски", "Пески"),
+        ("Пісків", "Песков"),
+        ("Балабине", "Балабино"),
+        ("Дослідну", "Опытную"),
+        ("Дослідна", "Опытная"),
+        ("Космічний", "Космический"),
+        ("Хортицький", "Хортицкий"),
+        ("Шевченківський", "Шевченковский"),
+        ("Вознесенівський", "Вознесеновский"),
+        ("Олександрівський", "Александровский"),
+        ("Заводський", "Заводской"),
+        ("Дніпровський", "Днепровский"),
+        ("Вільнянськ", "Вольнянск"),
+        ("Комишуваха", "Камышеваха"),
+        ("Степногірськ", "Степногорск"),
+        ("Малокатеринівка", "Малокатериновка"),
+        ("у напрямку", "в направлении"),
+        ("в напрямку", "в направлении"),
+        ("напрямок", "направление"),
+        ("Далі на", "Далее на"),
+        ("далі на", "далее на"),
+        ("локаційно чисто", "локационно чисто"),
+        ("відбій", "отбой"),
+        ("Відбій", "Отбой"),
+        ("тривога", "тревога"),
+        ("Тривога", "Тревога"),
+        ("загроза", "угроза"),
+        ("Загроза", "Угроза"),
+        ("вибухи", "взрывы"),
+        ("вибух", "взрыв"),
+        ("шахеди", "шахеды"),
+        ("шахедів", "шахедов"),
+        ("північ", "север"),
+        ("південь", "юг"),
+        ("схід", "восток"),
+        ("захід", "запад"),
+        ("БПЛА", "беспилотник"),
+        ("КАБи", "авиабомбы"),
+        ("КАБ", "авиабомба"),
+        ("ППО", "ПВО"),
+        ("РСЗВ", "РСЗО"),
+        ("р-н", "район"),
+        ("н.п.", "населённый пункт"),
+    ];
+    for (ua, ru) in PAIRS {
+        if s.contains(ua) {
+            s = s.replace(ua, ru);
+        }
+    }
+    // Clean any remaining stray Ukrainian-only letters so RU TTS engines never stutter
+    s.replace('і', "и")
+        .replace('І', "И")
+        .replace('ї', "и")
+        .replace('Ї', "И")
+        .replace('є', "е")
+        .replace('Є', "Е")
+        .replace('ґ', "г")
+        .replace('Ґ', "Г")
+}
+
 async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &ClassifiedThreat) {
     let sev = threat.severity.as_str();
     match sev {
@@ -1488,10 +1565,11 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 .emit_threat_visual_ex("clear", "Отбой / чисто", &threat.summary, 1, "clear", &threat.zone)
                 .await;
             if was_active {
+                let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
                 let prompt = format!(
                     "[Дежурный по небу @{} — ЗЕЛЁНЫЙ ОТБОЙ]: {}\n\
-                     Скажи спокойно и с облегчением 1 короткую фразу на «ты», что небо чисто и можно выдохнуть. Не вызывай никаких инструментов.",
-                    channel, threat.summary
+                     Скажи строго по-русски спокойно и с облегчением 1 короткую фразу на «ты», что небо чисто и можно выдохнуть. Не вызывай никаких инструментов.",
+                    channel, ru_summary
                 );
                 let _ = state.proactive_tx.send(prompt);
             }
@@ -1550,10 +1628,12 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 )
                 .await;
 
+            let ru_zone = normalize_threat_text_ru_tts(&threat.zone);
+            let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
             let prompt = format!(
                 "[СРОЧНО • Дежурный по небу @{} • {} • Тип цели: {}]: {}\n\
-                 Скажи об этом вслух коротко, чётко и по-свойски, на «ты», без официоза (1-2 живых предложения). ОБЯЗАТЕЛЬНО назови точный тип цели («{}»), не путай его с другим. НЕ повторяй слова дважды и НЕ вызывай никакие инструменты.",
-                channel, threat.zone, threat.threat_label, threat.summary, threat.threat_label
+                 Скажи об этом вслух строго по-русски, коротко, чётко и по-свойски, на «ты», без официоза (1-2 живых предложения). ОБЯЗАТЕЛЬНО назови точный тип цели («{}»), переводи любые украинские названия на русский для чистой озвучки. НЕ повторяй слова дважды и НЕ вызывай никакие инструменты.",
+                channel, ru_zone, threat.threat_label, ru_summary, threat.threat_label
             );
             let _ = state.proactive_tx.send(prompt);
         }

@@ -425,9 +425,16 @@
         <button class="sec" style="margin-left:auto;" onclick="testTgSpontaneous()">Написать первой сейчас</button>
       </div>
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
+        <div style="font-size:13px;font-weight:600;color:var(--cyan);margin-bottom:6px;">💻 PC Bridge (окна, скриншоты и папки с кодом на Windows ПК)</div>
+        <div class="row">
+          <input id="pcBridgeUrl" placeholder="http://192.168.x.x:8790 (sophia-pc-bridge.exe на ПК)" style="flex:1.4;" />
+          <input id="pcBridgeToken" type="password" placeholder="Токен PC Bridge (опционально)" style="flex:1;" />
+        </div>
+      </div>
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
         <div style="font-size:13px;font-weight:600;color:var(--cyan);margin-bottom:6px;">📱 Nightmare Mobile API (фото и селфи на Android NPU)</div>
         <div class="row">
-          <input id="nightmareUrl" placeholder="http://192.168.1.50:8820" style="flex:1.4;" />
+          <input id="nightmareUrl" placeholder="Пусто = встроенный AbsoluteReality на S25 NPU (или http://IP:8820)" style="flex:1.4;" />
           <input id="nightmareToken" type="password" placeholder="Bearer токен из Nightmare Mobile" style="flex:1.2;" />
         </div>
         <div class="row">
@@ -668,6 +675,9 @@
           <input id="usEnabled" type="checkbox" /> Мониторить новые заявки в Telegram
         </label>
         <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
+          <input id="usVoiceAlerts" type="checkbox" /> 🔊 Озвучивать новые заявки в Юзерсайд голосом
+        </label>
+        <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
           <input id="usSyncPower" type="checkbox" /> ⚡ Писать статус света (ЗОЭ) в Описание заявок
         </label>
         <label style="margin:0;display:flex;align-items:center;gap:6px;font-size:12px;">
@@ -809,6 +819,9 @@ async function loadConfig() {
   const usEmp = document.getElementById('usEmp'); if (usEmp) usEmp.value = cfgCache.userside_employee_filter ?? 'Березняк';
   const usPoll = document.getElementById('usPoll'); if (usPoll) usPoll.value = cfgCache.userside_poll_secs || 60;
   const usEn = document.getElementById('usEnabled'); if (usEn) usEn.checked = !!cfgCache.userside_enabled;
+  const usVa = document.getElementById('usVoiceAlerts'); if (usVa) usVa.checked = cfgCache.userside_voice_alerts !== false;
+  const pcbU = document.getElementById('pcBridgeUrl'); if (pcbU) pcbU.value = cfgCache.pc_bridge_url || '';
+  const pcbT = document.getElementById('pcBridgeToken'); if (pcbT) pcbT.value = cfgCache.pc_bridge_token || '';
   const usSp = document.getElementById('usSyncPower'); if (usSp) usSp.checked = cfgCache.userside_sync_power_to_tasks !== false;
   const usWl = document.getElementById('usWebLogin'); if (usWl) usWl.value = cfgCache.userside_web_login || '';
   const usWp = document.getElementById('usWebPass'); if (usWp) usWp.value = cfgCache.userside_web_password || '';
@@ -904,6 +917,9 @@ async function saveConfig() {
   cfgCache.userside_employee_filter = (document.getElementById('usEmp')?.value || '').trim();
   cfgCache.userside_poll_secs = parseInt(document.getElementById('usPoll')?.value || '60', 10) || 60;
   cfgCache.userside_enabled = !!document.getElementById('usEnabled')?.checked;
+  cfgCache.userside_voice_alerts = !!document.getElementById('usVoiceAlerts')?.checked;
+  cfgCache.pc_bridge_url = (document.getElementById('pcBridgeUrl')?.value || '').trim();
+  cfgCache.pc_bridge_token = (document.getElementById('pcBridgeToken')?.value || '').trim();
   cfgCache.userside_sync_power_to_tasks = !!document.getElementById('usSyncPower')?.checked;
   cfgCache.userside_web_login = (document.getElementById('usWebLogin')?.value || '').trim();
   cfgCache.userside_web_password = (document.getElementById('usWebPass')?.value || '').trim();

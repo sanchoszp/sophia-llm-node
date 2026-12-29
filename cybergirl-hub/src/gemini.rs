@@ -865,6 +865,18 @@ async fn handle_tool_call(
             state.push_log("tool", format!("Inbrowse JS: {}", url)).await;
             crate::web_tools::browser_eval(url, js, &ib).await
         }
+        "run_python" => {
+            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            let timeout = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 60);
+            state.push_log("tool", "Python Sandbox (Chaquopy)").await;
+            match reqwest::Client::builder().timeout(std::time::Duration::from_secs(timeout + 5)).build() {
+                Ok(c) => match c.post("http://127.0.0.1:8770/v1/sandbox/exec").json(&json!({ "code": code, "timeout_sec": timeout })).send().await {
+                    Ok(r) => r.json::<Value>().await.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                    Err(e) => json!({ "ok": false, "error": format!("Sandbox unavailable: {}", e) }),
+                },
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
         "fetch_webpage" => {
             let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
             state.push_log("tool", format!("Чтение сайта: {}", url)).await;
@@ -932,7 +944,30 @@ async fn handle_tool_call(
             let removed = state.memory.write().await.remove_matching(query);
             json!({ "ok": true, "removed": removed })
         }
-        "get_pc_status" => tokio::task::spawn_blocking(pc_tools::get_pc_status).await.unwrap_or_else(|_| json!({"error":"pc_status_failed"})),
+        "get_pc_status" => {
+            let (bu, bt) = {
+                let c = state.config.read().await;
+                (c.pc_bridge_url.clone(), c.pc_bridge_token.clone())
+            };
+            pc_tools::get_pc_status_with_bridge(&bu, &bt).await
+        }
+        "list_pc_files" => {
+            let (bu, bt) = {
+                let c = state.config.read().await;
+                (c.pc_bridge_url.clone(), c.pc_bridge_token.clone())
+            };
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            pc_tools::pc_bridge_list_files(&bu, &bt, path).await
+        }
+        "read_pc_file" => {
+            let (bu, bt) = {
+                let c = state.config.read().await;
+                (c.pc_bridge_url.clone(), c.pc_bridge_token.clone())
+            };
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(12000) as usize;
+            pc_tools::pc_bridge_read_file(&bu, &bt, path, max_chars).await
+        }
         "pc_media_control" => {
             let enabled = state.config.read().await.enable_pc_control;
             if !enabled {
@@ -1090,7 +1125,11 @@ async fn handle_tool_call(
             if !enabled {
                 json!({ "ok": false, "error": "PC control disabled in settings" })
             } else {
-                match pc_tools::capture_pc_screen_jpeg().await {
+                let (bu, bt) = {
+                    let c = state.config.read().await;
+                    (c.pc_bridge_url.clone(), c.pc_bridge_token.clone())
+                };
+                match pc_tools::capture_pc_screen_with_bridge(&bu, &bt, 1024, 75).await {
                     Ok(jpeg) => {
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
                         let img_msg = json!({
@@ -1258,6 +1297,18 @@ fn build_function_declarations(include_pc: bool, include_web_search: bool) -> Ve
             }
         }),
         json!({
+            "name": "run_python",
+            "description": "Execute Python 3.11 code in Sophia's isolated sandbox (/sdcard/SophiaHub/sandbox) with numpy, pillow, sympy, requests, beautifulsoup4, and yt-dlp available. Use for calculations, data parsing, scripting, or generating files.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "code": { "type": "STRING", "description": "Python 3.11 source code to run; print() outputs are returned in stdout" },
+                    "timeout_sec": { "type": "INTEGER", "description": "Optional timeout in seconds (1..60, default 20)" }
+                },
+                "required": ["code"]
+            }
+        }),
+        json!({
             "name": "browser_eval",
             "description": "Load a webpage in Inbrowse (V8 JS engine) and evaluate JavaScript to extract dynamic SPA data, tables, or prices.",
             "parameters": {
@@ -1334,6 +1385,28 @@ fn build_function_declarations(include_pc: bool, include_web_search: bool) -> Ve
 
     if include_pc {
         decls.extend([
+            json!({
+                "name": "list_pc_files",
+                "description": "List files and folders inside Sasha's Windows PC code directories via PC Bridge (read-only). Pass empty path to see allowed root directories.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": { "type": "STRING", "description": "Directory path on PC (empty to list allowed roots)" }
+                    }
+                }
+            }),
+            json!({
+                "name": "read_pc_file",
+                "description": "Read a text/source code file from Sasha's Windows PC via PC Bridge (read-only).",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": { "type": "STRING", "description": "Full file path on PC" },
+                        "max_chars": { "type": "INTEGER", "description": "Max characters to read (default 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }),
             json!({
                 "name": "get_pc_status",
                 "description": "Get Windows PC CPU usage, RAM usage, and uptime.",

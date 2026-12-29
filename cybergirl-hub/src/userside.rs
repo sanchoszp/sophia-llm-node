@@ -1240,6 +1240,29 @@ pub async fn test_connection(cfg: &AppConfig) -> Result<String, String> {
     ))
 }
 
+pub fn build_new_task_voice_prompt(task: &UserSideTask) -> String {
+    let clean_desc = strip_zoe_power_block(&task.description);
+    let short_desc: String = clean_desc.chars().take(160).collect();
+    let ru_type = crate::tg_channel::normalize_threat_text_ru_tts(&task.type_name);
+    let ru_addr = crate::tg_channel::normalize_threat_text_ru_tts(&task.address);
+    let ru_desc = crate::tg_channel::normalize_threat_text_ru_tts(&short_desc);
+    let mut details = format!("Заявка номер {}", task.id);
+    if !ru_type.trim().is_empty() {
+        details.push_str(&format!(", тип: {}", ru_type.trim()));
+    }
+    if !ru_addr.trim().is_empty() {
+        details.push_str(&format!(", адрес: {}", ru_addr.trim()));
+    }
+    if !ru_desc.trim().is_empty() {
+        details.push_str(&format!(", суть: {}", ru_desc.trim()));
+    }
+    format!(
+        "[Новая заявка в Юзерсайд]: {}\n\
+         Сообщи Саше об этом вслух строго по-русски, коротко, чётко и по-свойски на «ты» (1-2 предложения: назови номер заявки, адрес и суть). НЕ вызывай никакие инструменты и НЕ комментируй заявку в Юзерсайд.",
+        details
+    )
+}
+
 pub fn spawn_userside_monitor(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut seen_ids: HashSet<u64> = HashSet::new();
@@ -1298,6 +1321,12 @@ pub fn spawn_userside_monitor(state: Arc<AppState>) {
                                                     format!("🆕 UserSide #{}: {} ({})", t.id, t.type_name, t.address),
                                                 )
                                                 .await;
+
+                                            if cfg.userside_voice_alerts {
+                                                state.send_device_json(&json!({ "type": "emotion", "emotion": "surprised" }));
+                                                let voice_prompt = build_new_task_voice_prompt(&t);
+                                                let _ = state.proactive_tx.send(voice_prompt);
+                                            }
 
                                             if !token.is_empty() && !chats.is_empty() {
                                                 let (txt, kb) = build_task_card_payload(&cfg, &t, true);

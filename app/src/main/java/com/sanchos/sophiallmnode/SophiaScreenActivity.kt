@@ -12,6 +12,12 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.BatteryManager
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
@@ -29,6 +35,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
 import org.json.JSONArray
@@ -42,7 +49,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.sin
 
-class SophiaScreenActivity : Activity() {
+class SophiaScreenActivity : Activity(), SensorEventListener {
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -51,6 +58,11 @@ class SophiaScreenActivity : Activity() {
     private lateinit var videoView: VideoView
     private lateinit var imageView: ImageView
     private lateinit var orbView: SophiaOrbView
+    private lateinit var neonBorderView: NeonBorderView
+    private lateinit var quickPanel: LinearLayout
+    private lateinit var tvPanelThreat: TextView
+    private lateinit var tvPanelZoe: TextView
+    private lateinit var tuyaContainer: LinearLayout
     private lateinit var hudContainer: LinearLayout
     private lateinit var tvClock: TextView
     private lateinit var tvWeather: TextView
@@ -64,6 +76,12 @@ class SophiaScreenActivity : Activity() {
     private var micThread: Thread? = null
     @Volatile private var voiceSessionActive = false
     private lateinit var btnVoice: Button
+    private lateinit var btnCam: Button
+    private var sensorManager: SensorManager? = null
+    private var manualNightOverride = false
+    private var faceDownSinceMs = 0L
+    private var isFaceDownMuted = false
+    @Volatile private var latestThreatText = "" 
 
     @Volatile private var currentSkin = "default"
     @Volatile private var currentEmotion = "neutral"
@@ -148,6 +166,13 @@ class SophiaScreenActivity : Activity() {
         )
         rootFrame.addView(videoView, videoLp)
 
+        // Layer 3.5: Audio-reactive neon edge glow when music is playing
+        neonBorderView = NeonBorderView(this)
+        rootFrame.addView(neonBorderView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+
         // Layer 4: Minimal AMOLED-safe HUD overlay
         hudContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -204,15 +229,36 @@ class SophiaScreenActivity : Activity() {
 
         tvSubtitle = TextView(this).apply {
             text = "Подключение к CyberGirl Hub (:8787)..."
-            textSize = 15f
+            textSize = 14.5f
+            setLineSpacing(4f, 1.05f)
             setTextColor(Color.parseColor("#F1F5F9"))
             setBackgroundColor(Color.parseColor("#880B1220"))
             setPadding(24, 16, 24, 16)
         }
-        hudContainer.addView(tvSubtitle, LinearLayout.LayoutParams(
+        val subtitleScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(tvSubtitle, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ))
+        }
+        val maxSubHeight = (resources.displayMetrics.heightPixels * 0.34f).toInt().coerceAtLeast(240)
+        hudContainer.addView(subtitleScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ))
+        ).apply {
+            // Keep HUD balanced while allowing full scrollable ThoughtStream text without truncation
+            gravity = Gravity.BOTTOM
+        })
+        subtitleScroll.viewTreeObserver.addOnGlobalLayoutListener {
+            if (subtitleScroll.height > maxSubHeight) {
+                val lp = subtitleScroll.layoutParams
+                if (lp.height != maxSubHeight) {
+                    lp.height = maxSubHeight
+                    subtitleScroll.layoutParams = lp
+                }
+            }
+        }
 
         // Quick tap-to-toggle control bar
         controlsBar = LinearLayout(this).apply {
@@ -223,15 +269,22 @@ class SophiaScreenActivity : Activity() {
         btnVoice = makeHudBtn("🎙 Голос", "#0284C7") {
             toggleVoiceSession()
         }
+        btnCam = makeHudBtn("📷 Кам", "#475569") {
+            toggleFrontCamera()
+        }
+        val bPanel = makeHudBtn("⚡ Панель", "#7C3AED") {
+            toggleQuickPanel()
+        }
         val bNight = makeHudBtn("Night", "#1E293B") {
+            manualNightOverride = true
             nightMode = !nightMode
             applyNightMode()
         }
         val bWeb = makeHudBtn(":8787", "#0F766E") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8787"))) }
         }
-        val bBack = makeHudBtn("← Node", "#334155") { finish() }
-        listOf(btnVoice, bNight, bWeb, bBack).forEach { b ->
+        val bBack = makeHudBtn("←", "#334155") { finish() }
+        listOf(btnVoice, btnCam, bPanel, bNight, bWeb, bBack).forEach { b ->
             controlsBar.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = 8
             })
@@ -248,6 +301,73 @@ class SophiaScreenActivity : Activity() {
             applyFullscreen()
         }
 
+        // Layer 5: Translucent AMOLED Quick Panel (Threats + ZOE + Tuya)
+        quickPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#EB090F1E"))
+            setPadding(36, 56, 36, 36)
+            visibility = View.GONE
+        }
+        val panelHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val panelTitle = TextView(this).apply {
+            text = "⚡ ПАНЕЛЬ СОФИИ (S25)"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+        }
+        val panelClose = makeHudBtn("✕ Закрыть", "#334155") {
+            quickPanel.visibility = View.GONE
+        }
+        panelHeader.addView(panelTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        panelHeader.addView(panelClose)
+        quickPanel.addView(panelHeader)
+
+        tvPanelThreat = TextView(this).apply {
+            text = "🛡️ @eyes_everywhere_ua: ожидание сводки..."
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#FDE68A"))
+            setPadding(0, 20, 0, 12)
+        }
+        quickPanel.addView(tvPanelThreat)
+
+        tvPanelZoe = TextView(this).apply {
+            text = "💡 График ЗОЭ: загрузка..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, 0, 0, 16)
+        }
+        quickPanel.addView(tvPanelZoe)
+
+        val tuyaHdr = TextView(this).apply {
+            text = "🏠 УМНЫЙ ДОМ (TUYA)"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#67E8F9"))
+            setPadding(0, 8, 0, 10)
+        }
+        quickPanel.addView(tuyaHdr)
+
+        tuyaContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val tuyaScroll = ScrollView(this).apply {
+            addView(tuyaContainer)
+        }
+        quickPanel.addView(tuyaScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        ))
+        rootFrame.addView(quickPanel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+
         setContentView(rootFrame)
         refreshAvatarVisual()
         connectWs()
@@ -262,15 +382,25 @@ class SophiaScreenActivity : Activity() {
         } else if (currentMediaPath == null) {
             refreshAvatarVisual()
         }
+        sensorManager?.let { sm ->
+            sm.getDefaultSensor(Sensor.TYPE_LIGHT)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
         handler.post(pollTask)
     }
 
     override fun onPause() {
         super.onPause()
+        sensorManager?.unregisterListener(this)
         handler.removeCallbacks(pollTask)
     }
 
     override fun onDestroy() {
+        FrontCameraBridge.stop()
         stopMicCapture()
         SophiaDeviceBridge.detachUiListener()
         runCatching { videoView.stopPlayback() }
@@ -452,11 +582,14 @@ class SophiaScreenActivity : Activity() {
 
     private fun refreshAvatarVisual() {
         val effAct = effectiveActivityName()
+        val batTag = batteryStatusTag()
         tvBadge.text = when {
-            musicPlaying -> "SOPHIA · 🎵 DANCE · $currentSkin"
-            voiceState != "idle" -> "SOPHIA · 🎙 $voiceState · $currentEmotion"
-            else -> "SOPHIA · $currentEmotion · $effAct · $currentSkin"
+            musicPlaying -> "SOPHIA · 🎵 DANCE · $currentSkin$batTag"
+            voiceState != "idle" -> "SOPHIA · 🎙 $voiceState · $currentEmotion$batTag"
+            else -> "SOPHIA · $currentEmotion · $effAct · $currentSkin$batTag"
         }
+        neonBorderView.musicActive = musicPlaying
+        neonBorderView.invalidate()
         orbView.emotion = currentEmotion
         orbView.invalidate()
 
@@ -783,6 +916,14 @@ class SophiaScreenActivity : Activity() {
                 } else ""
                 val alertObj = j.optJSONObject("alert")
                 val isAl = alertObj?.optBoolean("active", false) ?: false
+                val ltObj = j.optJSONObject("latest_threat")
+                if (ltObj != null) {
+                    val ltSum = ltObj.optString("summary", "").trim()
+                    val ltZone = ltObj.optString("zone", "").trim()
+                    if (ltSum.isNotEmpty()) {
+                        latestThreatText = if (ltZone.isNotEmpty()) "$ltZone: $ltSum" else ltSum
+                    }
+                }
                 val musicObj = j.optJSONObject("music")
                 val isHubMusic = musicObj?.optBoolean("playing", false) ?: false
                 val mTitle = musicObj?.optString("title", "")?.trim() ?: ""
@@ -804,7 +945,7 @@ class SophiaScreenActivity : Activity() {
                     if (isHubMusic && mTitle.isNotEmpty()) {
                         tvSubtitle.text = "🎵 $mTitle"
                     } else if (thought.isNotEmpty()) {
-                        tvSubtitle.text = thought.take(180)
+                        tvSubtitle.text = thought
                     } else if (mood.isNotEmpty()) {
                         tvSubtitle.text = mood
                     }
@@ -839,6 +980,187 @@ class SophiaScreenActivity : Activity() {
                 }
             } catch (_: Exception) {
                 // Hub still starting or stopped
+            }
+        }
+    }
+
+    private fun batteryStatusTag(): String {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return ""
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val pct = (level * 100) / scale
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        return when {
+            charging -> " · ⚡$pct%"
+            pct in 1..25 -> " · 🔋$pct%"
+            else -> ""
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event == null) return
+        when (event.sensor.type) {
+            Sensor.TYPE_LIGHT -> {
+                if (!manualNightOverride && !isFaceDownMuted) {
+                    val lux = event.values[0]
+                    if (lux < 8f && !nightMode) {
+                        nightMode = true
+                        applyNightMode()
+                    } else if (lux > 25f && nightMode) {
+                        nightMode = false
+                        applyNightMode()
+                    }
+                }
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val z = event.values[2]
+                val now = System.currentTimeMillis()
+                if (z < -8.0f) {
+                    if (faceDownSinceMs == 0L) faceDownSinceMs = now
+                    if (!isFaceDownMuted && now - faceDownSinceMs > 1200L) {
+                        isFaceDownMuted = true
+                        val lp = window.attributes
+                        lp.screenBrightness = 0.01f
+                        window.attributes = lp
+                        if (musicPlaying) {
+                            io.execute {
+                                runCatching {
+                                    val c = (URL("http://127.0.0.1:8770/v1/audio/music/pause").openConnection() as HttpURLConnection).apply {
+                                        requestMethod = "POST"
+                                        connectTimeout = 800
+                                    }
+                                    c.responseCode
+                                    c.disconnect()
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    faceDownSinceMs = 0L
+                    if (isFaceDownMuted && z > -4.0f) {
+                        isFaceDownMuted = false
+                        applyNightMode()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun toggleFrontCamera() {
+        if (FrontCameraBridge.isRunning()) {
+            FrontCameraBridge.stop()
+            btnCam.text = "📷 Кам"
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 4002)
+            return
+        }
+        if (FrontCameraBridge.start(this)) {
+            btnCam.text = "🟢 Кам"
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4002 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (FrontCameraBridge.start(this)) {
+                btnCam.text = "🟢 Кам"
+            }
+        }
+    }
+
+    private fun toggleQuickPanel() {
+        if (quickPanel.visibility == View.VISIBLE) {
+            quickPanel.visibility = View.GONE
+            return
+        }
+        quickPanel.visibility = View.VISIBLE
+        tvPanelThreat.text = if (latestThreatText.isNotEmpty()) {
+            "🛡️ @eyes_everywhere_ua: $latestThreatText"
+        } else {
+            "🛡️ @eyes_everywhere_ua: чисто / нет свежих сводок"
+        }
+        loadQuickPanelData()
+    }
+
+    private fun loadQuickPanelData() {
+        io.execute {
+            // 1. Check ZOE cache file summary
+            val zoeFile = File(HubProcessManager.dataDirPath, "zoe_queues_cache.json")
+            val zoeLine = if (zoeFile.isFile && zoeFile.length() > 10L) {
+                val mins = ((System.currentTimeMillis() - zoeFile.lastModified()) / 60000L).coerceAtLeast(0)
+                "💡 Кэш ЗОЭ: загружен (${zoeFile.length() / 1024} КБ, обновлён $mins мин назад)"
+            } else {
+                "💡 Кэш ЗОЭ: пока нет данных"
+            }
+
+            // 2. Fetch Tuya devices from local hub
+            val devices = mutableListOf<Triple<String, String, Boolean>>()
+            runCatching {
+                val conn = (URL("http://127.0.0.1:8787/api/tuya/devices").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1500
+                    readTimeout = 2500
+                }
+                val txt = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val j = JSONObject(txt)
+                val arr = j.optJSONArray("devices")
+                if (arr != null) {
+                    for (i in 0 until arr.length().coerceAtMost(12)) {
+                        val d = arr.optJSONObject(i) ?: continue
+                        val id = d.optString("id", "").trim()
+                        val name = d.optString("name", id).trim()
+                        val on = d.optBoolean("on", false)
+                        if (id.isNotEmpty()) devices.add(Triple(id, name, on))
+                    }
+                }
+            }
+
+            handler.post {
+                tvPanelZoe.text = zoeLine
+                tuyaContainer.removeAllViews()
+                if (devices.isEmpty()) {
+                    tuyaContainer.addView(TextView(this).apply {
+                        text = "Нет устройств Tuya (проверь локальный список в :8787)"
+                        textSize = 13f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                    })
+                } else {
+                    for ((id, name, isOn) in devices) {
+                        var stateOn = isOn
+                        val btn = makeHudBtn("${if (stateOn) "🟢" else "⚫"} $name", if (stateOn) "#0F766E" else "#1E293B") {
+                            val nextOn = !stateOn
+                            stateOn = nextOn
+                            io.execute {
+                                runCatching {
+                                    val c = (URL("http://127.0.0.1:8787/api/tuya/toggle").openConnection() as HttpURLConnection).apply {
+                                        requestMethod = "POST"
+                                        doOutput = true
+                                        connectTimeout = 1500
+                                        setRequestProperty("Content-Type", "application/json")
+                                    }
+                                    val body = JSONObject()
+                                        .put("device_id", id)
+                                        .put("dp_code", "switch_1")
+                                        .put("on", nextOn)
+                                        .toString()
+                                    c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                                    c.responseCode
+                                    c.disconnect()
+                                }
+                                handler.post { loadQuickPanelData() }
+                            }
+                        }
+                        tuyaContainer.addView(btn, LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = 10 })
+                    }
+                }
             }
         }
     }
@@ -921,5 +1243,29 @@ class SophiaOrbView(ctx: Context) : View(ctx) {
 
         phase += 0.06f
         postInvalidateDelayed(45L)
+    }
+}
+
+
+class NeonBorderView(ctx: Context) : View(ctx) {
+    @Volatile var musicActive: Boolean = false
+    private var phase: Float = 0f
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 10f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!musicActive) return
+        val beat = LanApiServer.musicBeatEnergy.coerceIn(0f, 1f)
+        val pulse = 0.35f + 0.65f * ((sin(phase.toDouble()).toFloat() + 1f) * 0.5f)
+        val energy = (beat * 1.4f).coerceIn(0.2f, 1f) * pulse
+        paint.strokeWidth = 8f + energy * 14f
+        paint.color = if (sin(phase.toDouble()) >= 0.0) Color.parseColor("#00F0FF") else Color.parseColor("#FF2AB8")
+        paint.alpha = (60 + energy * 175).toInt().coerceIn(40, 235)
+        canvas.drawRect(4f, 4f, width - 4f, height - 4f, paint)
+        phase += 0.14f
+        postInvalidateDelayed(40L)
     }
 }

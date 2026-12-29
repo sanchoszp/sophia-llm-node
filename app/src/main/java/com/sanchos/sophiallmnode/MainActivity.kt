@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var tvHub: TextView
     private lateinit var tvModels: TextView
     private lateinit var btnStorage: Button
+    private lateinit var btnSdDownload: Button
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -123,6 +124,11 @@ class MainActivity : Activity() {
             }
         }
 
+        btnSdDownload = makeButton("🎨 SD: Download AbsoluteReality + 4x Upscaler", "#6D28D9") {
+            SdImageEngine.startDownloadAsync(true)
+            refreshUi()
+        }
+
         val prefs = getSharedPreferences(LlmNodeService.PREFS, Context.MODE_PRIVATE)
         val cbAuto = CheckBox(this).apply {
             text = "Auto-start on boot"
@@ -166,6 +172,7 @@ class MainActivity : Activity() {
         root.addView(sophiaRow)
         root.addView(btnRow)
         root.addView(btnStorage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
+        root.addView(btnSdDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
         root.addView(cbAuto)
         root.addView(tvHealth, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 14 })
         root.addView(tvHub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 12 })
@@ -235,7 +242,24 @@ class MainActivity : Activity() {
             "Put config.json / skins/<name>/*.mp4 there\n\n" +
             HubProcessManager.tailLogs(6)
 
-        tvModels.text = "Watched model folders:\n/sdcard/SophiaModels\n/sdcard/Download\n${getExternalFilesDir(null)?.absolutePath}\n\nFound models:\n" +
+        val sdSt = SdImageEngine.statusJson(this)
+        val sdSummary = buildString {
+            append("SD NPU (AbsoluteReality): ")
+            append(if (sdSt.optBoolean("model_ready")) "READY" else "not downloaded")
+            append(" · Engine: ")
+            append(if (sdSt.optBoolean("engine_binary_present")) "OK" else "missing")
+            append(" · 4x Upscaler: ")
+            append(if (sdSt.optBoolean("upscaler_ready")) sdSt.optString("upscaler_file") else "2x fallback")
+            if (sdSt.optBoolean("downloading")) {
+                append("\nDownload: ${sdSt.optInt("download_progress")}% — ${sdSt.optString("download_status")}")
+            }
+        }
+        btnSdDownload.text = when {
+            sdSt.optBoolean("downloading") -> "⏳ ${sdSt.optInt("download_progress")}% · ${sdSt.optString("download_status")}"
+            sdSt.optBoolean("model_ready") -> "✅ SD AbsoluteReality Ready (Re-check Upscaler)"
+            else -> "🎨 SD: Download AbsoluteReality + 4x Upscaler"
+        }
+        tvModels.text = "$sdSummary\n\nWatched LLM folders:\n/sdcard/SophiaModels\n/sdcard/Download\n\nFound LLM models:\n" +
             findModelsSummary()
 
         if (!LlmNodeService.isRunning) {

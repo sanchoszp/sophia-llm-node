@@ -628,6 +628,20 @@ pub async fn fetch_webpage_smart(url: &str, inbrowse_path: &str) -> Value {
         return json!({ "ok": false, "error": "URL must start with http:// or https://" });
     }
 
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(c) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(22)).build() {
+            if let Ok(resp) = c.post("http://127.0.0.1:8770/v1/browser/fetch").json(&json!({ "url": u })).send().await {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+                        return v;
+                    }
+                }
+            }
+        }
+        return fetch_webpage(u).await;
+    }
+
     let bin = resolve_inbrowse_bin(inbrowse_path);
     info!("Inbrowse fetch (--stealth --dump json): {}", u);
     let out_res = tokio::process::Command::new(&bin)
@@ -686,6 +700,18 @@ pub async fn browser_eval(url: &str, js: &str, inbrowse_path: &str) -> Value {
     if !u.starts_with("http://") && !u.starts_with("https://") {
         return json!({ "ok": false, "error": "URL must start with http:// or https://" });
     }
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(c) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(22)).build() {
+            if let Ok(resp) = c.post("http://127.0.0.1:8770/v1/browser/eval").json(&json!({ "url": u, "js": js })).send().await {
+                if let Ok(v) = resp.json::<Value>().await {
+                    return v;
+                }
+            }
+        }
+        return json!({ "ok": false, "error": "Android WebView browser unavailable on :8770" });
+    }
+
     let bin = resolve_inbrowse_bin(inbrowse_path);
     info!("Inbrowse eval on {}: {}", u, js);
     let out = match tokio::process::Command::new(&bin)
@@ -721,6 +747,27 @@ pub async fn browser_screenshot_png(url: &str, inbrowse_path: &str) -> Result<Ve
     if !u.starts_with("http://") && !u.starts_with("https://") {
         return Err("URL must start with http:// or https://".to_string());
     }
+    #[cfg(target_os = "android")]
+    {
+        let c = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(24))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = c
+            .post("http://127.0.0.1:8770/v1/browser/screenshot")
+            .json(&json!({ "url": u }))
+            .send()
+            .await
+            .map_err(|e| format!("WebView screenshot HTTP error: {}", e))?;
+        if resp.status().is_success() {
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            if bytes.len() > 100 {
+                return Ok(bytes.to_vec());
+            }
+        }
+        return Err("WebView screenshot failed on Android :8770".to_string());
+    }
+
     let bin = resolve_inbrowse_bin(inbrowse_path);
     let tmp = std::env::temp_dir().join(format!("inbrowse_shot_{}.png", uuid::Uuid::new_v4()));
     let tmp_str = tmp.to_string_lossy().to_string();

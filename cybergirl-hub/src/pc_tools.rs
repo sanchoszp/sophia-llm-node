@@ -334,6 +334,100 @@ pub fn get_pc_idle_secs() -> Option<u64> {
     None
 }
 
+
+fn normalize_bridge_url(raw: &str) -> Option<String> {
+    let t = raw.trim().trim_end_matches('/');
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with("http://") || t.starts_with("https://") {
+        Some(t.to_string())
+    } else {
+        Some(format!("http://{}", t))
+    }
+}
+
+fn bridge_client(timeout_secs: u64) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub async fn get_pc_status_with_bridge(bridge_url: &str, token: &str) -> Value {
+    if let Some(base) = normalize_bridge_url(bridge_url) {
+        let mut req = bridge_client(6).get(format!("{}/v1/pc/status", base));
+        if !token.trim().is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", token.trim()));
+        }
+        if let Ok(resp) = req.send().await {
+            if resp.status().is_success() {
+                if let Ok(mut v) = resp.json::<Value>().await {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("source".to_string(), json!("pc_bridge"));
+                    }
+                    return v;
+                }
+            }
+        }
+    }
+    get_pc_status_async().await
+}
+
+pub async fn capture_pc_screen_with_bridge(bridge_url: &str, token: &str, max_w: u32, quality: u32) -> Result<Vec<u8>, String> {
+    if let Some(base) = normalize_bridge_url(bridge_url) {
+        let mut req = bridge_client(15).get(format!(
+            "{}/v1/pc/screenshot?max_w={}&quality={}",
+            base, max_w, quality
+        ));
+        if !token.trim().is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", token.trim()));
+        }
+        let resp = req.send().await.map_err(|e| format!("PC Bridge error: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("PC Bridge screenshot HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        return Ok(bytes.to_vec());
+    }
+    capture_pc_screen_jpeg_sized(max_w, quality).await
+}
+
+pub async fn pc_bridge_list_files(bridge_url: &str, token: &str, path: &str) -> Value {
+    let Some(base) = normalize_bridge_url(bridge_url) else {
+        return json!({ "ok": false, "error": "PC Bridge URL не настроен в веб-панели CyberGirl Hub (pc_bridge_url)" });
+    };
+    let mut req = bridge_client(10)
+        .get(format!("{}/v1/pc/files", base))
+        .query(&[("path", path)]);
+    if !token.trim().is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", token.trim()));
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        Ok(r) => json!({ "ok": false, "error": format!("PC Bridge HTTP {}", r.status()) }),
+        Err(e) => json!({ "ok": false, "error": format!("PC Bridge недоступен: {}", e) }),
+    }
+}
+
+pub async fn pc_bridge_read_file(bridge_url: &str, token: &str, path: &str, max_chars: usize) -> Value {
+    let Some(base) = normalize_bridge_url(bridge_url) else {
+        return json!({ "ok": false, "error": "PC Bridge URL не настроен в веб-панели CyberGirl Hub (pc_bridge_url)" });
+    };
+    let mut req = bridge_client(10)
+        .get(format!("{}/v1/pc/read", base))
+        .query(&[("path", path), ("max_chars", &max_chars.to_string())]);
+    if !token.trim().is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", token.trim()));
+    }
+    match req.send().await {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        Ok(r) => json!({ "ok": false, "error": format!("PC Bridge HTTP {}", r.status()) }),
+        Err(e) => json!({ "ok": false, "error": format!("PC Bridge недоступен: {}", e) }),
+    }
+}
+
 #[cfg(test)]
 mod v53_234_window_tests {
     use super::*;

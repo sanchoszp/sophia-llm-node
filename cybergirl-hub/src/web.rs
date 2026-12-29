@@ -100,6 +100,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/led/state", get(api_led_state))
         .route("/api/led", post(api_led_command))
         .route("/api/phone/music", post(api_post_phone_music))
+        .route("/api/phone/notification", post(api_post_phone_notification))
         .route("/api/consciousness", get(api_get_consciousness))
         .route("/api/sleep_memrl", get(api_get_sleep_memrl))
         .route("/api/telemetry", get(api_get_telemetry))
@@ -2546,6 +2547,44 @@ struct PhoneMusicReq {
     energy: u8,
     #[serde(default)]
     bass: u8,
+}
+
+#[derive(Deserialize)]
+struct PhoneNotificationReq {
+    #[serde(default)]
+    pkg: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    text: String,
+}
+
+async fn api_post_phone_notification(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PhoneNotificationReq>,
+) -> Json<Value> {
+    let title = req.title.trim();
+    let text = req.text.trim();
+    if title.is_empty() && text.is_empty() {
+        return Json(json!({ "ok": false }));
+    }
+    let summary = if title.is_empty() {
+        text.to_string()
+    } else if text.is_empty() {
+        title.to_string()
+    } else {
+        format!("{}: {}", title, text)
+    };
+    state
+        .push_log("system", format!("🔔 Уведомление ({}): {}", req.pkg, summary))
+        .await;
+    let prompt = format!(
+        "[Уведомление на телефоне Саши]: {}
+         Коротко, в 1 живой фразе по-русски на «ты», сообщи Саше об этом уведомлении. Не вызывай инструменты.",
+        summary
+    );
+    let _ = state.proactive_tx.send(prompt);
+    Json(json!({ "ok": true }))
 }
 
 async fn api_post_phone_music(

@@ -131,6 +131,11 @@ pub fn build_txt2img_run_body(
 fn normalized_base_url(raw: &str) -> Result<String, String> {
     let u = raw.trim().trim_end_matches('/');
     if u.is_empty() {
+        #[cfg(target_os = "android")]
+        {
+            return Ok("http://127.0.0.1:8770".to_string());
+        }
+        #[cfg(not(target_os = "android"))]
         return Err(
             "Nightmare Mobile API не настроен. Укажи адрес (http://<IP_телефона>:8820) и токен в веб-панели CyberGirl Hub."
                 .to_string(),
