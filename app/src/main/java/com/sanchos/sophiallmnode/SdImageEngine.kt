@@ -330,17 +330,25 @@ object SdImageEngine {
 
         val dspPath = listOf(
             runtimePath,
+            nativeLibDir,
             "/vendor/lib/rfsa/adsp",
             "/vendor/dsp/cdsp",
             "/system/lib/rfsa/adsp",
             "/dsp",
-        ).joinToString(";")
+        ).distinct().joinToString(";")
+
+        val ldPath = listOf(
+            runtimePath,
+            nativeLibDir,
+            "/vendor/lib64",
+            "/vendor/lib64/egl",
+        ).distinct().joinToString(":")
 
         val pb = ProcessBuilder(cmd).apply {
             directory(File(nativeLibDir))
             redirectErrorStream(true)
             val env = environment()
-            env["LD_LIBRARY_PATH"] = "$runtimePath:$nativeLibDir"
+            env["LD_LIBRARY_PATH"] = ldPath
             env["DSP_LIBRARY_PATH"] = dspPath
             env["ADSP_LIBRARY_PATH"] = dspPath
             env["TMPDIR"] = context.cacheDir.absolutePath
@@ -376,14 +384,16 @@ object SdImageEngine {
                     val errs = logLines.filter {
                         it.contains("ERROR", ignoreCase = true) ||
                             it.contains("FAIL", ignoreCase = true) ||
-                            it.contains("ERR", ignoreCase = true) ||
+                            it.contains("WARNING", ignoreCase = true) ||
+                            it.contains("dlopen", ignoreCase = true) ||
                             it.contains("cannot", ignoreCase = true) ||
+                            it.contains("not found", ignoreCase = true) ||
                             it.contains("missing", ignoreCase = true) ||
                             it.contains("unsupported", ignoreCase = true)
                     }
-                    val picked = if (errs.isNotEmpty()) errs.takeLast(12) else logLines.takeLast(10)
+                    val picked = if (errs.isNotEmpty()) errs.take(10) else logLines.takeLast(10)
                     picked.joinToString(" | ")
-                }.take(700)
+                }.take(750)
                 val msg = if (tail.isNotBlank()) {
                     "libstable_diffusion_core.so failed ($exitInfo): $tail"
                 } else {
