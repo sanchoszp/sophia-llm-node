@@ -24,6 +24,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 grammers-client = "0.7"
 grammers-session = "0.7"
 calamine = "0.40"
+ruzstd = "0.7"
+lzma-rs = "0.3"
 
 [profile.release]
 opt-level = "z"

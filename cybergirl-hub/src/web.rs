@@ -78,6 +78,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tools/custom/save", post(api_custom_tools_save))
         .route("/api/tools/custom/run", post(api_custom_tools_run))
         .route("/api/tools/custom/:name", axum::routing::delete(api_custom_tools_delete))
+        .route("/api/wiki/status", get(api_wiki_status))
+        .route("/api/wiki/search", get(api_wiki_search))
         .route("/api/stt/health", get(api_stt_health))
         .route("/api/nightmare/test", get(api_nightmare_test))
         .route("/api/llmhub_video/test", get(api_llmhub_video_test))
@@ -2987,4 +2989,28 @@ async fn api_custom_tools_delete(axum::extract::Path(name): axum::extract::Path<
         Ok(deleted) => Json(json!({ "ok": deleted, "deleted": deleted, "name": name })),
         Err(e) => Json(json!({ "ok": false, "error": e })),
     }
+}
+
+#[derive(Deserialize)]
+struct WikiSearchQuery {
+    q: String,
+    limit: Option<usize>,
+}
+
+async fn api_wiki_status() -> Json<Value> {
+    Json(crate::offline_wiki::status_json())
+}
+
+async fn api_wiki_search(Query(params): Query<WikiSearchQuery>) -> Json<Value> {
+    let limit = params.limit.unwrap_or(5).clamp(1, 10);
+    let q = params.q.clone();
+    let hits = tokio::task::spawn_blocking(move || crate::offline_wiki::search_all(&q, limit, 1600))
+        .await
+        .unwrap_or_default();
+    Json(json!({
+        "ok": true,
+        "query": params.q,
+        "count": hits.len(),
+        "hits": hits,
+    }))
 }

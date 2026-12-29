@@ -499,6 +499,55 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 
     // Command: /lora -> LoRA Flywheel stats
+    if !has_img && !has_doc && (raw_trimmed == "/wiki" || raw_trimmed.starts_with("/wiki ")) {
+        let q = raw_trimmed.strip_prefix("/wiki").unwrap_or("").trim();
+        let reply = if q.is_empty() {
+            let st = crate::offline_wiki::status_json();
+            let count = st["archive_count"].as_u64().unwrap_or(0);
+            let total = st["total_articles"].as_u64().unwrap_or(0);
+            let wdir = st["wiki_dir"].as_str().unwrap_or("");
+            if count == 0 {
+                format!(
+                    "📚 Офлайн-Википедия пока не загружена.\nПоложи Kiwix `.zim` файл (например `wikipedia_ru_all_nopic.zim`) в папку:\n`{}`\nПосле этого работает `/wiki <запрос>` и автопоиск при вопросах.",
+                    wdir
+                )
+            } else {
+                let mut lines = vec![format!("📚 Офлайн-Википедия: {} архив(ов), {} статей:", count, total)];
+                if let Some(arr) = st["archives"].as_array() {
+                    for a in arr {
+                        lines.push(format!(
+                            "• `{}` — {:.1} МБ ({} статей)",
+                            a["file_name"].as_str().unwrap_or(""),
+                            a["size_mb"].as_f64().unwrap_or(0.0),
+                            a["article_count"].as_u64().unwrap_or(0),
+                        ));
+                    }
+                }
+                lines.push("Поиск: `/wiki <тема>`".to_string());
+                lines.join("\n")
+            }
+        } else {
+            let hits = crate::offline_wiki::search_all(q, 3, 1200);
+            if hits.is_empty() {
+                format!("📚 В локальных `.zim`-архивах ничего не найдено по запросу «{}».", q)
+            } else {
+                let top = &hits[0];
+                let mut out = format!("📚 **{}** (`{}`):\n\n{}", top.title, top.archive, top.snippet);
+                if hits.len() > 1 {
+                    let others: Vec<String> = hits[1..].iter().map(|h| h.title.clone()).collect();
+                    out.push_str(&format!("\n\nПохожие статьи: {}", others.join(", ")));
+                }
+                out
+            }
+        };
+        let assistant_msg = store.push_message("assistant", reply, None, None, None, None, false, "local");
+        return json!({
+            "ok": true,
+            "user_message": user_msg,
+            "assistant_message": assistant_msg,
+        });
+    }
+
     if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/lora") {
         let st = crate::lora_flywheel::stats_json();
         let reply = format!(
@@ -782,6 +831,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     let ep_block = state.episodes.read().await.as_prompt_block();
     let journal_block = state.life_journal.read().await.as_prompt_block();
     let custom_tools_block = crate::dynamic_tools::tool_prompt_block();
+    let wiki_block = if !has_img && !has_doc { crate::offline_wiki::auto_rag_block(raw_trimmed) } else { String::new() };
 
     let base_prompt = if cfg.system_prompt.trim().is_empty() {
         "Ты — София, живая, тёплая и остроумная киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Общайся естественно, живо, без канцелярита и без шаблона «чем помочь».".to_string()
@@ -789,8 +839,8 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         cfg.system_prompt.clone()
     };
     let sys_prompt = format!(
-        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}{}",
-        base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block
+        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}{}{}",
+        base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block, wiki_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
