@@ -64,14 +64,24 @@ jobs:
                       if core:
                           with z.open(core[0]) as src, open("app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so", "wb") as dst:
                               dst.write(src.read())
-                          # Also pull MNN / helper .so if present and not already bundled
+                          # Also pull all non-conflicting helper .so deps (MNN, omp, tokenizers, etc.)
+                          skip_prefixes = (
+                              "libflutter", "libapp", "libQnn", "libLiteRt", "liblitert",
+                              "libonnx", "libc++_shared", "libcybergirl_hub", "libandroidx",
+                              "libdatastore", "libsqlite", "libimage_processing"
+                          )
                           for n in names:
-                              if n.startswith("lib/arm64-v8a/libMNN") and n.endswith(".so"):
+                              if n.startswith("lib/arm64-v8a/") and n.endswith(".so"):
                                   bn = os.path.basename(n)
+                                  if bn == "libstable_diffusion_core.so":
+                                      continue
+                                  if any(bn.startswith(p) for p in skip_prefixes):
+                                      continue
                                   outp = f"app/src/main/jniLibs/arm64-v8a/{bn}"
                                   if not os.path.exists(outp):
                                       with z.open(n) as src, open(outp, "wb") as dst:
                                           dst.write(src.read())
+                                      print(f"Extracted helper lib: {bn}")
                           downloaded = True
                           print("Extracted libstable_diffusion_core.so successfully.")
                           break
@@ -81,6 +91,7 @@ jobs:
               print("WARNING: libstable_diffusion_core.so not fetched; APK will build without built-in SD binary.")
           PY
           ls -lh app/src/main/jniLibs/arm64-v8a/
+          readelf -d app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so 2>/dev/null | grep NEEDED || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
