@@ -315,7 +315,7 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         val pipW = (112 * resources.displayMetrics.density).toInt()
         val pipH = (148 * resources.displayMetrics.density).toInt()
         val pipMargin = (14 * resources.displayMetrics.density).toInt()
-        root.addView(ivCamPip, FrameLayout.LayoutParams(pipW, pipH).apply {
+        rootFrame.addView(ivCamPip, FrameLayout.LayoutParams(pipW, pipH).apply {
             gravity = Gravity.TOP or Gravity.END
             topMargin = pipMargin * 2
             marginEnd = pipMargin
