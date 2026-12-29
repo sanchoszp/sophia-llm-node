@@ -25,7 +25,7 @@ import java.util.zip.ZipInputStream
  * Built-in Snapdragon Hexagon NPU (QNN) Stable Diffusion 1.5 (AbsoluteReality) + 4x Upscale engine.
  *
  * Mirrors upstream xororz/local-dream BackendService.kt:
- * - Extracts bundled `assets/qnnlibs/*` into `filesDir/sd_qnn_runtime` with r+x permissions.
+ * - Extracts bundled `assets/qnnlibs/` into `filesDir/sd_qnn_runtime` with r+x permissions.
  * - Runs `libstable_diffusion_core.so` from `nativeLibraryDir` on 127.0.0.1:18081 with
  *   `--type sd15npu --model_dir <dir> --port 18081 --lib_dir <runtimeDir> --no_img2img`.
  * - Sets `LD_LIBRARY_PATH`, `DSP_LIBRARY_PATH`, and `ADSP_LIBRARY_PATH` pointing to `<runtimeDir>`.
@@ -106,7 +106,7 @@ object SdImageEngine {
     }
 
     /**
-     * Extracts Local Dream's bundled `assets/qnnlibs/*` into `filesDir/sd_qnn_runtime` with
+     * Extracts Local Dream's bundled `assets/qnnlibs/` into `filesDir/sd_qnn_runtime` with
      * readable+executable flags, matching upstream BackendService.prepareRuntimeDir().
      * Falls back to `nativeLibraryDir` only if `assets/qnnlibs` was not bundled.
      */
