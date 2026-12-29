@@ -35,19 +35,25 @@ jobs:
           ls -lh ../app/src/main/jniLibs/arm64-v8a/libcybergirl_hub.so
 
       - name: Fetch libstable_diffusion_core.so + QNN runtime (Local Dream)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets/qnnlibs /tmp/sd_apk
           python3 - << 'PY'
-          import json, os, urllib.request, zipfile
+          import json, os, sys, urllib.request, zipfile
           repos = ["xororz/local-dream", "AbrahamPaulJ/nightmare-mobile"]
           apk_path = "/tmp/sd_apk/sd_release.apk"
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          headers = {"User-Agent": "SophiaOS-Builder/2.4"}
+          if gh_token:
+              headers["Authorization"] = f"Bearer {gh_token}"
           downloaded = False
           for repo in repos:
               try:
                   req = urllib.request.Request(
                       f"https://api.github.com/repos/{repo}/releases/latest",
-                      headers={"User-Agent": "SophiaOS-Builder/2.4"}
+                      headers=headers
                   )
                   with urllib.request.urlopen(req, timeout=20) as r:
                       rel = json.loads(r.read().decode())
@@ -102,7 +108,8 @@ jobs:
               except Exception as e:
                   print(f"Warn: failed from {repo}: {e}")
           if not downloaded:
-              print("WARNING: libstable_diffusion_core.so not fetched; APK will build without built-in SD binary.")
+              print("ERROR: libstable_diffusion_core.so could not be fetched from any repo!", file=sys.stderr)
+              sys.exit(1)
           PY
           ls -lh app/src/main/jniLibs/arm64-v8a/
           ls -lh app/src/main/assets/qnnlibs/ || true
