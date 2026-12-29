@@ -931,7 +931,10 @@ pub async fn fetch_open_task_ids(
     if let Some(eid) = resolve_employee_id(cfg, cat) {
         params.push(("employee_id", eid.to_string()));
     }
-    if !cat.open_state_ids.is_empty() {
+    if cat.open_state_ids.is_empty() {
+        return Err("UserSide open_state_ids catalog is empty; refusing unfiltered task->get_list".to_string());
+    }
+    {
         let s = cat
             .open_state_ids
             .iter()
@@ -1263,9 +1266,22 @@ pub fn build_new_task_voice_prompt(task: &UserSideTask) -> String {
     )
 }
 
+fn is_closed_state_name(state_name: &str) -> bool {
+    let low = state_name.to_lowercase();
+    low.contains("выполнен")
+        || low.contains("виконан")
+        || low.contains("закрыт")
+        || low.contains("закрит")
+        || low.contains("отменен")
+        || low.contains("скасован")
+        || low.contains("архив")
+        || low.contains("архів")
+}
+
 pub fn spawn_userside_monitor(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut seen_ids: HashSet<u64> = HashSet::new();
+        let mut max_seen_id: u64 = 0;
         let mut initialized = false;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
@@ -1284,6 +1300,7 @@ pub fn spawn_userside_monitor(state: Arc<AppState>) {
             {
                 initialized = false;
                 seen_ids.clear();
+                max_seen_id = 0;
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                 continue;
             }
@@ -1293,20 +1310,35 @@ pub fn spawn_userside_monitor(state: Arc<AppState>) {
                     Ok(all_ids) => {
                         if !initialized {
                             for id in all_ids {
+                                if id > max_seen_id {
+                                    max_seen_id = id;
+                                }
                                 seen_ids.insert(id);
                             }
                             initialized = true;
                             info!(
-                                "[UserSide] Monitor initialized: {} open tasks tracked",
-                                seen_ids.len()
+                                "[UserSide] Monitor initialized: {} open tasks tracked (max_id={})",
+                                seen_ids.len(),
+                                max_seen_id
                             );
                         } else {
                             let mut new_ids: Vec<u64> = all_ids
                                 .into_iter()
-                                .filter(|id| !seen_ids.contains(id))
+                                .filter(|id| !seen_ids.contains(id) && *id > max_seen_id)
                                 .collect();
                             new_ids.sort();
-                            if !new_ids.is_empty() {
+                            if new_ids.len() > 15 {
+                                warn!(
+                                    "[UserSide] Flood guard triggered: {} unseen tasks in one poll — absorbing silently",
+                                    new_ids.len()
+                                );
+                                for id in new_ids {
+                                    if id > max_seen_id {
+                                        max_seen_id = id;
+                                    }
+                                    seen_ids.insert(id);
+                                }
+                            } else if !new_ids.is_empty() {
                                 match fetch_tasks_by_ids(&cfg, &cat, &new_ids).await {
                                     Ok(mut new_tasks) => {
                                         new_tasks.sort_by_key(|t| t.id);
@@ -1314,6 +1346,18 @@ pub fn spawn_userside_monitor(state: Arc<AppState>) {
                                         let chats = cfg.parsed_telegram_chats();
                                         for t in new_tasks {
                                             seen_ids.insert(t.id);
+                                            if t.id > max_seen_id {
+                                                max_seen_id = t.id;
+                                            }
+                                            if !cat.open_state_ids.contains(&t.state_id)
+                                                || is_closed_state_name(&t.state_name)
+                                            {
+                                                info!(
+                                                    "[UserSide] Skipping closed/non-open task #{} (state={} '{}')",
+                                                    t.id, t.state_id, t.state_name
+                                                );
+                                                continue;
+                                            }
                                             info!("[UserSide] New task detected: #{} ({})", t.id, t.type_name);
                                             state
                                                 .push_log(
