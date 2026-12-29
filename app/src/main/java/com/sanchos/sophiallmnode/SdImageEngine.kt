@@ -411,10 +411,10 @@ object SdImageEngine {
             if (helpText.contains("--type")) {
                 val typeLine = helpText.lineSequence().firstOrNull { it.contains("--type") }.orEmpty().lowercase()
                 val sdType = when {
+                    typeLine.contains("sd15npu") -> "sd15npu"
                     typeLine.contains("sd1.5") -> "sd1.5"
                     typeLine.contains("sd15") -> "sd15"
-                    typeLine.contains("sd1") -> "sd1"
-                    else -> "sd15"
+                    else -> "sd15npu"
                 }
                 cmd += listOf("--type", sdType)
             }
