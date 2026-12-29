@@ -8,6 +8,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class WsDeviceClient(
@@ -24,6 +25,9 @@ class WsDeviceClient(
     @Volatile private var outStream: OutputStream? = null
     private val writeLock = Any()
     private val rng = SecureRandom()
+    private val sendExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sophia-ws-writer").apply { isDaemon = true }
+    }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -56,20 +60,28 @@ class WsDeviceClient(
     }
 
     fun sendText(text: String) {
-        val out = outStream ?: return
         val payload = text.toByteArray(Charsets.UTF_8)
-        synchronized(writeLock) {
-            runCatching {
-                writeFrame(out, 0x1, payload)
+        sendExecutor.execute {
+            val out = outStream ?: return@execute
+            synchronized(writeLock) {
+                runCatching {
+                    writeFrame(out, 0x1, payload)
+                }.onFailure { e ->
+                    Log.w(TAG, "WS sendText failed: ${e.message}")
+                }
             }
         }
     }
 
     fun sendBinary(payload: ByteArray) {
-        val out = outStream ?: return
-        synchronized(writeLock) {
-            runCatching {
-                writeFrame(out, 0x2, payload)
+        sendExecutor.execute {
+            val out = outStream ?: return@execute
+            synchronized(writeLock) {
+                runCatching {
+                    writeFrame(out, 0x2, payload)
+                }.onFailure { e ->
+                    Log.w(TAG, "WS sendBinary failed: ${e.message}")
+                }
             }
         }
     }

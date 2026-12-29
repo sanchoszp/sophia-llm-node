@@ -914,8 +914,12 @@ async fn handle_device_socket(socket: WebSocket, addr: SocketAddr, state: Arc<Ap
                                 }
                                 "wake" | "session_start" => {
                                     state.push_log("system", "Активация голосом («Sophia»)").await;
-                                    // Stop music when user wakes Sophia
-                                    if state.config.read().await.music_output.eq_ignore_ascii_case("esp32") { state.music.stop().await; }
+                                    // Pause/stop music when user wakes Sophia
+                                    if state.config.read().await.music_output.eq_ignore_ascii_case("esp32") {
+                                        state.music.stop().await;
+                                    } else {
+                                        state.music.pause_for_voice().await;
+                                    }
                                     // Close old session if any and open fresh Gemini Live session
                                     if let Some(old) = gemini_tx.take() {
                                         let _ = old.send(GeminiInbound::Close).await;

@@ -13,8 +13,8 @@ android {
         applicationId = "com.sanchos.sophiallmnode"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.2.2"
+        versionCode = 11
+        versionName = "2.2.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -76,4 +76,5 @@ dependencies {
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0")
     implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
