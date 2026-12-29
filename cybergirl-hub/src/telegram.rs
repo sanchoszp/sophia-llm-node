@@ -3920,6 +3920,34 @@ async fn extract_video_nonverbal(ffmpeg_path: &str, mp4_bytes: &[u8]) -> (Option
 }
 
 async fn convert_ogg_to_wav16k(ffmpeg_path: &str, ogg_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    // On Android (no ffmpeg binary), use native MediaExtractor+MediaCodec decoder on :8770/v1/audio/decode
+    #[cfg(target_os = "android")]
+    {
+        let _ = ffmpeg_path;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let resp = client
+            .post("http://127.0.0.1:8770/v1/audio/decode")
+            .header("Content-Type", "audio/ogg")
+            .body(ogg_bytes.to_vec())
+            .send()
+            .await
+            .map_err(|e| format!("Android audio/decode error: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Android audio/decode HTTP {}", resp.status()));
+        }
+        let wav = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        if wav.len() < 44 {
+            return Err("Android audio/decode returned empty WAV".to_string());
+        }
+        return Ok(wav);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
     use tokio::io::AsyncWriteExt;
     let bin = if ffmpeg_path.trim().is_empty() { "ffmpeg" } else { ffmpeg_path.trim() };
     let mut cmd = tokio::process::Command::new(bin);
@@ -3941,6 +3969,7 @@ async fn convert_ogg_to_wav16k(ffmpeg_path: &str, ogg_bytes: &[u8]) -> Result<Ve
         return Err(format!("ffmpeg failed: {}", err.trim()));
     }
     Ok(out.stdout)
+    }
 }
 
 /// Deterministic cross-layer memory deduplicator (<1ms, zero LLM cost).
@@ -4139,6 +4168,9 @@ async fn call_gallery_local_telegram(
                                 }
                                 Err(e) => {
                                     warn!("[Gallery GPU] OGG->WAV convert failed: {}", e);
+                                    if text_joined.is_empty() {
+                                        text_joined.push_str("[Не удалось декодировать голосовое сообщение — скажи Саше коротко, что не расслышала голосовое.]");
+                                    }
                                 }
                             }
                         }

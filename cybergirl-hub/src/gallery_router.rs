@@ -472,12 +472,82 @@ pub fn classify_system1_intent(text: &str) -> Option<System1Intent> {
     None
 }
 
+
+/// Deterministic fast-path extractor for direct music playback requests
+/// ("Включи украинские хиты 2026 ремикс", "А включи каспийский груз", "Поставь трек ...").
+/// Excludes smart-home/device words (свет, лампа, лента, розетка, режим, таймер, камера)
+/// so 4B local models never hallucinate "Включаю!" without actually calling play_music.
+pub fn extract_play_music_query(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 90 || trimmed.contains('?') {
+        return None;
+    }
+    let low = trimmed.to_lowercase();
+    if low.starts_with("не ") || low.contains(" не ") {
+        return None;
+    }
+    let non_music = [
+        "свет", "ламп", "люстр", "розетк", "лент", "подсветк", "ночник",
+        "обогреват", "кондицион", "чайник", "бойлер", "режим", "таймер",
+        "будильник", "камер", "экран", "телевиз", "комп", "монитор", "микрофон",
+        "уведомлен", "тревог", "голос", "перевод", "поиск", "браузер",
+    ];
+    if non_music.iter().any(|k| low.contains(k)) {
+        return None;
+    }
+
+    let prefixes = [
+        "а включи музыку ", "а включи трек ", "а включи песню ", "а включи ",
+        "включи пожалуйста музыку ", "включи пожалуйста ",
+        "включи музыку ", "включи трек ", "включи песню ", "включи ",
+        "вруби музыку ", "вруби трек ", "вруби ",
+        "поставь музыку ", "поставь трек ", "поставь песню ",
+        "сыграй ",
+    ];
+    for pref in prefixes {
+        if low.starts_with(pref) {
+            let pref_chars = pref.chars().count();
+            let q: String = trimmed.chars().skip(pref_chars).collect();
+            let q = q.trim().trim_matches(|c: char| matches!(c, '.' | '!' | '"' | '«' | '»')).trim();
+            if q.chars().count() >= 2 {
+                return Some(q.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Executes unambiguous System-1 device/media command immediately without waking the phone GPU.
 pub async fn try_system1_fast_path(
     state: &Arc<AppState>,
     cfg: &crate::config::AppConfig,
     user_text: &str,
 ) -> Option<String> {
+    if let Some(music_q) = extract_play_music_query(user_text) {
+        let t0 = std::time::Instant::now();
+        return match state
+            .music
+            .play(
+                music_q.clone(),
+                cfg.yt_dlp_path.clone(),
+                cfg.ffmpeg_path.clone(),
+                cfg.music_volume,
+                cfg.music_output.clone(),
+                state.device_audio_tx.clone(),
+            )
+            .await
+        {
+            Ok(title) => {
+                info!("[System-1 Fast-Path] PlayMusic '{}' -> '{}' in {}ms", music_q, title, t0.elapsed().as_millis());
+                Some(format!("Включила! 🎶\n🎵 {}", title.trim()))
+            }
+            Err(e) => {
+                tracing::warn!("[System-1 Fast-Path] PlayMusic '{}' failed: {}", music_q, e);
+                Some(format!("Не удалось включить «{}»: {}", music_q, e))
+            }
+        };
+    }
+
     let intent = classify_system1_intent(user_text)?;
     let t0 = std::time::Instant::now();
     let reply = match intent {
@@ -855,3 +925,28 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
     (block, count)
 }
 
+
+#[cfg(test)]
+mod play_music_fast_path_tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_play_music_query() {
+        assert_eq!(
+            extract_play_music_query("Включи украинские хиты 2026 ремикс").as_deref(),
+            Some("украинские хиты 2026 ремикс")
+        );
+        assert_eq!(
+            extract_play_music_query("А включи русские хиты 2000х ремикс").as_deref(),
+            Some("русские хиты 2000х ремикс")
+        );
+        assert_eq!(
+            extract_play_music_query("Включи каспийский груз ремиксы").as_deref(),
+            Some("каспийский груз ремиксы")
+        );
+        assert!(extract_play_music_query("Включи свет на кухне").is_none());
+        assert!(extract_play_music_query("Включи ленту").is_none());
+        assert!(extract_play_music_query("Включи камеру").is_none());
+        assert!(extract_play_music_query("Не включай музыку").is_none());
+    }
+}

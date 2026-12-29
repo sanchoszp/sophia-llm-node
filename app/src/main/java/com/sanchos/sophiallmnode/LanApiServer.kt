@@ -833,6 +833,24 @@ class LanApiServer(
           keepAlive = handleChatCompletions(bodyBytes, out, keepAlive)
         }
 
+        method == "POST" && path == "/v1/audio/decode" -> {
+          val wav = AudioDecoder.decodeTo16kMonoWav(ctx, bodyBytes)
+          if (wav != null && wav.size >= 44) {
+            val headers = buildString {
+              append("HTTP/1.1 200 OK\r\n")
+              append("Content-Type: audio/wav\r\n")
+              append("Content-Length: ${wav.size}\r\n")
+              append("Connection: close\r\n\r\n")
+            }
+            out.write(headers.toByteArray(Charsets.US_ASCII))
+            out.write(wav)
+            out.flush()
+            keepAlive = false
+          } else {
+            writeJson(out, 422, "Unprocessable Entity", JSONObject().put("ok", false).put("error", "Audio decode failed").toString(), keepAlive)
+          }
+        }
+
         method == "POST" && path == "/v1/audio/transcriptions" -> {
           handleAudioTranscriptions(bodyBytes, contentType, out, keepAlive)
         }
@@ -956,15 +974,10 @@ class LanApiServer(
           val png = WebViewBrowser.screenshotPng(ctx, u, waitMs)
           if (png != null && png.size > 100) {
             val headers = buildString {
-              append("HTTP/1.1 200 OK
-")
-              append("Content-Type: image/png
-")
-              append("Content-Length: ${png.size}
-")
-              append("Connection: close
-
-")
+              append("HTTP/1.1 200 OK\r\n")
+              append("Content-Type: image/png\r\n")
+              append("Content-Length: ${png.size}\r\n")
+              append("Connection: close\r\n\r\n")
             }
             out.write(headers.toByteArray(Charsets.US_ASCII))
             out.write(png)
@@ -1140,7 +1153,8 @@ class LanApiServer(
           )
         )
         try {
-          val contents = Contents.of(listOf(Content.AudioBytes(wavBytes), Content.Text(promptText)))
+          val cleanWav = AudioDecoder.decodeTo16kMonoWav(ctx, wavBytes) ?: wavBytes
+          val contents = Contents.of(listOf(Content.AudioBytes(cleanWav), Content.Text(promptText)))
           val msg = conv.sendMessage(contents)
           msg.toString().trim()
         } finally {
