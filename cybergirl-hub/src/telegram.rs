@@ -329,6 +329,76 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                         let _ = send_telegram_text(&client, &token, chat_id, help_msg).await;
                         continue;
                     }
+                    if trimmed == "/wiki" || trimmed.starts_with("/wiki ") {
+                        let q = trimmed.strip_prefix("/wiki").unwrap_or("").trim().to_string();
+                        let reply = tokio::task::spawn_blocking(move || {
+                            if q.is_empty() {
+                                let st = crate::offline_wiki::status_json();
+                                let count = st["archive_count"].as_u64().unwrap_or(0);
+                                let total = st["total_articles"].as_u64().unwrap_or(0);
+                                let wdir = st["wiki_dir"].as_str().unwrap_or("");
+                                if count == 0 {
+                                    format!(
+                                        "📚 Офлайн-Википедия пока не найдена.\nПоложи Kiwix .zim файл (например wikipedia_ru_all_nopic.zim) в папку:\n{}\nПосле этого работает /wiki <запрос> и автопоиск при вопросах.",
+                                        wdir
+                                    )
+                                } else {
+                                    let mut lines = vec![format!("📚 Офлайн-Википедия: {} архив(ов), {} статей:", count, total)];
+                                    if let Some(arr) = st["archives"].as_array() {
+                                        for a in arr {
+                                            lines.push(format!(
+                                                "• {} — {:.1} МБ ({} статей)",
+                                                a["file_name"].as_str().unwrap_or(""),
+                                                a["size_mb"].as_f64().unwrap_or(0.0),
+                                                a["article_count"].as_u64().unwrap_or(0),
+                                            ));
+                                        }
+                                    }
+                                    lines.push("Поиск: /wiki <тема>".to_string());
+                                    lines.join("\n")
+                                }
+                            } else {
+                                let hits = crate::offline_wiki::search_all(&q, 3, 1200);
+                                if hits.is_empty() {
+                                    format!("📚 В локальных .zim-архивах ничего не найдено по запросу «{}».", q)
+                                } else {
+                                    let top = &hits[0];
+                                    let mut out = format!("📚 {} ({}):\n\n{}", top.title, top.archive, top.snippet);
+                                    if hits.len() > 1 {
+                                        let others: Vec<String> = hits[1..].iter().map(|h| h.title.clone()).collect();
+                                        out.push_str(&format!("\n\nПохожие статьи: {}", others.join(", ")));
+                                    }
+                                    out
+                                }
+                            }
+                        }).await.unwrap_or_else(|e| format!("⚠️ Ошибка чтения .zim: {}", e));
+                        let _ = send_telegram_text(&client, &token, chat_id, &reply).await;
+                        continue;
+                    }
+                    if trimmed == "/lora" {
+                        let st = crate::lora_flywheel::stats_json();
+                        let reply = format!(
+                            "🧠 LoRA Flywheel:\n• SFT-примеров: {}\n• DPO/Regression-кейсов: {}\n• Экспорт: /api/lora/export?format=sft и format=dpo",
+                            st["sft_count"].as_u64().unwrap_or(0),
+                            st["dpo_count"].as_u64().unwrap_or(0),
+                        );
+                        let _ = send_telegram_text(&client, &token, chat_id, &reply).await;
+                        continue;
+                    }
+                    if trimmed == "/tools" {
+                        let tools = crate::dynamic_tools::list_tools();
+                        let reply = if tools.is_empty() {
+                            "🛠 Пользовательских инструментов пока нет. Создаются в локальном чате или через /api/tools/custom.".to_string()
+                        } else {
+                            let mut lines = vec![format!("🛠 Пользовательские инструменты ({}):", tools.len())];
+                            for t in tools {
+                                lines.push(format!("• {} ({}) — {}", t.name, t.runtime, t.description));
+                            }
+                            lines.join("\n")
+                        };
+                        let _ = send_telegram_text(&client, &token, chat_id, &reply).await;
+                        continue;
+                    }
                     if trimmed == "/clear" {
                         histories.remove(&chat_id);
                         let cfg_snap = state.config.read().await.clone();
@@ -2749,7 +2819,11 @@ async fn call_gemini_telegram(
             persona_lock,
             style_lessons_block
         );
-        let gallery_dynamic = select_gallery_memory_layers(
+        let q_wiki = last_q.clone();
+        let wiki_rag = tokio::task::spawn_blocking(move || crate::offline_wiki::auto_rag_block(&q_wiki))
+            .await
+            .unwrap_or_default();
+        let mut gallery_dynamic = select_gallery_memory_layers(
             mem_tier,
             &last_q,
             &now_str,
@@ -2763,6 +2837,9 @@ async fn call_gemini_telegram(
             &nuance_block,
             &act_block,
         );
+        if !wiki_rag.is_empty() {
+            gallery_dynamic.push_str(&wiki_rag);
+        }
         return call_gallery_local_telegram(
             client,
             state,
@@ -2807,6 +2884,13 @@ async fn call_gemini_telegram(
         pgmem_block,
         nuance_block
     );
+    let q_wiki_cloud = last_q.clone();
+    let wiki_rag_cloud = tokio::task::spawn_blocking(move || crate::offline_wiki::auto_rag_block(&q_wiki_cloud))
+        .await
+        .unwrap_or_default();
+    if !wiki_rag_cloud.is_empty() {
+        lc_slice.push_str(&wiki_rag_cloud);
+    }
     let symfsm_block = crate::living_core::run_symfsm_metacognition(&state, &last_q).await;
     if !symfsm_block.is_empty() {
         lc_slice.push_str(&symfsm_block);

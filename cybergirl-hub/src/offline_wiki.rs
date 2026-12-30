@@ -382,17 +382,35 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
+fn title_case_words(s: &str) -> String {
+    s.split_whitespace()
+        .map(capitalize_first)
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
 fn url_candidates(query: &str) -> Vec<String> {
     let q = query.trim();
     if q.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let underscore = q.replace(' ', "_");
+    let title_under = title_case_words(q);
     let cap_space = capitalize_first(q);
     let cap_under = cap_space.replace(' ', "_");
+    let underscore = q.replace(' ', "_");
     let low_under = q.to_lowercase().replace(' ', "_");
-    for c in [cap_under, underscore, cap_space, q.to_string(), low_under] {
+
+    // Russian/Ukrainian Wikipedia biographies use "Фамилия,_Имя" (e.g. "Шевченко,_Тарас_Григорьевич")
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut reversed = String::new();
+    if words.len() == 2 {
+        reversed = format!("{},_{}", capitalize_first(words[1]), capitalize_first(words[0]));
+    } else if words.len() == 3 {
+        reversed = format!("{},_{}_{}", capitalize_first(words[2]), capitalize_first(words[0]), capitalize_first(words[1]));
+    }
+
+    for c in [title_under, reversed, cap_under, underscore, cap_space, q.to_string(), low_under] {
         if !c.is_empty() && !out.contains(&c) {
             out.push(c);
         }
@@ -670,7 +688,9 @@ pub fn extract_wiki_topic(user_text: &str) -> Option<String> {
         "who is ",
     ];
     for p in prefixes {
-        if let Some(rest) = low.strip_prefix(p) {
+        if low.starts_with(p) {
+            let prefix_chars = p.chars().count();
+            let rest: String = raw.chars().skip(prefix_chars).collect();
             let clean = rest
                 .trim()
                 .trim_end_matches(|c: char| matches!(c, '?' | '!' | '.' | ',' | ';' | ':'))
@@ -689,8 +709,10 @@ pub fn auto_rag_block(user_text: &str) -> String {
     };
     let hits = search_all(&topic, 1, 1400);
     let Some(hit) = hits.first() else {
+        tracing::info!("[OfflineWiki] no local .zim hit for topic '{}'", topic);
         return String::new();
     };
+    tracing::info!("[OfflineWiki] injected '{}' from {} ({} chars)", hit.title, hit.archive, hit.snippet.chars().count());
     format!(
         "\n\n[Офлайн-Википедия ({}) — «{}»]:\n{}\nИспользуй этот проверенный фрагмент из локальной энциклопедии как опору для точного ответа.",
         hit.archive, hit.title, hit.snippet
@@ -785,7 +807,10 @@ mod tests {
     #[test]
     fn test_extract_wiki_topic() {
         assert_eq!(extract_wiki_topic("Что такое фотодиод?").as_deref(), Some("фотодиод"));
-        assert_eq!(extract_wiki_topic("Хто такий Нікола Тесла?").as_deref(), Some("нікола тесла"));
+        assert_eq!(extract_wiki_topic("Хто такий Нікола Тесла?").as_deref(), Some("Нікола Тесла"));
+        let cands = url_candidates("Тарас Шевченко");
+        assert!(cands.contains(&"Тарас_Шевченко".to_string()));
+        assert!(cands.contains(&"Шевченко,_Тарас".to_string()));
         assert!(extract_wiki_topic("Привет, как дела?").is_none());
     }
 }
