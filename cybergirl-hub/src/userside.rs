@@ -1247,7 +1247,12 @@ pub fn build_new_task_voice_prompt(task: &UserSideTask) -> String {
     let clean_desc = strip_zoe_power_block(&task.description);
     let short_desc: String = clean_desc.chars().take(160).collect();
     let ru_type = crate::tg_channel::normalize_threat_text_ru_tts(&task.type_name);
-    let ru_addr = crate::tg_channel::normalize_threat_text_ru_tts(&task.address);
+    let raw_addr = if !task.address.trim().is_empty() {
+        task.address.as_str()
+    } else {
+        task.customer.as_str()
+    };
+    let ru_addr = crate::tg_channel::normalize_threat_text_ru_tts(raw_addr);
     let ru_desc = crate::tg_channel::normalize_threat_text_ru_tts(&short_desc);
     let mut details = format!("Заявка номер {}", task.id);
     if !ru_type.trim().is_empty() {
@@ -1267,9 +1272,20 @@ pub fn build_new_task_voice_prompt(task: &UserSideTask) -> String {
 }
 
 fn is_closed_state_name(state_name: &str) -> bool {
-    let low = state_name.to_lowercase();
-    low.contains("выполнен")
-        || low.contains("виконан")
+    let low = state_name.trim().to_lowercase();
+    if low.contains("не выполнен")
+        || low.contains("не виконан")
+        || low.contains("не закрыт")
+        || low.contains("не закрит")
+        || low.starts_with("невыполн")
+        || low.starts_with("невикон")
+    {
+        return false;
+    }
+    low.starts_with("выполнен")
+        || low.starts_with("виконан")
+        || low == "выполнено"
+        || low == "виконано"
         || low.contains("закрыт")
         || low.contains("закрит")
         || low.contains("отменен")
@@ -1362,7 +1378,7 @@ pub fn spawn_userside_monitor(state: Arc<AppState>) {
                                             state
                                                 .push_log(
                                                     "system",
-                                                    format!("🆕 UserSide #{}: {} ({})", t.id, t.type_name, t.address),
+                                                    format!("🆕 UserSide #{}: {} ({})", t.id, t.type_name, if !t.address.is_empty() { &t.address } else { &t.customer }),
                                                 )
                                                 .await;
 
@@ -2577,4 +2593,46 @@ pub async fn debug_notepad_forms(cfg: &AppConfig) -> Result<String, String> {
         }
     }
     Ok(out.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_state_name_does_not_match_not_completed() {
+        assert!(!is_closed_state_name("Не выполнено"));
+        assert!(!is_closed_state_name("Не виконано"));
+        assert!(!is_closed_state_name("Не закрыто"));
+        assert!(!is_closed_state_name("В работе"));
+        assert!(!is_closed_state_name("Отложено"));
+        assert!(is_closed_state_name("Выполнено"));
+        assert!(is_closed_state_name("Виконано"));
+        assert!(is_closed_state_name("Закрыто"));
+        assert!(is_closed_state_name("Отменено"));
+        assert!(is_closed_state_name("Скасовано"));
+    }
+
+    #[test]
+    fn voice_prompt_falls_back_to_customer_when_address_empty() {
+        let task = UserSideTask {
+            id: 9075,
+            type_name: "Ремонт".to_string(),
+            state_id: 1,
+            state_name: "Не выполнено".to_string(),
+            description: "Нет интернета".to_string(),
+            address: String::new(),
+            customer: "Дом: Космическая, 91 Подъезд: 2 Этаж: 3 Квартира: 47".to_string(),
+            phone: String::new(),
+            date_do: String::new(),
+            date_add: String::new(),
+            assignees: vec![],
+            customer_ids: vec![],
+            is_expired: false,
+            power_info: String::new(),
+        };
+        let prompt = build_new_task_voice_prompt(&task);
+        assert!(prompt.contains("9075"));
+        assert!(prompt.contains("Космическая"));
+    }
 }
