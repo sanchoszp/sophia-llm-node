@@ -6005,13 +6005,17 @@ fn spawn_spontaneous_telegram_loop(state: Arc<AppState>) {
             if hr >= 2 && hr < 9 {
                 continue;
             }
-            send_spontaneous_telegram_message(state.clone()).await;
+            send_spontaneous_telegram_message_ex(state.clone(), false).await;
         }
     });
 }
 
-/// Generates and sends one spontaneous, context-aware first message in Telegram.
+/// Generates and sends one spontaneous, context-aware first message in Telegram (manual trigger bypasses recent-chat cooldown).
 pub async fn send_spontaneous_telegram_message(state: Arc<AppState>) {
+    send_spontaneous_telegram_message_ex(state, true).await;
+}
+
+async fn send_spontaneous_telegram_message_ex(state: Arc<AppState>, manual: bool) {
     let cfg = state.config.read().await.clone();
     let token = cfg.telegram_bot_token.trim().to_string();
     let chats = cfg.parsed_telegram_chats();
@@ -6019,11 +6023,19 @@ pub async fn send_spontaneous_telegram_message(state: Arc<AppState>) {
         return;
     }
 
-    // Proactive Interruption Budget: quiet hours (00:30-08:00), daily cap (6), and exponential backoff
+    // Proactive Interruption Budget: quiet hours (00:30-08:00), daily cap (6), exponential backoff, and recent-chat guard (90m)
     let now_local = chrono::Local::now();
     let now_unix = chrono::Utc::now().timestamp();
     let today_key = now_local.format("%Y-%m-%d").to_string();
-    {
+    if !manual {
+        let last_user_unix = state.living_core.read().await.last_user_msg_unix;
+        if last_user_unix > 0 && now_unix.saturating_sub(last_user_unix) < 90 * 60 {
+            info!(
+                "Spontaneous TG message skipped: user chatted {}m ago (< 90m)",
+                now_unix.saturating_sub(last_user_unix) / 60
+            );
+            return;
+        }
         use chrono::Timelike;
         let mut budget = state.proactive_budget.write().await;
         if let Err(reason) = budget.can_send(
@@ -6051,8 +6063,22 @@ pub async fn send_spontaneous_telegram_message(state: Arc<AppState>) {
         .unwrap_or("отдыхаешь у себя в комнате");
     let now_hr = chrono::Local::now().format("%H:%M").to_string();
 
+    // Feed recent chat history so Sophia never repeats "Привет! Как прошел день / работа?" after an active chat
+    let recent_turns: Vec<(String, String)> = {
+        let h = state.chat_history.read().await;
+        let n = h.turns.len();
+        let from = n.saturating_sub(6);
+        h.turns[from..]
+            .iter()
+            .map(|t| {
+                let role = if t.role == "user" { "user" } else { "model" };
+                (role.to_string(), t.text.chars().take(220).collect())
+            })
+            .collect()
+    };
+
     let prompt = format!(
-        "[Напиши ему ПЕРВОЙ в Telegram — короткое, спонтанное, живое сообщение от 18-летней девушки (1-2 фразы, строго в женском роде, без официоза!).          Контекст: сейчас {}, в {} {}°C ({}), ты только что {}, настроение «{}», вайб «{}»{}.          Можешь подколоть, поделиться своим занятием, спросить как он или прокомментировать погоду. Без списков и без «чем помочь».]",
+        "[Напиши ему ПЕРВОЙ в Telegram — короткое, спонтанное, живое сообщение от 18-летней девушки (1-2 фразы, строго в женском роде, без официоза!). Контекст: сейчас {}, в {} {}°C ({}), ты только что {}, настроение «{}», вайб «{}»{}. ВАЖНО: посмотри на недавние сообщения выше! Если вы сегодня уже здоровались или он уже рассказывал про работу/день — КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО снова писать «Привет!», «Как прошла работа?» или «Как прошел твой день?». Поделись своим живым наблюдением, подколи по теме или затронь что-то новое. Без списков и без «чем помочь».]",
         now_hr,
         w.city,
         w.temp_c,
@@ -6068,7 +6094,11 @@ pub async fn send_spontaneous_telegram_message(state: Arc<AppState>) {
     ) + &ep_hint;
 
     let client = state.http_ext.clone();
-    let mut temp_hist = vec![json!({ "role": "user", "parts": [{ "text": prompt }] })];
+    let mut temp_hist: Vec<Value> = recent_turns
+        .into_iter()
+        .map(|(r, txt)| json!({ "role": r, "parts": [{ "text": txt }] }))
+        .collect();
+    temp_hist.push(json!({ "role": "user", "parts": [{ "text": prompt }] }));
     let chat_id = chats[0];
     match call_gemini_telegram(&client, state.clone(), &token, chat_id, &mut temp_hist).await {
         Ok(reply) if !reply.trim().is_empty() => {
@@ -6077,6 +6107,10 @@ pub async fn send_spontaneous_telegram_message(state: Arc<AppState>) {
                 .write()
                 .await
                 .record_spontaneous_sent(chrono::Utc::now().timestamp(), &today_key);
+            {
+                let mut h = state.chat_history.write().await;
+                h.add_turn("assistant", reply.trim().to_string());
+            }
             state.push_log("ai", format!("TG (первой): {}", reply.trim())).await;
             deliver_telegram_reply(&client, &state, &token, chat_id, &reply).await;
         }

@@ -4340,13 +4340,26 @@ pub async fn run_dmn_impulse(state: Arc<AppState>, allow_proactive_send: bool) -
             && !t_low.contains(" тебя ")
             && !t_low.contains(" твой");
         if !is_third_person_narration && cfg.living_personality_enabled && !cfg.telegram_bot_token.trim().is_empty() && !chats.is_empty() {
-            let client = state.http_ext.clone();
-            let _ = crate::telegram::send_telegram_text(&client, cfg.telegram_bot_token.trim(), chats[0], &thought).await;
-            let mut lc = state.living_core.write().await;
-            lc.last_dmn_proactive_unix = now_unix;
-            lc.boredom = (lc.boredom - 25.0).max(10.0);
-            lc.save();
-            state.push_log("ai", format!("TG (DMN): {}", thought)).await;
+            let now_l = Local::now();
+            let today_k = now_l.format("%Y-%m-%d").to_string();
+            let allowed = {
+                let mut b = state.proactive_budget.write().await;
+                b.can_send(now_unix, now_l.hour(), now_l.minute(), &today_k, false).is_ok()
+            };
+            if allowed {
+                let client = state.http_ext.clone();
+                let _ = crate::telegram::send_telegram_text(&client, cfg.telegram_bot_token.trim(), chats[0], &thought).await;
+                state.proactive_budget.write().await.record_spontaneous_sent(now_unix, &today_k);
+                {
+                    let mut h = state.chat_history.write().await;
+                    h.add_turn("assistant", thought.clone());
+                }
+                let mut lc = state.living_core.write().await;
+                lc.last_dmn_proactive_unix = now_unix;
+                lc.boredom = (lc.boredom - 25.0).max(10.0);
+                lc.save();
+                state.push_log("ai", format!("TG (DMN): {}", thought)).await;
+            }
         }
     }
 
@@ -4615,8 +4628,16 @@ pub fn spawn_living_core_loop(state: Arc<AppState>) {
                 if let Some((_lid, topic)) = due_loop {
                     let cfg = state.config.read().await.clone();
                     let chats = cfg.parsed_telegram_chats();
-                    if !cfg.telegram_bot_token.trim().is_empty() && !chats.is_empty() {
-                        let l_sys = "Ты — София, 18-летняя девушка. Саша раньше упоминал одно дело или план, и сейчас самое время мягко и живо поинтересоваться, как прошло (1 короткое естественное сообщение, женский род, без официоза).";
+                    let now_l = Local::now();
+                    let today_k = now_l.format("%Y-%m-%d").to_string();
+                    let last_u = state.living_core.read().await.last_user_msg_unix;
+                    let quiet_ok = last_u == 0 || now_unix.saturating_sub(last_u) >= 60 * 60;
+                    let budget_ok = quiet_ok && {
+                        let mut b = state.proactive_budget.write().await;
+                        b.can_send(now_unix, now_l.hour(), now_l.minute(), &today_k, false).is_ok()
+                    };
+                    if budget_ok && !cfg.telegram_bot_token.trim().is_empty() && !chats.is_empty() {
+                        let l_sys = "Ты — София, 18-летняя девушка. Саша раньше упоминал одно дело или план, и сейчас самое время мягко и живо поинтересоваться, как прошло (1 короткое естественное сообщение, женский род, без официоза, БЕЗ повторного «Привет! Как дела?»).";
                         let l_usr = format!("Саша раньше говорил: «{}». Спроси по-человечески, как там дела.", topic);
                         let msg = crate::telegram::run_sophia_voice_llm(&state, l_sys, &l_usr, 95, 0.72)
                             .await
@@ -4625,6 +4646,11 @@ pub fn spawn_living_core_loop(state: Arc<AppState>) {
                             .unwrap_or_else(|| format!("Саш, а как там с этим делом — «{}»? Всё получилось?", topic.chars().take(60).collect::<String>()));
                         let client = state.http_ext.clone();
                         let _ = crate::telegram::send_telegram_text(&client, cfg.telegram_bot_token.trim(), chats[0], msg.trim()).await;
+                        state.proactive_budget.write().await.record_spontaneous_sent(now_unix, &today_k);
+                        {
+                            let mut h = state.chat_history.write().await;
+                            h.add_turn("assistant", msg.trim().to_string());
+                        }
                         state.push_log("ai", format!("TG (OpenLoop): {}", msg.trim())).await;
                     }
                 }
