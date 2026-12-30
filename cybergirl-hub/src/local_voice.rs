@@ -825,7 +825,7 @@ async fn ask_and_stream_gallery_voice(
                 messages.push(json!({
                     "role": "user",
                     "content": format!(
-                        "Результат инструмента {}: {}. Теперь ответь Саше коротко голосом (1-2 предложения).",
+                        "Результат инструмента {}: {}. Ответь Саше коротко голосом (1-2 предложения) сразу от себя — БЕЗ вводных вроде «мне диспетчер сказал», «по словам диспетчера» или «по данным системы».",
                         tool_name, tool_result
                     )
                 }));
@@ -983,13 +983,22 @@ pub async fn run_local_voice_session(
                         let t = txt.trim().to_string();
                         if !t.is_empty() {
                             let cfg_now = state.config.read().await.clone();
-                            if t.starts_with("[Обновление из канала ") {
+                            let is_sky_clear = t.starts_with("[ОТБОЙ ТРЕВОГИ")
+                                || (t.starts_with("[Дежурный по небу ") && t.contains("ОТБОЙ"));
+                            let is_sky_alert = t.starts_with("[СРОЧНО • ВОЗДУШНАЯ УГРОЗА")
+                                || t.starts_with("[СРОЧНО • Дежурный по небу")
+                                || t.starts_with("[Обновление из канала ");
+                            if is_sky_clear || is_sky_alert {
                                 let first_line = t.lines().next().unwrap_or(&t);
                                 let summary = first_line
                                     .split_once("]:")
                                     .map(|(_, r)| r.trim())
                                     .unwrap_or(first_line);
-                                let spoken = format!("Саша, осторожнее! {}.", summary.trim_end_matches('.'));
+                                let spoken = if is_sky_clear {
+                                    format!("Саша, отбой! {}.", summary.trim_end_matches('.'))
+                                } else {
+                                    format!("Саша, осторожнее! {}.", summary.trim_end_matches('.'))
+                                };
                                 state.push_log("ai", &spoken).await;
                                 let spk = if cfg_now.silero_speaker.trim().is_empty() { "xenia".to_string() } else { cfg_now.silero_speaker.trim().to_string() };
                                 let spoken_c = spoken.clone();
