@@ -13,8 +13,8 @@ android {
         applicationId = "com.sanchos.sophiallmnode"
         minSdk = 29
         targetSdk = 35
-        versionCode = 45
-        versionName = "2.8.8"
+        versionCode = 46
+        versionName = "2.8.9"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

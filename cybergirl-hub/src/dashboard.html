@@ -453,10 +453,19 @@
           <input id="nightmareUrl" placeholder="Пусто = встроенный AbsoluteReality на S25 NPU (или http://IP:8820)" style="flex:1.4;" />
           <input id="nightmareToken" type="password" placeholder="Bearer токен из Nightmare Mobile" style="flex:1.2;" />
         </div>
-        <div class="row">
-          <input id="nightmareModel" placeholder="absolutereality" style="flex:1.2;" title="ID модели в Nightmare Mobile (для /img)" />
-          <input id="nightmareSteps" type="number" min="1" max="60" value="20" style="width:76px;" title="Шаги (steps)" />
-          <input id="nightmareCfg" type="number" step="0.5" min="0.5" max="20" value="7.0" style="width:76px;" title="CFG scale" />
+        <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;">
+          <select id="nightmareModel" style="flex:1.6;min-width:190px;" onchange="onNightmareModelChange()" title="Модель SD 1.5 на NPU">
+            <option value="absolutereality">AbsoluteReality (SD 1.5)</option>
+            <option value="hyperspire_v5">HyperSpire V5 (Fast SD 1.5)</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#9eb3d6;margin:0;">
+            <span>Steps</span>
+            <input id="nightmareSteps" type="number" min="1" max="60" value="20" style="width:66px;" onchange="onNightmareParamEdit()" title="Шаги генерации для выбранной модели" />
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:#9eb3d6;margin:0;">
+            <span>CFG</span>
+            <input id="nightmareCfg" type="number" step="0.5" min="0.5" max="20" value="7.0" style="width:66px;" onchange="onNightmareParamEdit()" title="CFG scale для выбранной модели" />
+          </label>
           <button type="button" class="sec" onclick="testNightmareApi()">Проверить связь и модели</button>
         </div>
         <div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(10,18,40,0.55);border:1px solid rgba(0,240,255,0.2);">
@@ -810,9 +819,14 @@ async function loadConfig() {
   document.getElementById('tgSpontEn').checked = cfgCache.telegram_spontaneous_enabled !== false;
   document.getElementById('nightmareUrl').value = cfgCache.nightmare_api_url || '';
   document.getElementById('nightmareToken').value = cfgCache.nightmare_api_token || '';
-  document.getElementById('nightmareModel').value = cfgCache.nightmare_model || 'absolutereality';
-  document.getElementById('nightmareSteps').value = cfgCache.nightmare_steps || 20;
-  document.getElementById('nightmareCfg').value = (cfgCache.nightmare_cfg ?? 7.0);
+  ensureNightmarePresets();
+  const activeNm = cfgCache.nightmare_model || 'absolutereality';
+  ensureNightmareModelOption(activeNm);
+  document.getElementById('nightmareModel').value = activeNm;
+  window._lastNightmareModel = activeNm;
+  const activePreset = cfgCache.nightmare_model_presets[activeNm] || defaultPresetForModel(activeNm);
+  document.getElementById('nightmareSteps').value = activePreset.steps;
+  document.getElementById('nightmareCfg').value = activePreset.cfg;
   document.getElementById('nightmareSelfiePrompt').value = cfgCache.nightmare_selfie_prompt || '';
   document.getElementById('nightmareNegPrompt').value = cfgCache.nightmare_negative_prompt || '';
   document.getElementById('nightmareLiveCircle').checked = cfgCache.nightmare_live_circle_enabled !== false;
@@ -911,9 +925,15 @@ async function saveConfig() {
   cfgCache.telegram_spontaneous_enabled = document.getElementById('tgSpontEn').checked;
   cfgCache.nightmare_api_url = document.getElementById('nightmareUrl').value.trim();
   cfgCache.nightmare_api_token = document.getElementById('nightmareToken').value.trim();
-  cfgCache.nightmare_model = document.getElementById('nightmareModel').value.trim() || 'absolutereality';
-  cfgCache.nightmare_steps = parseInt(document.getElementById('nightmareSteps').value, 10) || 20;
-  cfgCache.nightmare_cfg = parseFloat(document.getElementById('nightmareCfg').value) || 7.0;
+  ensureNightmarePresets();
+  const curNm = document.getElementById('nightmareModel').value.trim() || 'absolutereality';
+  const curSteps = parseInt(document.getElementById('nightmareSteps').value, 10) || defaultPresetForModel(curNm).steps;
+  const curCfg = parseFloat(document.getElementById('nightmareCfg').value) || defaultPresetForModel(curNm).cfg;
+  cfgCache.nightmare_model = curNm;
+  cfgCache.nightmare_steps = curSteps;
+  cfgCache.nightmare_cfg = curCfg;
+  cfgCache.nightmare_model_presets[curNm] = { steps: curSteps, cfg: curCfg };
+  window._lastNightmareModel = curNm;
   cfgCache.nightmare_selfie_prompt = document.getElementById('nightmareSelfiePrompt').value.trim();
   cfgCache.nightmare_negative_prompt = document.getElementById('nightmareNegPrompt').value.trim();
   cfgCache.nightmare_live_circle_enabled = document.getElementById('nightmareLiveCircle').checked;
@@ -1253,6 +1273,56 @@ async function setCopilot() {
   await fetch('/api/copilot', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled, interval_ms}) });
 }
 
+function defaultPresetForModel(m) {
+  const k = (m || '').toLowerCase();
+  if (k.includes('hyperspire') || k.includes('spire')) return { steps: 14, cfg: 4.5 };
+  return { steps: 20, cfg: 7.0 };
+}
+function ensureNightmarePresets() {
+  if (!cfgCache.nightmare_model_presets || typeof cfgCache.nightmare_model_presets !== 'object') {
+    cfgCache.nightmare_model_presets = {};
+  }
+  if (!cfgCache.nightmare_model_presets.absolutereality) {
+    cfgCache.nightmare_model_presets.absolutereality = { steps: 20, cfg: 7.0 };
+  }
+  if (!cfgCache.nightmare_model_presets.hyperspire_v5) {
+    cfgCache.nightmare_model_presets.hyperspire_v5 = { steps: 14, cfg: 4.5 };
+  }
+}
+function ensureNightmareModelOption(id) {
+  const sel = document.getElementById('nightmareModel');
+  if (!sel || !id) return;
+  if ([...sel.options].some(o => o.value === id)) return;
+  const opt = document.createElement('option');
+  opt.value = id;
+  opt.textContent = id;
+  sel.appendChild(opt);
+}
+function onNightmareModelChange() {
+  ensureNightmarePresets();
+  const sel = document.getElementById('nightmareModel');
+  const prev = window._lastNightmareModel;
+  if (prev) {
+    const pSteps = parseInt(document.getElementById('nightmareSteps').value, 10) || defaultPresetForModel(prev).steps;
+    const pCfg = parseFloat(document.getElementById('nightmareCfg').value) || defaultPresetForModel(prev).cfg;
+    cfgCache.nightmare_model_presets[prev] = { steps: pSteps, cfg: pCfg };
+  }
+  const next = sel.value.trim() || 'absolutereality';
+  const preset = cfgCache.nightmare_model_presets[next] || defaultPresetForModel(next);
+  document.getElementById('nightmareSteps').value = preset.steps;
+  document.getElementById('nightmareCfg').value = preset.cfg;
+  window._lastNightmareModel = next;
+  saveConfig();
+}
+function onNightmareParamEdit() {
+  ensureNightmarePresets();
+  const cur = document.getElementById('nightmareModel').value.trim() || 'absolutereality';
+  const s = parseInt(document.getElementById('nightmareSteps').value, 10) || defaultPresetForModel(cur).steps;
+  const c = parseFloat(document.getElementById('nightmareCfg').value) || defaultPresetForModel(cur).cfg;
+  cfgCache.nightmare_model_presets[cur] = { steps: s, cfg: c };
+  saveConfig();
+}
+
 async function testNightmareApi() {
   await saveConfig();
   const box = document.getElementById('nightmareStatus');
@@ -1263,6 +1333,14 @@ async function testNightmareApi() {
     const j = await r.json();
     if (j.ok) {
       box.style.color = 'var(--green)';
+      if (Array.isArray(j.models)) {
+        j.models.forEach(m => {
+          const s = String(m || '').trim();
+          if (s && !s.startsWith('upscaler_') && !s.includes(' ') && !s.startsWith('⚠')) {
+            ensureNightmareModelOption(s);
+          }
+        });
+      }
       const mods = (j.models && j.models.length) ? (' | Модели: ' + j.models.join(', ')) : (j.models_error ? (' | ' + j.models_error) : '');
       box.textContent = '✅ Телефон на связи!' + mods;
     } else {

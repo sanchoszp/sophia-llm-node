@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NightmareModelPreset {
+    pub steps: u32,
+    pub cfg: f32,
+}
+
 pub struct AppConfig {
     #[serde(default = "default_bind_addr")]
     pub bind_addr: String,
@@ -146,6 +152,8 @@ pub struct AppConfig {
     pub nightmare_steps: u32,
     #[serde(default = "default_nightmare_cfg")]
     pub nightmare_cfg: f32,
+    #[serde(default = "default_nightmare_model_presets")]
+    pub nightmare_model_presets: std::collections::BTreeMap<String, NightmareModelPreset>,
     #[serde(default = "default_nightmare_selfie_prompt")]
     pub nightmare_selfie_prompt: String,
     #[serde(default = "default_nightmare_negative_prompt")]
@@ -293,6 +301,12 @@ fn default_nightmare_model() -> String { "absolutereality".to_string() }
 fn default_active_skin() -> String { "default".to_string() }
 fn default_nightmare_steps() -> u32 { 20 }
 fn default_nightmare_cfg() -> f32 { 7.0 }
+fn default_nightmare_model_presets() -> std::collections::BTreeMap<String, NightmareModelPreset> {
+    let mut m = std::collections::BTreeMap::new();
+    m.insert("absolutereality".to_string(), NightmareModelPreset { steps: 20, cfg: 7.0 });
+    m.insert("hyperspire_v5".to_string(), NightmareModelPreset { steps: 14, cfg: 4.5 });
+    m
+}
 fn default_nightmare_circle_flow() -> String { "saved:circle".to_string() }
 fn default_nightmare_klein_model() -> String { "flux2_klein_4b".to_string() }
 fn default_nightmare_klein_size() -> u32 { 512 }
@@ -394,6 +408,7 @@ impl Default for AppConfig {
             nightmare_model: default_nightmare_model(),
             nightmare_steps: default_nightmare_steps(),
             nightmare_cfg: default_nightmare_cfg(),
+            nightmare_model_presets: default_nightmare_model_presets(),
             nightmare_selfie_prompt: default_nightmare_selfie_prompt(),
             nightmare_negative_prompt: default_nightmare_negative_prompt(),
             nightmare_circle_prompt: default_nightmare_circle_prompt(),

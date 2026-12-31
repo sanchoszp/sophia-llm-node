@@ -540,8 +540,13 @@ async fn generate_image_sized(
     } else {
         cfg.nightmare_model.trim().to_string()
     };
-    let steps = cfg.nightmare_steps.clamp(1, 60);
-    let cfg_scale = cfg.nightmare_cfg.clamp(0.5, 20.0);
+    let (raw_steps, raw_cfg) = cfg
+        .nightmare_model_presets
+        .get(&model)
+        .map(|p| (p.steps, p.cfg))
+        .unwrap_or((cfg.nightmare_steps, cfg.nightmare_cfg));
+    let steps = raw_steps.clamp(1, 60);
+    let cfg_scale = raw_cfg.clamp(0.5, 20.0);
     let skin_prof = load_skin_profile(cfg);
     let selfie_prefix = if force_square {
         if let Some(p) = skin_prof.as_ref().map(|p| p.circle_prompt.trim()).filter(|s| !s.is_empty()) {
