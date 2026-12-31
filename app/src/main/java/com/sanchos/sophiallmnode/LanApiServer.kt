@@ -925,13 +925,19 @@ class LanApiServer(
           val arr = org.json.JSONArray()
           if (!SdImageEngine.isEnginePresent(ctx)) {
             arr.put(JSONObject().put("id", "⚠️ нет libstable_diffusion_core.so"))
-          } else if (!SdImageEngine.isModelReady()) {
-            arr.put(JSONObject().put("id", "absolutereality (не скачана — нажми 🎨 SD в приложении)"))
           } else {
-            arr.put(JSONObject().put("id", "absolutereality").put("type", "sd15_qnn"))
-            val up = SdImageEngine.findUpscalerBin()
-            if (up != null) {
-              arr.put(JSONObject().put("id", "upscaler_realistic (4x)").put("file", up.name))
+            val ready = SdImageEngine.listReadyModels()
+            if (ready.isEmpty()) {
+              arr.put(JSONObject().put("id", "absolutereality (не скачана — нажми 🎨 SD в приложении)"))
+              arr.put(JSONObject().put("id", "hyperspire_v5 (не скачана — нажми ⚡ HyperSpire в приложении)"))
+            } else {
+              for (mid in ready) {
+                arr.put(JSONObject().put("id", mid).put("type", "sd15_qnn"))
+              }
+              val up = SdImageEngine.findUpscalerBin()
+              if (up != null) {
+                arr.put(JSONObject().put("id", "upscaler_realistic (4x)").put("file", up.name))
+              }
             }
           }
           val resp = JSONObject()
@@ -944,7 +950,10 @@ class LanApiServer(
         method == "POST" && path == "/v1/image/download" -> {
           val req = runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrNull()
           val incUp = req?.optBoolean("upscaler", true) ?: true
-          val started = SdImageEngine.startDownloadAsync(incUp)
+          val modelId = req?.optString("model", SdImageEngine.MODEL_ABSOLUTE_REALITY)
+            ?.ifBlank { SdImageEngine.MODEL_ABSOLUTE_REALITY }
+            ?: SdImageEngine.MODEL_ABSOLUTE_REALITY
+          val started = SdImageEngine.startDownloadAsync(incUp, modelId)
           val j = SdImageEngine.statusJson(ctx).put("started", started)
           writeJson(out, 200, "OK", j.toString(), keepAlive)
         }
@@ -964,7 +973,8 @@ class LanApiServer(
           val h = req.optInt("height", 512)
           val upscale = req.optBoolean("upscale", true)
           val seed = req.optLong("seed", -1L)
-          val res = SdImageEngine.generatePngBase64(ctx, prompt, neg, steps, cfg, w, h, upscale, seed)
+          val model = req.optString("model", req.optString("sd_model_checkpoint", SdImageEngine.MODEL_ABSOLUTE_REALITY)).trim()
+          val res = SdImageEngine.generatePngBase64(ctx, prompt, neg, steps, cfg, w, h, upscale, seed, model)
           if (res.isSuccess) {
             val arr = org.json.JSONArray().put(res.getOrThrow())
             val resp = JSONObject().put("ok", true).put("images", arr)

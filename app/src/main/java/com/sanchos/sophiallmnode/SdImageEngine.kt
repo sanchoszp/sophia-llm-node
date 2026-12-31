@@ -35,12 +35,15 @@ object SdImageEngine {
     private const val TAG = "SdImageEngine"
     private const val SD_PORT = 18081
     private const val BASE_DIR = "/sdcard/SophiaHub/sd_models"
-    private const val MODEL_SUBDIR = "absolutereality"
+    const val MODEL_ABSOLUTE_REALITY = "absolutereality"
+    const val MODEL_HYPERSPIRE_V5 = "hyperspire_v5"
     private const val UPSCALER_SUBDIR = "upscaler"
     private const val QNN_RUNTIME_DIR = "sd_qnn_runtime"
     private const val QNN_RUNTIME_STAMP = ".qnn_runtime_v2413"
     private const val ABS_REALITY_URL =
         "https://huggingface.co/xororz/sd-qnn/resolve/main/AbsoluteReality_qnn2.28_8gen2.zip"
+    private const val HYPERSPIRE_V5_URL =
+        "https://huggingface.co/Mr-J-369/HyperSpire-V5-SD1.5-qnn2.28/resolve/main/hyperspire_v50_qnn2.28_8gen2.zip"
 
     private val engineLock = Any()
     private val dlExec = Executors.newSingleThreadExecutor()
@@ -49,10 +52,21 @@ object SdImageEngine {
     @Volatile private var activeProcess: Process? = null
     @Volatile private var downloadProgress: Int = 0
     @Volatile private var downloadStatus: String = "idle"
+    @Volatile private var downloadingModel: String = ""
     @Volatile private var lastError: String = ""
     @Volatile private var cachedHelpText: String? = null
 
-    fun modelDir(): File = File(BASE_DIR, MODEL_SUBDIR)
+    fun normalizeModelId(raw: String?): String {
+        val k = raw.orEmpty().trim().lowercase()
+        return when {
+            k.contains("hyperspire") || k.contains("spire") -> MODEL_HYPERSPIRE_V5
+            else -> MODEL_ABSOLUTE_REALITY
+        }
+    }
+
+    fun modelDir(modelId: String = MODEL_ABSOLUTE_REALITY): File =
+        File(BASE_DIR, normalizeModelId(modelId))
+
     fun upscalerDir(): File = File(BASE_DIR, UPSCALER_SUBDIR)
 
     fun engineBinary(context: Context): File =
@@ -63,13 +77,16 @@ object SdImageEngine {
         return bin.exists() && bin.length() > 100_000L
     }
 
-    fun isModelReady(): Boolean {
-        val dir = modelDir()
+    fun isModelReady(modelId: String = MODEL_ABSOLUTE_REALITY): Boolean {
+        val dir = modelDir(modelId)
         return File(dir, "unet.bin").exists() &&
             File(dir, "vae_decoder.bin").exists() &&
             (File(dir, "clip_v2.mnn").exists() || File(dir, "clip.mnn").exists()) &&
             File(dir, "tokenizer.json").exists()
     }
+
+    fun listReadyModels(): List<String> =
+        listOf(MODEL_ABSOLUTE_REALITY, MODEL_HYPERSPIRE_V5).filter { isModelReady(it) }
 
     fun findUpscalerBin(): File? {
         val dir = upscalerDir()
@@ -80,15 +97,25 @@ object SdImageEngine {
     fun statusJson(context: Context): JSONObject {
         val up = findUpscalerBin()
         val qnnAssets = runCatching { context.assets.list("qnnlibs")?.size ?: 0 }.getOrDefault(0)
+        val absReady = isModelReady(MODEL_ABSOLUTE_REALITY)
+        val hyperReady = isModelReady(MODEL_HYPERSPIRE_V5)
+        val readyArr = JSONArray().apply {
+            if (absReady) put(MODEL_ABSOLUTE_REALITY)
+            if (hyperReady) put(MODEL_HYPERSPIRE_V5)
+        }
         return JSONObject().apply {
             put("engine_binary_present", isEnginePresent(context))
             put("qnn_runtime_assets", qnnAssets)
-            put("model_ready", isModelReady())
-            put("model_name", "absolutereality")
-            put("model_dir", modelDir().absolutePath)
+            put("model_ready", absReady || hyperReady)
+            put("absolutereality_ready", absReady)
+            put("hyperspire_v5_ready", hyperReady)
+            put("ready_models", readyArr)
+            put("model_name", if (absReady) MODEL_ABSOLUTE_REALITY else if (hyperReady) MODEL_HYPERSPIRE_V5 else MODEL_ABSOLUTE_REALITY)
+            put("model_dir", modelDir(MODEL_ABSOLUTE_REALITY).absolutePath)
             put("upscaler_ready", up != null)
             put("upscaler_file", up?.name ?: "")
             put("downloading", isDownloading.get())
+            put("downloading_model", downloadingModel)
             put("download_progress", downloadProgress)
             put("download_status", downloadStatus)
             put("busy", activeProcess != null)
@@ -142,17 +169,26 @@ object SdImageEngine {
         return runtimeDir
     }
 
-    fun startDownloadAsync(includeUpscaler: Boolean = true): Boolean {
+    fun startDownloadAsync(
+        includeUpscaler: Boolean = true,
+        modelId: String = MODEL_ABSOLUTE_REALITY,
+    ): Boolean {
         if (!isDownloading.compareAndSet(false, true)) return false
+        val targetId = normalizeModelId(modelId)
+        downloadingModel = targetId
         downloadProgress = 0
-        downloadStatus = "Starting download..."
+        downloadStatus = "Starting $targetId download..."
         dlExec.execute {
             try {
-                if (!isModelReady()) {
+                if (!isModelReady(targetId)) {
+                    val (url, label) = when (targetId) {
+                        MODEL_HYPERSPIRE_V5 -> HYPERSPIRE_V5_URL to "HyperSpire V5 (1.24 GB)"
+                        else -> ABS_REALITY_URL to "AbsoluteReality (1.05 GB)"
+                    }
                     downloadAndUnzip(
-                        url = ABS_REALITY_URL,
-                        destDir = modelDir(),
-                        label = "AbsoluteReality (1.05 GB)",
+                        url = url,
+                        destDir = modelDir(targetId),
+                        label = label,
                         pctStart = 0,
                         pctSpan = if (includeUpscaler) 88 else 100,
                     )
@@ -178,6 +214,7 @@ object SdImageEngine {
                 Log.e(TAG, "SD model download failed", t)
                 downloadStatus = "Error: ${t.message}"
             } finally {
+                downloadingModel = ""
                 isDownloading.set(false)
             }
         }
@@ -309,18 +346,29 @@ object SdImageEngine {
         height: Int = 512,
         upscale: Boolean = true,
         seed: Long = -1L,
+        model: String = MODEL_ABSOLUTE_REALITY,
     ): Result<String> = synchronized(engineLock) {
         val bin = engineBinary(context)
         if (!bin.exists()) {
             return Result.failure(IllegalStateException("libstable_diffusion_core.so not bundled in APK"))
         }
-        if (!isModelReady()) {
-            return Result.failure(
-                IllegalStateException("AbsoluteReality model not downloaded yet (tap Download SD Models in Sophia OS)")
+        val requestedId = normalizeModelId(model)
+        val activeModelId = when {
+            isModelReady(requestedId) -> requestedId
+            isModelReady(MODEL_ABSOLUTE_REALITY) -> {
+                Log.w(TAG, "Requested SD model '$requestedId' not downloaded; falling back to $MODEL_ABSOLUTE_REALITY")
+                MODEL_ABSOLUTE_REALITY
+            }
+            isModelReady(MODEL_HYPERSPIRE_V5) -> {
+                Log.w(TAG, "Requested SD model '$requestedId' not downloaded; falling back to $MODEL_HYPERSPIRE_V5")
+                MODEL_HYPERSPIRE_V5
+            }
+            else -> return Result.failure(
+                IllegalStateException("SD model '$requestedId' not downloaded yet (tap Download SD in Sophia OS)")
             )
         }
 
-        val dir = modelDir()
+        val dir = modelDir(activeModelId)
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val runtimeDir = prepareQnnRuntimeDir(context)
         val runtimePath = runtimeDir.absolutePath
@@ -344,13 +392,22 @@ object SdImageEngine {
                 genH = 512
             }
         }
-        // AbsoluteReality is SD 1.5 (not Flux Klein 4-step): protect against Klein's steps=4 / cfg=1.0
-        val sdSteps = if (steps < 12) 20 else steps.coerceIn(12, 35)
-        val sdCfg = if (cfg < 3.0) 7.0 else cfg.coerceIn(4.0, 12.0)
+        // HyperSpire V5 is a fast Hyper SD 1.5 model (optimal ~10 steps, cfg 4.0); AbsoluteReality needs 12..35 steps, cfg 4..12
+        val isHyper = activeModelId == MODEL_HYPERSPIRE_V5
+        val sdSteps = if (isHyper) {
+            if (steps < 6) 10 else steps.coerceIn(8, 25)
+        } else {
+            if (steps < 12) 20 else steps.coerceIn(12, 35)
+        }
+        val sdCfg = if (isHyper) {
+            if (cfg < 2.0) 4.0 else cfg.coerceIn(3.0, 8.0)
+        } else {
+            if (cfg < 3.0) 7.0 else cfg.coerceIn(4.0, 12.0)
+        }
         val sdSeed = if (seed >= 0L) seed else kotlin.random.Random.nextLong(1L, 2_147_483_647L)
 
         val cmd = buildStartCommand(bin, dir, runtimePath, helpText, patchFile)
-        Log.i(TAG, "Launching sd_core (${genW}x${genH}, steps=$sdSteps, cfg=$sdCfg, seed=$sdSeed): ${cmd.joinToString(" ")}")
+        Log.i(TAG, "Launching sd_core [$activeModelId] (${genW}x${genH}, steps=$sdSteps, cfg=$sdCfg, seed=$sdSeed): ${cmd.joinToString(" ")}")
 
         val dspPath = listOf(
             runtimePath,

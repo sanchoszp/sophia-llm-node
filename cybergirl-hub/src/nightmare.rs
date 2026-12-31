@@ -716,6 +716,7 @@ async fn generate_image_sized(
     let err_txt = resp.text().await.unwrap_or_default();
     if status.as_u16() == 404 {
         let a1111_body = json!({
+            "model": model,
             "prompt": full_prompt,
             "negative_prompt": neg_prompt,
             "steps": steps,

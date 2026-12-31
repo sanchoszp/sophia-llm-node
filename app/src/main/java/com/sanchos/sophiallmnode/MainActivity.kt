@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var tvModels: TextView
     private lateinit var btnStorage: Button
     private lateinit var btnSdDownload: Button
+    private lateinit var btnHyperDownload: Button
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -129,7 +130,12 @@ class MainActivity : Activity() {
         }
 
         btnSdDownload = makeButton("🎨 SD: Download AbsoluteReality + 4x Upscaler", "#6D28D9") {
-            SdImageEngine.startDownloadAsync(true)
+            SdImageEngine.startDownloadAsync(true, SdImageEngine.MODEL_ABSOLUTE_REALITY)
+            refreshUi()
+        }
+
+        btnHyperDownload = makeButton("⚡ SD: Download HyperSpire V5 (1.24 GB)", "#0F766E") {
+            SdImageEngine.startDownloadAsync(true, SdImageEngine.MODEL_HYPERSPIRE_V5)
             refreshUi()
         }
 
@@ -176,7 +182,8 @@ class MainActivity : Activity() {
         root.addView(sophiaRow)
         root.addView(btnRow)
         root.addView(btnStorage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
-        root.addView(btnSdDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
+        root.addView(btnSdDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 })
+        root.addView(btnHyperDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
         root.addView(cbAuto)
         root.addView(tvHealth, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 14 })
         root.addView(tvHub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 12 })
@@ -247,21 +254,32 @@ class MainActivity : Activity() {
             HubProcessManager.tailLogs(6)
 
         val sdSt = SdImageEngine.statusJson(this)
+        val absReady = sdSt.optBoolean("absolutereality_ready")
+        val hyperReady = sdSt.optBoolean("hyperspire_v5_ready")
+        val dlActive = sdSt.optBoolean("downloading")
+        val dlModel = sdSt.optString("downloading_model")
         val sdSummary = buildString {
-            append("SD NPU (AbsoluteReality): ")
-            append(if (sdSt.optBoolean("model_ready")) "READY" else "not downloaded")
-            append(" · Engine: ")
+            append("SD NPU · AbsoluteReality: ")
+            append(if (absReady) "READY" else "not downloaded")
+            append(" · HyperSpire V5: ")
+            append(if (hyperReady) "READY" else "not downloaded")
+            append("\nEngine: ")
             append(if (sdSt.optBoolean("engine_binary_present")) "OK" else "missing")
             append(" · 4x Upscaler: ")
             append(if (sdSt.optBoolean("upscaler_ready")) sdSt.optString("upscaler_file") else "2x fallback")
-            if (sdSt.optBoolean("downloading")) {
-                append("\nDownload: ${sdSt.optInt("download_progress")}% — ${sdSt.optString("download_status")}")
+            if (dlActive) {
+                append("\nDownload ($dlModel): ${sdSt.optInt("download_progress")}% — ${sdSt.optString("download_status")}")
             }
         }
         btnSdDownload.text = when {
-            sdSt.optBoolean("downloading") -> "⏳ ${sdSt.optInt("download_progress")}% · ${sdSt.optString("download_status")}"
-            sdSt.optBoolean("model_ready") -> "✅ SD AbsoluteReality Ready (Re-check Upscaler)"
+            dlActive && dlModel != SdImageEngine.MODEL_HYPERSPIRE_V5 -> "⏳ ${sdSt.optInt("download_progress")}% · ${sdSt.optString("download_status")}"
+            absReady -> "✅ SD AbsoluteReality Ready (Re-check Upscaler)"
             else -> "🎨 SD: Download AbsoluteReality + 4x Upscaler"
+        }
+        btnHyperDownload.text = when {
+            dlActive && dlModel == SdImageEngine.MODEL_HYPERSPIRE_V5 -> "⏳ ${sdSt.optInt("download_progress")}% · ${sdSt.optString("download_status")}"
+            hyperReady -> "✅ SD HyperSpire V5 Ready"
+            else -> "⚡ SD: Download HyperSpire V5 (1.24 GB)"
         }
         tvModels.text = "$sdSummary\n\nWatched LLM folders:\n/sdcard/SophiaModels\n/sdcard/Download\n\nFound LLM models:\n" +
             findModelsSummary()
