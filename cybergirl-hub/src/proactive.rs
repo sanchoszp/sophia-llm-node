@@ -12,9 +12,22 @@ use crate::state::AppState;
 /// 3) Living Companion soft proactivity (late-night care, rain mood, warm check-in after long silence)
 pub fn spawn_proactive_monitor(state: Arc<AppState>) {
     tokio::spawn(async move {
-        let mut last_morning_date = String::new();
-        let mut last_late_night_date = String::new();
-        let mut last_checkin_date = String::new();
+        let state_path = crate::config::data_dir().join("proactive_state.json");
+        let saved: serde_json::Value = std::fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        let mut last_morning_date = saved.get("last_morning_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut last_late_night_date = saved.get("last_late_night_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut last_checkin_date = saved.get("last_checkin_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let save_dates = |p: &std::path::Path, m: &str, l: &str, c: &str| {
+            let v = serde_json::json!({
+                "last_morning_date": m,
+                "last_late_night_date": l,
+                "last_checkin_date": c,
+            });
+            let _ = std::fs::write(p, v.to_string());
+        };
         let mut last_rain_notified = false;
         let mut last_pc_alert = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_secs(1800))
@@ -45,6 +58,7 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                     .collect();
                 if parts.len() == 2 && hr == parts[0] && min == parts[1] {
                     last_morning_date = today.clone();
+                    save_dates(&state_path, &last_morning_date, &last_late_night_date, &last_checkin_date);
                     trigger_morning_briefing(state.clone()).await;
                     continue;
                 }
@@ -83,9 +97,18 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                 let w = state.weather.read().await.clone();
                 let is_rainy = w.cond == "rain" || w.cond == "storm";
 
-                // 3a. Late-night care (00:30..01:50, once per night)
-                if ((hr == 0 && min >= 30) || (hr == 1 && min <= 50)) && last_late_night_date != today {
+                // 3a. Late-night care (00:30..01:50, once per night, persisted across restarts & skipped during active chat)
+                let chat_recently_active = {
+                    let g = state.last_user_chat.read().await;
+                    g.map(|t| t.elapsed() < std::time::Duration::from_secs(10 * 60))
+                        .unwrap_or(false)
+                };
+                if ((hr == 0 && min >= 30) || (hr == 1 && min <= 50))
+                    && last_late_night_date != today
+                    && !chat_recently_active
+                {
                     last_late_night_date = today.clone();
+                    save_dates(&state_path, &last_morning_date, &last_late_night_date, &last_checkin_date);
                     last_living_remark = std::time::Instant::now();
                     let prompt = "[Живой характер: сейчас уже глубокая ночь, а пользователь всё ещё за компьютером.                         Мягко, с теплотой и лёгкой улыбкой (1-2 короткие фразы на «ты») намекни, что пора отдыхать или хотя бы сделать паузу. НЕ вызывай инструменты, сразу говори вслух.]".to_string();
                     state.push_log("system", "Живой характер: ночная забота").await;
@@ -119,6 +142,7 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                     };
                     if silent_long {
                         last_checkin_date = today.clone();
+                        save_dates(&state_path, &last_morning_date, &last_late_night_date, &last_checkin_date);
                         last_living_remark = std::time::Instant::now();
                         trigger_living_checkin(state.clone()).await;
                     }

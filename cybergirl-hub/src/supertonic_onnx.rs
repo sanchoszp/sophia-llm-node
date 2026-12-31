@@ -926,6 +926,93 @@ fn num_to_ru_words(n: u64) -> String {
 
 /// Expand standalone digit runs into Russian words so Supertonic 3 never stutters on numbers
 /// (e.g. "25" -> "двадцать пять"), while preserving `<tag>` expression markers.
+/// Transliterate common tech terms & alphanumeric combos (3D, Wi-Fi, Fastboot, CPU, etc.)
+/// into natural Russian pronunciation BEFORE number expansion, while preserving `<tags>`.
+fn normalize_ru_tech_terms(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut tok = String::new();
+    let mut in_tag = false;
+
+    let flush_tok = |t: &mut String, dst: &mut String| {
+        if t.is_empty() {
+            return;
+        }
+        let lower = t.to_lowercase();
+        let repl: Option<&str> = match lower.as_str() {
+            "3d" | "3д" => Some("три дэ"),
+            "2d" | "2д" => Some("два дэ"),
+            "4k" | "4к" => Some("четыре ка"),
+            "8k" | "8к" => Some("восемь ка"),
+            "5g" => Some("пять джи"),
+            "4g" => Some("четыре джи"),
+            "wifi" | "wi-fi" => Some("вай фай"),
+            "bluetooth" => Some("блютуз"),
+            "fastboot" => Some("фастбут"),
+            "oneplus" => Some("ван плас"),
+            "telegram" => Some("телеграм"),
+            "youtube" => Some("ютуб"),
+            "android" => Some("андроид"),
+            "windows" => Some("виндовс"),
+            "linux" => Some("линукс"),
+            "github" => Some("гитхаб"),
+            "cpu" => Some("си пи ю"),
+            "gpu" => Some("джи пи ю"),
+            "npu" => Some("эн пи ю"),
+            "usb" => Some("ю эс би"),
+            "led" => Some("лэд"),
+            "oled" => Some("олед"),
+            "llm" => Some("эл эл эм"),
+            "tts" => Some("ти ти эс"),
+            "ai" => Some("эй ай"),
+            "pc" => Some("пэ ка"),
+            "ssd" => Some("эс эс ди"),
+            "hdd" => Some("эйч ди ди"),
+            "ram" => Some("рам"),
+            "vpn" => Some("ви пи эн"),
+            "fps" => Some("эф пи эс"),
+            _ => None,
+        };
+        if let Some(r) = repl {
+            dst.push_str(r);
+        } else {
+            dst.push_str(t);
+        }
+        t.clear();
+    };
+
+    for ch in text.chars() {
+        if ch == '<' {
+            flush_tok(&mut tok, &mut out);
+            in_tag = true;
+            out.push(ch);
+            continue;
+        }
+        if in_tag {
+            out.push(ch);
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
+        if ch.is_alphanumeric() {
+            tok.push(ch);
+        } else {
+            // Handle "Wi-Fi" as a single token if we just saw "wi" + "-"
+            if ch == '-' && tok.eq_ignore_ascii_case("wi") {
+                tok.push(ch);
+            } else {
+                flush_tok(&mut tok, &mut out);
+                out.push(ch);
+            }
+        }
+    }
+    flush_tok(&mut tok, &mut out);
+    // Replace "три дэ-принтер" hyphen with space so Russian word reads cleanly
+    out.replace("три дэ-", "три дэ ")
+        .replace("два дэ-", "два дэ ")
+        .replace("вай фай-", "вай фай ")
+}
+
 fn expand_ru_numbers(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len() + 32);
@@ -1808,7 +1895,8 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     }
     let lang = detect_language(&cleaned);
     let tts_ready = if lang == "ru" {
-        let with_nums = expand_ru_numbers(&cleaned);
+        let with_tech = normalize_ru_tech_terms(&cleaned);
+        let with_nums = expand_ru_numbers(&with_tech);
         apply_ru_phonetics(&with_nums)
     } else {
         cleaned.clone()
