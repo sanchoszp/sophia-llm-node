@@ -1800,7 +1800,7 @@ class SophiaChatActivity : Activity() {
         if (clean.isEmpty()) return
         stopTtsPlayback()
         handler.post {
-            tvSubtitle.text = "озвучивает (Silero)..."
+            tvSubtitle.text = "озвучивает..."
             tvSubtitle.setTextColor(COL_ACCENT)
         }
         ttsPool.execute {

@@ -853,6 +853,24 @@ class LanApiServer(
           }
         }
 
+        method == "POST" && path == "/v1/audio/encode_ogg" -> {
+          val ogg = AudioDecoder.encodePcm24kToOggOpus(ctx, bodyBytes)
+          if (ogg != null && ogg.size >= 32) {
+            val headers = buildString {
+              append("HTTP/1.1 200 OK\r\n")
+              append("Content-Type: audio/ogg\r\n")
+              append("Content-Length: ${ogg.size}\r\n")
+              append("Connection: close\r\n\r\n")
+            }
+            out.write(headers.toByteArray(Charsets.US_ASCII))
+            out.write(ogg)
+            out.flush()
+            keepAlive = false
+          } else {
+            writeJson(out, 422, "Unprocessable Entity", JSONObject().put("ok", false).put("error", "OGG/Opus encode failed").toString(), keepAlive)
+          }
+        }
+
         method == "POST" && path == "/v1/audio/transcriptions" -> {
           handleAudioTranscriptions(bodyBytes, contentType, out, keepAlive)
         }

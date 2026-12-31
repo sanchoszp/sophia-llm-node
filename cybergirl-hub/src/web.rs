@@ -215,6 +215,11 @@ async fn api_save_config(
         return Json(json!({ "ok": false, "error": e }));
     }
     crate::tg_mtproto::set_runtime_creds(new_cfg.tg_mtproto_api_id, &new_cfg.tg_mtproto_api_hash).await;
+    crate::supertonic_onnx::set_runtime_defaults(
+        &new_cfg.supertonic_voice,
+        new_cfg.supertonic_steps,
+        new_cfg.supertonic_speed,
+    );
     let phone_u = new_cfg.gallery_llm_url.clone();
     *state.config.write().await = new_cfg;
     state.music.set_phone_url(phone_u).await;

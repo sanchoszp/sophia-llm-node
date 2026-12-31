@@ -291,8 +291,8 @@ fn default_tts_provider() -> String { "gemini".to_string() }
 fn default_silero_tts_url() -> String { "http://127.0.0.1:8788".to_string() }
 fn default_silero_speaker() -> String { "xenia".to_string() }
 fn default_supertonic_voice() -> String { "F1".to_string() }
-fn default_supertonic_steps() -> u32 { 5 }
-fn default_supertonic_speed() -> f32 { 1.05 }
+fn default_supertonic_steps() -> u32 { 10 }
+fn default_supertonic_speed() -> f32 { 1.0 }
 fn default_tg_channel() -> String { "eyes_everywhere_ua".to_string() }
 fn default_tg_channel_region() -> String { "Запоріжжя, Запорізька область".to_string() }
 fn default_tg_channel_llm_mode() -> String { "auto".to_string() }

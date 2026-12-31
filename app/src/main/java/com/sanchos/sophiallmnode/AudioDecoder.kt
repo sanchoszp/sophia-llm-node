@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -194,5 +195,108 @@ object AudioDecoder {
         out.putInt(dataSize)
         for (s in samples) out.putShort(s)
         return out.array()
+    }
+
+    /**
+     * Native Android MediaCodec (audio/opus) + MediaMuxer (OGG) encoder (API 29+)
+     * that converts 24kHz mono s16le PCM into Telegram-native 48kHz OGG/Opus bytes
+     * with zero external binaries (no ffmpeg needed on Android).
+     */
+    fun encodePcm24kToOggOpus(context: Context, pcm24k: ByteArray): ByteArray? {
+        if (pcm24k.size < 4) return null
+        val tmpOut = File.createTempFile("sophia_enc_", ".ogg", context.cacheDir)
+        var codec: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        return try {
+            val srcSamples = pcm16ToMonoShorts(pcm24k, 1)
+            val samples48k = resampleLinear(srcSamples, 24000, 48000)
+            val pcm48kBytes = ByteArray(samples48k.size * 2)
+            val bb = ByteBuffer.wrap(pcm48kBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in samples48k) bb.putShort(s)
+
+            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, 1).apply {
+                setInteger(MediaFormat.KEY_BIT_RATE, 36_000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            }
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+
+            muxer = MediaMuxer(tmpOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+            var trackIndex = -1
+            val info = MediaCodec.BufferInfo()
+            var offset = 0
+            var totalSamplesFed = 0L
+            var inputDone = false
+            var outputDone = false
+            var iter = 0
+            val maxIter = 30_000
+
+            while (!outputDone && iter++ < maxIter) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)!!
+                        inBuf.clear()
+                        if (offset >= pcm48kBytes.size) {
+                            val ptsUs = (totalSamplesFed * 1_000_000L) / 48000L
+                            codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            // Feed in even 2-byte aligned chunks (up to 3840 bytes = 40ms @ 48kHz mono)
+                            val avail = (pcm48kBytes.size - offset).coerceAtMost(inBuf.capacity()).coerceAtMost(3840) and -2
+                            inBuf.put(pcm48kBytes, offset, avail)
+                            val ptsUs = (totalSamplesFed * 1_000_000L) / 48000L
+                            codec.queueInputBuffer(inIdx, 0, avail, ptsUs, 0)
+                            offset += avail
+                            totalSamplesFed += (avail / 2).toLong()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        if (!isConfig && info.size > 0 && outBuf != null && muxerStarted && trackIndex >= 0) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            muxer.writeSampleData(trackIndex, outBuf, info)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            if (muxerStarted) {
+                muxer.stop()
+                muxerStarted = false
+            }
+            muxer.release()
+            muxer = null
+
+            val ogg = tmpOut.readBytes()
+            if (ogg.size >= 32) ogg else null
+        } catch (t: Throwable) {
+            Log.e(TAG, "encodePcm24kToOggOpus failed", t)
+            null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { tmpOut.delete() }
+        }
     }
 }

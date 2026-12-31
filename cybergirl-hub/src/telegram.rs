@@ -5263,7 +5263,18 @@ pub async fn synthesize_voice_pcm24k_pub(cfg: &crate::config::AppConfig, text: &
 }
 
 async fn synthesize_silero_pcm24k(cfg: &crate::config::AppConfig, text: &str) -> Result<Vec<u8>, String> {
-    let speaker_owned = if cfg.silero_speaker.trim().is_empty() {
+    crate::supertonic_onnx::set_runtime_defaults(
+        &cfg.supertonic_voice,
+        cfg.supertonic_steps,
+        cfg.supertonic_speed,
+    );
+    let speaker_owned = if crate::supertonic_onnx::is_available() {
+        if cfg.supertonic_voice.trim().is_empty() {
+            "F1".to_string()
+        } else {
+            cfg.supertonic_voice.trim().to_string()
+        }
+    } else if cfg.silero_speaker.trim().is_empty() {
         "xenia".to_string()
     } else {
         cfg.silero_speaker.trim().to_string()
@@ -5322,7 +5333,7 @@ async fn synthesize_silero_pcm24k(cfg: &crate::config::AppConfig, text: &str) ->
 }
 
 async fn synthesize_voice_pcm24k(cfg: &crate::config::AppConfig, text: &str) -> Result<Vec<u8>, String> {
-    if cfg.tts_provider.eq_ignore_ascii_case("silero") {
+    if cfg.tts_provider.eq_ignore_ascii_case("silero") || cfg.tts_provider.eq_ignore_ascii_case("supertonic") || cfg.tts_provider.eq_ignore_ascii_case("local") || (cfg.gemini_api_key.trim().is_empty() && crate::silero_onnx::is_available()) {
         match synthesize_silero_pcm24k(cfg, text).await {
             Ok(pcm) => return Ok(pcm),
             Err(e) => {
@@ -5452,29 +5463,57 @@ async fn synthesize_voice_ogg(
     let hr = chrono::Local::now().hour();
     let pcm24k = crate::lipsync::mix_room_ambient_pcm24k(&raw_pcm24k, weather_cond, vibe, hr);
 
-    // Encode 24kHz s16le PCM -> Telegram-native OGG/Opus via ffmpeg
-    use tokio::io::AsyncWriteExt;
-    let mut child = tokio::process::Command::new(&cfg.ffmpeg_path)
-        .args([
-            "-v", "error",
-            "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
-            "-c:a", "libopus", "-b:a", "36k", "-ar", "48000", "-ac", "1",
-            "-f", "ogg", "pipe:1",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("ffmpeg spawn error: {}", e))?;
+    // On Android (no ffmpeg binary), encode 24kHz PCM -> 48kHz OGG/Opus via native MediaCodec+MediaMuxer on :8770/v1/audio/encode_ogg
+    #[cfg(target_os = "android")]
+    {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(25))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let resp = client
+            .post("http://127.0.0.1:8770/v1/audio/encode_ogg")
+            .header("Content-Type", "application/octet-stream")
+            .body(pcm24k)
+            .send()
+            .await
+            .map_err(|e| format!("Android audio/encode_ogg error: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Android audio/encode_ogg HTTP {}", resp.status()));
+        }
+        let ogg = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        if ogg.len() < 32 {
+            return Err("Android audio/encode_ogg returned empty OGG".to_string());
+        }
+        return Ok(ogg);
+    }
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&pcm24k).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        // Encode 24kHz s16le PCM -> Telegram-native OGG/Opus via ffmpeg
+        use tokio::io::AsyncWriteExt;
+        let mut child = tokio::process::Command::new(&cfg.ffmpeg_path)
+            .args([
+                "-v", "error",
+                "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
+                "-c:a", "libopus", "-b:a", "36k", "-ar", "48000", "-ac", "1",
+                "-f", "ogg", "pipe:1",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("ffmpeg spawn error: {}", e))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&pcm24k).await;
+        }
+        let out = child.wait_with_output().await.map_err(|e| format!("ffmpeg wait error: {}", e))?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Err(format!("ffmpeg encode failed: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(out.stdout)
     }
-    let out = child.wait_with_output().await.map_err(|e| format!("ffmpeg wait error: {}", e))?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("ffmpeg encode failed: {}", String::from_utf8_lossy(&out.stderr)));
-    }
-    Ok(out.stdout)
 }
 
 async fn download_yt_mp3(yt_dlp: &str, ffmpeg: &str, query: &str) -> Result<(Vec<u8>, String), String> {

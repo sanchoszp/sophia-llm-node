@@ -475,8 +475,8 @@ fn runtime_defaults() -> &'static Mutex<RuntimeDefaults> {
     RUNTIME_DEFAULTS.get_or_init(|| {
         Mutex::new(RuntimeDefaults {
             voice: "F1".to_string(),
-            steps: 5,
-            speed: 1.05,
+            steps: 10,
+            speed: 1.0,
         })
     })
 }
@@ -496,8 +496,8 @@ fn current_defaults() -> RuntimeDefaults {
         .map(|g| g.clone())
         .unwrap_or(RuntimeDefaults {
             voice: "F1".to_string(),
-            steps: 5,
-            speed: 1.05,
+            steps: 10,
+            speed: 1.0,
         })
 }
 
@@ -580,6 +580,15 @@ fn find_ort_library() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Returns true when the caller passed an empty string or a legacy Silero speaker name
+/// (e.g. "xenia" from alerts/local_voice/telegram), so Supertonic uses the configured `supertonic_voice`.
+fn is_legacy_silero_speaker(voice: &str) -> bool {
+    matches!(
+        voice.trim().to_lowercase().as_str(),
+        "" | "xenia" | "baya" | "kseniya" | "aidar" | "eugene" | "default" | "auto"
+    )
 }
 
 /// Maps friendly names (Sarah, Lily, etc.) or legacy Silero speaker names to Supertonic 3 style IDs.
@@ -876,7 +885,8 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace('”', "\"")
         .replace('‘', "'")
         .replace('’', "'")
-        .replace('…', "...")
+        .replace('…', ", ")
+        .replace("...", ", ")
         .replace('°', " градусов ")
         .replace('%', " процентов ");
 
@@ -919,6 +929,11 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace(" ?", "?")
         .replace(" ;", ";")
         .replace(" :", ":")
+        .replace(", ,", ",")
+        .replace(",,", ",")
+        .replace("..", ".")
+        .trim()
+        .trim_start_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '-' | '!' | '?' | ' '))
         .trim()
         .to_string();
     if s.is_empty() {
@@ -1152,37 +1167,79 @@ pub fn apply_ru_phonetics(text: &str) -> String {
     out
 }
 
-/// Split long text into <= max_chars chunks at sentence / word boundaries.
+/// Split long text into <= max_chars chunks at sentence -> clause (, ; :) -> word boundaries.
+/// Prevents Supertonic 3 flow-matching alignment drift / stuttering on long Russian sentences.
 pub fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
-    let mut chunks = Vec::new();
+    let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
+
+    let push_clean = |chunks: &mut Vec<String>, s: &str| {
+        let mut t = s
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '-' | ' '))
+            .trim()
+            .to_string();
+        if t.chars().any(|c| c.is_alphanumeric()) {
+            if let Some(last) = t.chars().last() {
+                if !matches!(last, '.' | '!' | '?' | ';' | ':' | ',' | '"' | ')' | '>') {
+                    t.push('.');
+                }
+            }
+            chunks.push(t);
+        }
+    };
+
     for part in text.split_inclusive(|c| c == '.' || c == '!' || c == '?') {
         let trimmed = part.trim();
-        if trimmed.is_empty() {
+        if !trimmed.chars().any(|c| c.is_alphanumeric()) {
             continue;
         }
         if !current.is_empty() && current.chars().count() + trimmed.chars().count() + 1 > max_chars {
-            chunks.push(current.trim().to_string());
+            push_clean(&mut chunks, &current);
             current.clear();
         }
         if trimmed.chars().count() > max_chars {
             if !current.is_empty() {
-                chunks.push(current.trim().to_string());
+                push_clean(&mut chunks, &current);
                 current.clear();
             }
-            let mut sub = String::new();
-            for word in trimmed.split_whitespace() {
-                if !sub.is_empty() && sub.chars().count() + word.chars().count() + 1 > max_chars {
-                    chunks.push(sub.trim().to_string());
-                    sub.clear();
+            // First try splitting long sentence at clause punctuation (, ; :)
+            let mut clause_buf = String::new();
+            for clause in trimmed.split_inclusive(|c| c == ',' || c == ';' || c == ':') {
+                let cl = clause.trim();
+                if cl.is_empty() {
+                    continue;
                 }
-                if !sub.is_empty() {
-                    sub.push(' ');
+                if !clause_buf.is_empty() && clause_buf.chars().count() + cl.chars().count() + 1 > max_chars {
+                    push_clean(&mut chunks, &clause_buf);
+                    clause_buf.clear();
                 }
-                sub.push_str(word);
+                if cl.chars().count() > max_chars {
+                    if !clause_buf.is_empty() {
+                        push_clean(&mut chunks, &clause_buf);
+                        clause_buf.clear();
+                    }
+                    let mut sub = String::new();
+                    for word in cl.split_whitespace() {
+                        if !sub.is_empty() && sub.chars().count() + word.chars().count() + 1 > max_chars {
+                            push_clean(&mut chunks, &sub);
+                            sub.clear();
+                        }
+                        if !sub.is_empty() {
+                            sub.push(' ');
+                        }
+                        sub.push_str(word);
+                    }
+                    push_clean(&mut chunks, &sub);
+                } else {
+                    if !clause_buf.is_empty() {
+                        clause_buf.push(' ');
+                    }
+                    clause_buf.push_str(cl);
+                }
             }
-            if !sub.trim().is_empty() {
-                chunks.push(sub.trim().to_string());
+            if !clause_buf.trim().is_empty() {
+                push_clean(&mut chunks, &clause_buf);
             }
         } else {
             if !current.is_empty() {
@@ -1192,7 +1249,7 @@ pub fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
         }
     }
     if !current.trim().is_empty() {
-        chunks.push(current.trim().to_string());
+        push_clean(&mut chunks, &current);
     }
     chunks
 }
@@ -1492,12 +1549,23 @@ impl SupertonicEngine {
 pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     let eng = get_engine()?;
     let defs = current_defaults();
-    let voice_req = if speaker.trim().is_empty() {
+    let voice_req = if is_legacy_silero_speaker(speaker) {
         defs.voice.as_str()
     } else {
         speaker
     };
     let style = eng.get_voice_style(voice_req)?;
+
+    let is_stock_voice = matches!(
+        style.name.as_str(),
+        "F1" | "F2" | "F3" | "F4" | "F5" | "M1" | "M2" | "M3" | "M4" | "M5"
+    );
+    // Custom cloned voice embeddings need >= 8 ODE steps to avoid flow-matching stutter
+    let effective_steps = if is_stock_voice {
+        defs.steps
+    } else {
+        defs.steps.max(8)
+    };
 
     let cleaned = preprocess_text(text);
     if cleaned.is_empty() {
@@ -1509,20 +1577,29 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     } else {
         cleaned.clone()
     };
-    let chunks = split_chunks(&tts_ready, 280);
+    // Keep chunks <= 120 chars so Russian/Ukrainian prosody & attention stay rock-solid
+    let chunks = split_chunks(&tts_ready, 120);
     if chunks.is_empty() {
         return Err("Пустой текст для синтеза Supertonic 3".to_string());
     }
 
     let t0 = std::time::Instant::now();
     let sr = eng.cfg.ae.sample_rate;
-    let pause_samples = (sr as f32 * 0.25) as usize;
+    let pause_samples = (sr as f32 * 0.16) as usize;
+    let fade_samples = (sr / 200).max(16); // ~5 ms anti-click edge ramp
     let mut all_f32: Vec<f32> = Vec::new();
 
     for (idx, chunk) in chunks.iter().enumerate() {
-        match eng.synthesize_chunk_f32(chunk, lang, &style, defs.steps, defs.speed) {
+        match eng.synthesize_chunk_f32(chunk, lang, &style, effective_steps, defs.speed) {
             Ok(mut wav) => {
                 if !wav.is_empty() {
+                    let f = fade_samples.min(wav.len() / 4);
+                    for i in 0..f {
+                        let g = (i as f32) / (f as f32);
+                        wav[i] *= g;
+                        let tail = wav.len() - 1 - i;
+                        wav[tail] *= g;
+                    }
                     if idx > 0 && !all_f32.is_empty() {
                         all_f32.resize(all_f32.len() + pause_samples, 0.0);
                     }
@@ -1550,7 +1627,7 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
         pcm24k.len(),
         voice_friendly_label(&style.name),
         lang,
-        defs.steps,
+        effective_steps,
         t0.elapsed().as_millis()
     );
     Ok(pcm24k)

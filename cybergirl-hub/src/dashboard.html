@@ -404,8 +404,8 @@
             <option value="M4">Supertonic 3: Sam (M4)</option>
             <option value="M5">Supertonic 3: Daniel (M5)</option>
           </select>
-          <input id="supertonicSteps" type="number" min="2" max="12" value="5" title="Шаги ODE Supertonic 3 (2-12)" style="flex:0.45;" onchange="saveConfig()">
-          <input id="supertonicSpeed" type="number" min="0.7" max="1.5" step="0.05" value="1.05" title="Скорость речи Supertonic 3" style="flex:0.45;" onchange="saveConfig()">
+          <input id="supertonicSteps" type="number" min="2" max="16" value="10" title="Шаги ODE Supertonic 3 (2-12)" style="flex:0.45;" onchange="saveConfig()">
+          <input id="supertonicSpeed" type="number" min="0.7" max="1.5" step="0.05" value="1.0" title="Скорость речи Supertonic 3" style="flex:0.45;" onchange="saveConfig()">
         </div>
         <div id="sileroStatus" style="font-size:12px;color:var(--muted);margin-top:4px;"></div>
       </div>
@@ -813,8 +813,8 @@ async function loadConfig() {
   document.getElementById('sileroUrl').value = cfgCache.silero_tts_url || 'http://127.0.0.1:8788';
   document.getElementById('sileroSpeaker').value = cfgCache.silero_speaker || 'xenia';
   if (document.getElementById('supertonicVoice')) document.getElementById('supertonicVoice').value = cfgCache.supertonic_voice || 'F1';
-  if (document.getElementById('supertonicSteps')) document.getElementById('supertonicSteps').value = cfgCache.supertonic_steps || 5;
-  if (document.getElementById('supertonicSpeed')) document.getElementById('supertonicSpeed').value = cfgCache.supertonic_speed || 1.05;
+  if (document.getElementById('supertonicSteps')) document.getElementById('supertonicSteps').value = cfgCache.supertonic_steps || 10;
+  if (document.getElementById('supertonicSpeed')) document.getElementById('supertonicSpeed').value = cfgCache.supertonic_speed || 1.0;
   toggleTtsProvider();
   if ((cfgCache.tts_provider || '') === 'silero') testSileroApi(true);
   document.getElementById('tgSpontEn').checked = cfgCache.telegram_spontaneous_enabled !== false;
@@ -920,8 +920,8 @@ async function saveConfig() {
   cfgCache.silero_tts_url = document.getElementById('sileroUrl').value.trim() || 'http://127.0.0.1:8788';
   cfgCache.silero_speaker = document.getElementById('sileroSpeaker').value || 'xenia';
   if (document.getElementById('supertonicVoice')) cfgCache.supertonic_voice = document.getElementById('supertonicVoice').value || 'F1';
-  if (document.getElementById('supertonicSteps')) cfgCache.supertonic_steps = parseInt(document.getElementById('supertonicSteps').value || '5', 10);
-  if (document.getElementById('supertonicSpeed')) cfgCache.supertonic_speed = parseFloat(document.getElementById('supertonicSpeed').value || '1.05');
+  if (document.getElementById('supertonicSteps')) cfgCache.supertonic_steps = parseInt(document.getElementById('supertonicSteps').value || '10', 10);
+  if (document.getElementById('supertonicSpeed')) cfgCache.supertonic_speed = parseFloat(document.getElementById('supertonicSpeed').value || '1.0');
   cfgCache.telegram_voice_replies = (cfgCache.telegram_reply_mode === 'voice');
   cfgCache.telegram_spontaneous_enabled = document.getElementById('tgSpontEn').checked;
   cfgCache.nightmare_api_url = document.getElementById('nightmareUrl').value.trim();
