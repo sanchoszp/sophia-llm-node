@@ -1034,8 +1034,27 @@ fn normalize_all_caps(text: &str) -> String {
 }
 
 pub fn preprocess_text(raw: &str) -> String {
-    let mut s = raw
+    // Strip @mentions/channel tags (e.g. "@ХитЗаХитом" from YouTube titles)
+    let mut no_handles = String::with_capacity(raw.len());
+    let mut chars_iter = raw.chars().peekable();
+    while let Some(ch) = chars_iter.next() {
+        if ch == '@' {
+            while let Some(&next) = chars_iter.peek() {
+                if next.is_alphanumeric() || next == '_' {
+                    chars_iter.next();
+                } else {
+                    break;
+                }
+            }
+            no_handles.push(' ');
+        } else {
+            no_handles.push(ch);
+        }
+    }
+
+    let mut s = no_handles
         .replace("**", "")
+        .replace('*', "")
         .replace("__", "")
         .replace('`', "")
         .replace('\u{00A0}', " ")
@@ -1063,6 +1082,12 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace('’', "'")
         .replace('…', ", ")
         .replace("...", ", ")
+        .replace("°C", " градусов ")
+        .replace("°c", " градусов ")
+        .replace("°С", " градусов ")
+        .replace("°с", " градусов ")
+        .replace("°F", " градусов ")
+        .replace("°f", " градусов ")
         .replace('°', " градусов ")
         .replace('%', " процентов ");
 
@@ -1570,9 +1595,9 @@ impl SupertonicEngine {
             }
         }
         let mut loaded = load_voice_style_file(&self.model_dir, &norm)?;
-        // Stabilize duration predictor (`style_dp`) for custom cloned voices (e.g. `sophia.json`)
-        // by blending 75% studio `F1.json` + 25% custom `style_dp`, while keeping `style_ttl`
-        // 100% from the custom voice so the timbre stays identical without hesitation/stutters.
+        // Use studio `F1.json` duration predictor (`style_dp`) for custom cloned voices
+        // (e.g. `sophia.json`), while keeping `style_ttl` 100% from the custom voice so timbre
+        // stays identical while completely eliminating conversational hesitation/stutters.
         let is_stock = matches!(
             loaded.name.as_str(),
             "F1" | "F2" | "F3" | "F4" | "F5" | "M1" | "M2" | "M3" | "M4" | "M5"
@@ -1580,12 +1605,10 @@ impl SupertonicEngine {
         if !is_stock {
             if let Ok(base_f1) = load_voice_style_file(&self.model_dir, "F1") {
                 if base_f1.dp_dims == loaded.dp_dims && base_f1.dp_data.len() == loaded.dp_data.len() {
-                    for (d, b) in loaded.dp_data.iter_mut().zip(base_f1.dp_data.iter()) {
-                        *d = 0.25 * (*d) + 0.75 * (*b);
-                    }
+                    loaded.dp_data = base_f1.dp_data;
                     info!(
                         voice = %loaded.name,
-                        "Supertonic 3: stabilized custom voice style_dp (75% F1 + 25% custom, timbre 100% custom)"
+                        "Supertonic 3: using studio F1 style_dp for custom voice (timbre style_ttl 100% custom)"
                     );
                 }
             }
@@ -1772,11 +1795,11 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
         style.name.as_str(),
         "F1" | "F2" | "F3" | "F4" | "F5" | "M1" | "M2" | "M3" | "M4" | "M5"
     );
-    // Custom cloned voice embeddings need >= 8 ODE steps to avoid flow-matching stutter
+    // Custom cloned voice embeddings need >= 10 ODE steps for clean flow-matching articulation
     let effective_steps = if is_stock_voice {
         defs.steps
     } else {
-        defs.steps.max(8)
+        defs.steps.max(10)
     };
 
     let cleaned = preprocess_text(text);
@@ -1790,8 +1813,8 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     } else {
         cleaned.clone()
     };
-    // Keep chunks <= 120 chars so Russian/Ukrainian prosody & attention stay rock-solid
-    let chunks = split_chunks(&tts_ready, 120);
+    // Keep chunks <= 85 chars so Russian/Ukrainian prosody & attention stay rock-solid
+    let chunks = split_chunks(&tts_ready, 85);
     if chunks.is_empty() {
         return Err("Пустой текст для синтеза Supertonic 3".to_string());
     }
