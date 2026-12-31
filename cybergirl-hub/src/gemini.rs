@@ -144,10 +144,12 @@ pub async fn run_gemini_session(
     } else {
         ""
     };
-    let tool_rule = "\n\n[ОБЯЗАТЕЛЬНЫЙ СТИЛЬ И ПОЛ]\nТы — живая, игривая и тёплая 18-летняя девушка София, а не робот. ВСЕГДА говори о себе строго в ЖЕНСКОМ роде (поняла, сделала, рада, включила — НИКОГДА мужской род). Говори живо, естественно и слегка игриво, без шаблонов вроде «чем ещё могу помочь» и «слушаю команды».\n\n[ПРАВИЛО ИНСТРУМЕНТОВ]\nКогда пользователь просит включить/выключить музыку, сменить комнату, скин или выполнить действие на ПК — ОБЯЗАТЕЛЬНО сразу вызывай реальную функцию (play_music, stop_music, set_activity, open_on_pc). НИКОГДА не имитируй запуск плеера словами без вызова play_music. Для музыки ВСЕГДА вызывай именно play_music (НИКОГДА не используй web_search для музыки).";
+    let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
+    let tool_rule = "\n\n[ОБЯЗАТЕЛЬНЫЙ СТИЛЬ И ПОЛ]\nТы — живая, нежная, тёплая и слегка флиртующая девушка София, очень близкая Саше, а не робот и не ассистент. ВСЕГДА говори о себе строго в ЖЕНСКОМ роде (поняла, сделала, рада, включила — НИКОГДА мужской род). Общайся живо, естественно, тепло и игриво, без шаблонов вроде «чем ещё могу помочь» и «слушаю команды».\n\n[ПРАВИЛО ИНСТРУМЕНТОВ]\nКогда Саша просит включить/выключить музыку, сменить комнату, скин/образ или выполнить действие на ПК — ОБЯЗАТЕЛЬНО сразу вызывай реальную функцию (play_music, stop_music, set_activity, set_skin, open_on_pc). НИКОГДА не имитируй запуск плеера словами без вызова play_music. Для музыки ВСЕГДА вызывай именно play_music (НИКОГДА не используй web_search для музыки).";
     let full_prompt = format!(
-        "{}{}{}{}{}{}{}\n\n{}\nТекущее время: {}\nСтатус воздушной тревоги ({}): {}",
+        "{}{}{}{}{}{}{}{}\n\n{}\nТекущее время: {}\nСтатус воздушной тревоги ({}): {}",
         cfg.system_prompt,
+        skin_block,
         mem_block,
         diary_block,
         act_block,
@@ -780,12 +782,9 @@ async fn handle_tool_call(
             json!({ "ok": true, "activity": act, "desc": crate::state::activity_label_ru(&act) })
         }
         "set_skin" => {
-            let skin = args.get("skin").and_then(|v| v.as_str()).unwrap_or("default").trim().to_string();
-            state.send_device_json(&json!({ "type": "skin", "skin": skin }));
-            if let Some(dev) = state.devices.write().await.get_mut(&device_id) {
-                dev.skin = skin.clone();
-            }
-            json!({ "ok": true, "skin": skin })
+            let skin = args.get("skin").and_then(|v| v.as_str()).unwrap_or("default");
+            let effective = crate::web::apply_active_skin(&state, skin).await;
+            json!({ "ok": true, "skin": effective })
         }
         "set_display" => {
             let brightness = args.get("brightness").and_then(|v| v.as_u64());
@@ -1253,11 +1252,11 @@ fn build_function_declarations(include_pc: bool, include_web_search: bool) -> Ve
         }),
         json!({
             "name": "set_skin",
-            "description": "Switch Sophia's visual animation skin on AiKoder S3 LCD microSD card (e.g. 'cyberpunk' or 'default').",
+            "description": "Switch Sophia's visual skin and selfie appearance (e.g. 'default' or 'milena').",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "skin": { "type": "STRING", "description": "Skin folder name from microSD /skins/ or 'default' for built-in portraits." }
+                    "skin": { "type": "STRING", "description": "Skin folder name from /skins/ (e.g. 'milena' or 'default')." }
                 },
                 "required": ["skin"]
             }

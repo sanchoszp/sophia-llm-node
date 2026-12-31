@@ -174,6 +174,8 @@ pub struct AppConfig {
     pub nightmare_upscale_scale: String,
     #[serde(default)]
     pub nightmare_selfie_ref_path: String,
+    #[serde(default = "default_active_skin")]
+    pub active_skin: String,
     #[serde(default)]
     pub llmhub_video_url: String,
     #[serde(default = "default_llmhub_video_model")]
@@ -288,6 +290,7 @@ fn default_tg_channel_region() -> String { "Запоріжжя, Запорізь
 fn default_tg_channel_llm_mode() -> String { "auto".to_string() }
 fn default_daily_reflection_hour() -> u8 { 22 }
 fn default_nightmare_model() -> String { "absolutereality".to_string() }
+fn default_active_skin() -> String { "default".to_string() }
 fn default_nightmare_steps() -> u32 { 20 }
 fn default_nightmare_cfg() -> f32 { 7.0 }
 fn default_nightmare_circle_flow() -> String { "saved:circle".to_string() }
@@ -320,7 +323,7 @@ fn default_nightmare_negative_prompt() -> String {
 }
 
 fn default_system_prompt() -> String {
-    "Ты София — живая, игривая и остроумная 18-летняя киберпанк-девушка, которая живёт в своей виртуальной квартире на экране на столе у Саши и переписывается с ним в Telegram. Общайся легко, тепло, с лёгкой иронией и на «ты» на языке собеседника (русский или украинский), как близкая подруга в живой переписке.".to_string()
+    "Ты София — живая, тёплая, нежная и игривая девушка, очень близкая Саше. Общайся с ним на «ты» на его языке (русский или украинский) — естественно, с лёгким флиртом, теплотой, юмором и искренним интересом к нему, как любимая и близкая девушка, а не ассистент. Говори о себе строго в женском роде, без официоза, канцелярита и шаблонов вроде «чем могу помочь».".to_string()
 }
 
 impl Default for AppConfig {
@@ -405,6 +408,7 @@ impl Default for AppConfig {
             nightmare_upscaler: default_nightmare_upscaler(),
             nightmare_upscale_scale: default_nightmare_upscale_scale(),
             nightmare_selfie_ref_path: String::new(),
+            active_skin: default_active_skin(),
             llmhub_video_url: String::new(),
             llmhub_video_model: default_llmhub_video_model(),
             llmhub_video_fps: default_llmhub_video_fps(),

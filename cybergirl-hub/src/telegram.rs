@@ -477,6 +477,22 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                             }
                         }
                     }
+                    if trimmed == "/skin" || trimmed.starts_with("/skin ") {
+                        let arg = trimmed.strip_prefix("/skin").unwrap_or("").trim();
+                        let skins = crate::web::list_available_skins();
+                        if arg.is_empty() {
+                            let cur = state.config.read().await.active_skin.clone();
+                            let list_str = skins.iter().map(|sk| if sk == &cur { format!("• {} (активен)", sk) } else { format!("• {}", sk) }).collect::<Vec<_>>().join("\n");
+                            let msg = format!("🎨 Активный скин: {}\nДоступные скины:\n{}\n\nПереключить: /skin <имя>", cur, list_str);
+                            let _ = send_telegram_text(&client, &token, chat_id, &msg).await;
+                        } else {
+                            let eff = crate::web::apply_active_skin(&state, arg).await;
+                            let has_prof = crate::nightmare::load_skin_profile(&*state.config.read().await).is_some();
+                            let note = if has_prof { " (видео + промпт/референс селфи)" } else { " (видео-скин)" };
+                            let _ = send_telegram_text(&client, &token, chat_id, &format!("🎨 Переключила скин на «{}»{}", eff, note)).await;
+                        }
+                        continue;
+                    }
                     if trimmed == "/selfie" || trimmed.starts_with("/selfie ") {
                         let desc = trimmed.strip_prefix("/selfie").unwrap_or("").trim().to_string();
                         let cfg_snap = state.config.read().await.clone();
@@ -2895,9 +2911,11 @@ async fn call_gemini_telegram(
     if !symfsm_block.is_empty() {
         lc_slice.push_str(&symfsm_block);
     }
+    let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
     let sys_text = format!(
-        "{}{}{}{}{}{}{}\n\n{}\nСейчас ты переписываешься с ним в Telegram.\nТекущее время: {}\nСтатус тревоги ({}): {}",
+        "{}{}{}{}{}{}{}{}\n\n{}\nСейчас ты переписываешься с ним в Telegram.\nТекущее время: {}\nСтатус тревоги ({}): {}",
         cfg.system_prompt,
+        skin_block,
         persona_lock,
         mem_block,
         vault_block,
@@ -2926,7 +2944,7 @@ async fn call_gemini_telegram(
     let tools = json!([{
         "functionDeclarations": [
             { "name": "set_display", "description": "Control AiKoder S3 LCD brightness (0-100) or night mode.", "parameters": { "type": "OBJECT", "properties": { "brightness": { "type": "INTEGER" }, "night_mode": { "type": "BOOLEAN" } } } },
-            { "name": "set_skin", "description": "Switch Sophia visual animation skin on AiKoder S3 LCD microSD (e.g. cyberpunk or default).", "parameters": { "type": "OBJECT", "properties": { "skin": { "type": "STRING" } }, "required": ["skin"] } },
+            { "name": "set_skin", "description": "Switch Sophia visual skin and selfie appearance (e.g. default, milena).", "parameters": { "type": "OBJECT", "properties": { "skin": { "type": "STRING" } }, "required": ["skin"] } },
             { "name": "set_activity", "description": "Set Sophia virtual apartment activity (auto, off, desk_work, reading, coffee, cooking, gaming, relax_sofa, balcony, tinkering, workout, sleeping).", "parameters": { "type": "OBJECT", "properties": { "activity": { "type": "STRING" } }, "required": ["activity"] } },
             { "name": "play_music", "description": "Search and play music on the Windows PC speakers via yt-dlp+ffmpeg.", "parameters": { "type": "OBJECT", "properties": { "query": { "type": "STRING" } }, "required": ["query"] } },
             { "name": "stop_music", "description": "Stop music playback.", "parameters": { "type": "OBJECT", "properties": {} } },
@@ -3049,8 +3067,8 @@ async fn exec_tg_tool(
         }
         "set_skin" => {
             let skin = args.get("skin").and_then(|v| v.as_str()).unwrap_or("default");
-            state.send_device_json(&json!({ "type": "skin", "skin": skin }));
-            json!({ "ok": true, "skin": skin })
+            let effective = crate::web::apply_active_skin(&state, skin).await;
+            json!({ "ok": true, "skin": effective })
         }
         "set_display" => {
             let mut p = json!({ "type": "display" });
@@ -3742,7 +3760,7 @@ async fn call_nvidia_telegram(
 
     let oa_tools = json!([
         { "type": "function", "function": { "name": "set_display", "description": "Control AiKoder S3 LCD brightness (0-100) or night mode.", "parameters": { "type": "object", "properties": { "brightness": { "type": "integer" }, "night_mode": { "type": "boolean" } } } } },
-        { "type": "function", "function": { "name": "set_skin", "description": "Switch Sophia visual animation skin on AiKoder S3 LCD microSD (e.g. cyberpunk or default).", "parameters": { "type": "object", "properties": { "skin": { "type": "string" } }, "required": ["skin"] } } },
+        { "type": "function", "function": { "name": "set_skin", "description": "Switch Sophia visual skin and selfie appearance (e.g. default, milena).", "parameters": { "type": "object", "properties": { "skin": { "type": "string" } }, "required": ["skin"] } } },
         { "type": "function", "function": { "name": "set_activity", "description": "Set Sophia virtual apartment activity (auto, off, desk_work, reading, coffee, cooking, gaming, relax_sofa, balcony, tinkering, workout, sleeping).", "parameters": { "type": "object", "properties": { "activity": { "type": "string" } }, "required": ["activity"] } } },
         { "type": "function", "function": { "name": "play_music", "description": "Search and play music on the Windows PC speakers.", "parameters": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] } } },
         { "type": "function", "function": { "name": "stop_music", "description": "Stop music playback.", "parameters": { "type": "object", "properties": {} } } },
@@ -4186,7 +4204,7 @@ async fn call_gallery_local_telegram(
         let ws = state.weather.read().await.clone();
         match crate::weather::fetch_forecast_text("", &ws.city, ws.lat, ws.lon).await {
             Ok(fc) => format!(
-                "\n\n[АКТУАЛЬНЫЙ ПРОГНОЗ ПОГОДЫ ИЗ OPEN-METEO — ОБЯЗАТЕЛЬНО ОПИРАЙСЯ НА ЭТИ ТОЧНЫЕ ЦИФРЫ]\n{}\n(Отвечай сразу с реальными градусами и осадками на запрошенный день, не выдумывай и не зови get_weather повторно!)",
+                "\n\n[LIVE OPEN-METEO FORECAST — USE THESE EXACT NUMBERS, DO NOT CALL get_weather AGAIN]\n{}",
                 fc
             ),
             Err(_) => String::new(),
@@ -4195,9 +4213,9 @@ async fn call_gallery_local_telegram(
         String::new()
     };
 
-    // v53.179: 100% static KV-cache prefix with [ДИАЛОГ] + baseline tools included ONCE (zero per-turn repetition!)
+    // 100% static KV-cache prefix: Russian persona + compact English rules/tool format
     let gallery_sys = format!(
-        "{}\n\n[ЯЗЫК И ДИАЛОГ]\nПиши на чистом, грамотном, живом русском языке без выдуманных слов и повторов своих прошлых фраз. Отвечай свободно и прямо на последнее сообщение Саши — без лишних приветствий, если он сам не поздоровался. Если он спрашивает, чем ты занимаешься или что планируешь, честно расскажи о своём текущем занятии и планах.\n\n[ИНСТРУМЕНТЫ — ФОРМАТ]\nЕсли в списке ниже есть нужный инструмент и требуется действие, выведи тег <tool name=\"ИМЯ\">{{\"ключ\":\"значение\"}}</tool>. НИКОГДА не пиши имена функций и JSON в обычном тексте ответа.",
+        "{}\n\n[STYLE]\nReply in natural Russian (feminine gender: я поняла, сделала, рада). No made-up words, no repeating past replies, no unprompted greetings. Answer Sasha's latest message directly.\n\n[TOOLS]\nIf an action is needed and listed in [EXTRA TOOLS], emit <tool name=\"NAME\">{{\"key\":\"val\"}}</tool>. Never output raw tool names or JSON in normal text.",
         static_sys
     );
     let (filtered_tools, active_tools_count) = select_gallery_tools(&latest_low);
@@ -4357,7 +4375,7 @@ async fn call_gallery_local_telegram(
     } else {
         let tools_sep = if filtered_tools.is_empty() { "" } else { "\n" };
         format!(
-            "[КОНТЕКСТ]\n{}{}{}{}{}{}{}{}\n\n[СООБЩЕНИЕ САШИ — ОТВЕТЬ ИМЕННО НА ЭТО]:\n",
+            "[CTX]\n{}{}{}{}{}{}{}{}\n\n[SASHA]:\n",
             clean_dynamic.trim(),
             rolled_summary,
             drift_anchor,
@@ -4402,7 +4420,7 @@ async fn call_gallery_local_telegram(
             if let Some(sys_m) = msgs.first_mut() {
                 if let Some(stxt) = sys_m.get("content").and_then(|v| v.as_str()) {
                     if stxt.chars().count() > sys_cap {
-                        if let Some(tools_idx) = stxt.find("\n\n[ИНСТРУМЕНТЫ]") {
+                        if let Some(tools_idx) = stxt.find("\n\n[TOOLS]").or_else(|| stxt.find("\n\n[ИНСТРУМЕНТЫ]")) {
                             let head = &stxt[..tools_idx];
                             let tools_block = &stxt[tools_idx..];
                             let tools_len = tools_block.chars().count();

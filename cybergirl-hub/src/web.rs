@@ -355,17 +355,47 @@ struct SkinReq {
     skin: String,
 }
 
+pub fn list_available_skins() -> Vec<String> {
+    let mut out = vec!["default".to_string()];
+    let root = crate::config::data_dir().join("skins");
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    let n = name.trim();
+                    if !n.is_empty() && !n.starts_with('.') && !out.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                        out.push(n.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub async fn apply_active_skin(state: &Arc<AppState>, raw_skin: &str) -> String {
+    let skin = raw_skin.trim();
+    let effective = if skin.is_empty() { "default".to_string() } else { skin.to_string() };
+    {
+        let mut cfg = state.config.write().await;
+        cfg.active_skin = effective.clone();
+        let _ = cfg.save();
+    }
+    state.send_device_json(&json!({ "type": "skin", "skin": effective }));
+    for dev in state.devices.write().await.values_mut() {
+        dev.skin = effective.clone();
+    }
+    state.push_log("system", format!("Скин экрана и селфи: {}", effective)).await;
+    effective
+}
+
 async fn api_device_skin(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SkinReq>,
 ) -> Json<Value> {
-    let skin = req.skin.trim().to_string();
-    state.send_device_json(&json!({ "type": "skin", "skin": skin }));
-    for dev in state.devices.write().await.values_mut() {
-        dev.skin = if skin.is_empty() { "default".to_string() } else { skin.clone() };
-    }
-    state.push_log("system", format!("Скин экрана: {}", if skin.is_empty() { "default" } else { &skin })).await;
-    Json(json!({ "ok": true, "skin": skin }))
+    let effective = apply_active_skin(&state, &req.skin).await;
+    Json(json!({ "ok": true, "skin": effective, "skins": list_available_skins() }))
 }
 
 #[derive(Deserialize)]

@@ -11,7 +11,93 @@ const DEFAULT_NEGATIVE: &str =
 
 const SOPHIA_KLEIN_REF_BYTES: &[u8] = include_bytes!("avatars/sophia_klein_ref.jpg");
 
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct SkinProfile {
+    #[serde(default)]
+    pub selfie_prompt: String,
+    #[serde(default)]
+    pub negative_prompt: String,
+    #[serde(default)]
+    pub circle_prompt: String,
+    #[serde(default)]
+    pub circle_negative_prompt: String,
+    #[serde(default)]
+    pub ref_image: String,
+    #[serde(default)]
+    pub klein_identity: String,
+    #[serde(default)]
+    pub klein_default_scene: String,
+    #[serde(default)]
+    pub persona_hint: String,
+}
+
+pub fn active_skin_prompt_block(cfg: &AppConfig) -> String {
+    let skin = active_skin_name(cfg);
+    let skins = crate::web::list_available_skins();
+    let prof = load_skin_profile(cfg);
+    let custom_hint = prof
+        .as_ref()
+        .map(|p| p.persona_hint.trim().to_string())
+        .filter(|x| !x.is_empty());
+    let look = if let Some(h) = custom_hint {
+        h
+    } else if skin.eq_ignore_ascii_case("default") {
+        "silver-white bob w/ cyan streak, blue-grey eyes, black biker jacket".to_string()
+    } else {
+        format!("active visual skin '{}'", skin)
+    };
+    format!(
+        "\n[SKIN] active={} (available: {}); look: {}. Call set_skin when Sasha asks to switch look.",
+        skin,
+        skins.join(", "),
+        look
+    )
+}
+
+pub fn active_skin_name(cfg: &AppConfig) -> String {
+    let raw = cfg.active_skin.trim();
+    if raw.is_empty() {
+        "default".to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn load_skin_profile(cfg: &AppConfig) -> Option<SkinProfile> {
+    let skin = active_skin_name(cfg);
+    let skin_dir = crate::config::data_dir().join("skins").join(&skin);
+    let json_path = skin_dir.join("skin.json");
+    if let Ok(txt) = std::fs::read_to_string(&json_path) {
+        if let Ok(prof) = serde_json::from_str::<SkinProfile>(&txt) {
+            return Some(prof);
+        }
+    }
+    None
+}
+
 fn load_selfie_reference_bytes(cfg: &AppConfig) -> Vec<u8> {
+    let skin = active_skin_name(cfg);
+    let skin_dir = crate::config::data_dir().join("skins").join(&skin);
+    if let Some(prof) = load_skin_profile(cfg) {
+        let ref_rel = prof.ref_image.trim();
+        if !ref_rel.is_empty() {
+            let p = std::path::PathBuf::from(ref_rel);
+            let candidate = if p.is_absolute() { p } else { skin_dir.join(p) };
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                if !bytes.is_empty() {
+                    return bytes;
+                }
+            }
+        }
+    }
+    for fname in ["ref.jpg", "ref.jpeg", "ref.png", "ref.webp"] {
+        let candidate = skin_dir.join(fname);
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            if !bytes.is_empty() {
+                return bytes;
+            }
+        }
+    }
     let custom_path = cfg.nightmare_selfie_ref_path.trim();
     if !custom_path.is_empty() {
         if let Ok(bytes) = std::fs::read(custom_path) {
@@ -43,6 +129,49 @@ pub fn build_nightmare_upscale_params(cfg: &AppConfig) -> Option<Value> {
             "scale": scale
         }
     }))
+}
+
+pub fn build_klein_selfie_prompt_for_skin(cfg: &AppConfig, clean_scene: &str, force_square: bool) -> String {
+    let skin = active_skin_name(cfg);
+    let prof = load_skin_profile(cfg);
+    let has_custom_skin = !skin.eq_ignore_ascii_case("default") || prof.is_some();
+    if !has_custom_skin {
+        return build_klein_selfie_prompt(clean_scene, force_square);
+    }
+    let identity = prof
+        .as_ref()
+        .map(|p| p.klein_identity.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Keep the exact same young woman from the reference photo (same face, eyes, hair, and natural proportions).");
+    let default_scene = prof
+        .as_ref()
+        .map(|p| p.klein_default_scene.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("in a cozy evening bedroom with warm bedside lamp lighting and soft bokeh lights");
+    let scene = clean_scene.trim();
+    if force_square {
+        if scene.is_empty() {
+            format!(
+                "{} Straight-on symmetrical front portrait facing directly forward, head straight, wide open eyes, soft calm natural expression with closed lips, {}, natural skin texture, 50mm lens, shallow depth of field, sharp focus on eyes, photorealistic.",
+                identity, default_scene
+            )
+        } else {
+            format!(
+                "{} Straight-on symmetrical front portrait facing directly forward, head straight, wide open eyes, soft calm natural expression with closed lips, {}. Natural skin texture, 50mm lens, shallow depth of field, sharp focus on eyes, photorealistic.",
+                identity, scene
+            )
+        }
+    } else if scene.is_empty() {
+        format!(
+            "{} Candid natural medium portrait of her {}, looking directly at the camera with wide open eyes and a warm relaxed natural expression, natural skin texture, 50mm lens, shallow depth of field, sharp focus on eyes, photorealistic.",
+            identity, default_scene
+        )
+    } else {
+        format!(
+            "{} Candid natural medium photograph of her: {}. Looking directly at the camera with wide open eyes and a warm relaxed natural expression, natural skin texture, 50mm lens, shallow depth of field, sharp focus on eyes, photorealistic.",
+            identity, scene
+        )
+    }
 }
 
 pub fn build_klein_selfie_prompt(clean_scene: &str, force_square: bool) -> String {
@@ -411,19 +540,30 @@ async fn generate_image_sized(
     };
     let steps = cfg.nightmare_steps.clamp(1, 60);
     let cfg_scale = cfg.nightmare_cfg.clamp(0.5, 20.0);
+    let skin_prof = load_skin_profile(cfg);
     let selfie_prefix = if force_square {
-        if cfg.nightmare_circle_prompt.trim().is_empty() {
+        if let Some(p) = skin_prof.as_ref().map(|p| p.circle_prompt.trim()).filter(|s| !s.is_empty()) {
+            p.trim_end_matches(',').to_string()
+        } else if let Some(p) = skin_prof.as_ref().map(|p| p.selfie_prompt.trim()).filter(|s| !s.is_empty()) {
+            p.trim_end_matches(',').to_string()
+        } else if cfg.nightmare_circle_prompt.trim().is_empty() {
             SOPHIA_SELFIE_PREFIX.trim_end_matches(", ").to_string()
         } else {
             cfg.nightmare_circle_prompt.trim().trim_end_matches(',').to_string()
         }
+    } else if let Some(p) = skin_prof.as_ref().map(|p| p.selfie_prompt.trim()).filter(|s| !s.is_empty()) {
+        p.trim_end_matches(',').to_string()
     } else if cfg.nightmare_selfie_prompt.trim().is_empty() {
         SOPHIA_SELFIE_PREFIX.trim_end_matches(", ").to_string()
     } else {
         cfg.nightmare_selfie_prompt.trim().trim_end_matches(',').to_string()
     };
     let neg_prompt = if force_square {
-        let base_neg = if cfg.nightmare_circle_negative_prompt.trim().is_empty() {
+        let base_neg = if let Some(n) = skin_prof.as_ref().map(|p| p.circle_negative_prompt.trim()).filter(|s| !s.is_empty()) {
+            n.to_string()
+        } else if let Some(n) = skin_prof.as_ref().map(|p| p.negative_prompt.trim()).filter(|s| !s.is_empty()) {
+            n.to_string()
+        } else if cfg.nightmare_circle_negative_prompt.trim().is_empty() {
             DEFAULT_NEGATIVE.to_string()
         } else {
             cfg.nightmare_circle_negative_prompt.trim().to_string()
@@ -432,6 +572,8 @@ async fn generate_image_sized(
             "{}, side view, profile, three-quarter view, 3/4 view, turned head, tilted head, head tilt, angled face, looking away, looking to the side, open mouth, teeth, cropped head, cut off head, cut off forehead, out of frame, full body, wide shot",
             base_neg
         )
+    } else if let Some(n) = skin_prof.as_ref().map(|p| p.negative_prompt.trim()).filter(|s| !s.is_empty()) {
+        n.to_string()
     } else if cfg.nightmare_negative_prompt.trim().is_empty() {
         DEFAULT_NEGATIVE.to_string()
     } else {
@@ -479,7 +621,7 @@ async fn generate_image_sized(
 
     // 1. Primary Nightmare Mobile native flow API: POST /run
     let run_body = if use_klein_selfie {
-        let klein_prompt = build_klein_selfie_prompt(clean_prompt, force_square);
+        let klein_prompt = build_klein_selfie_prompt_for_skin(cfg, clean_prompt, force_square);
         let ref_bytes = load_selfie_reference_bytes(cfg);
         let ref_b64 = base64::engine::general_purpose::STANDARD.encode(&ref_bytes);
         build_klein_run_body(cfg, &klein_prompt, &ref_b64)

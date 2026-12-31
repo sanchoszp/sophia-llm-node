@@ -663,6 +663,29 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
     }
 
+    // Command: /skin [name]
+    if !has_img && !has_doc && (raw_trimmed == "/skin" || raw_trimmed.starts_with("/skin ")) {
+        let arg = raw_trimmed.strip_prefix("/skin").unwrap_or("").trim();
+        let reply = if arg.is_empty() {
+            let cur = cfg.active_skin.clone();
+            let skins = crate::web::list_available_skins();
+            let list_str = skins
+                .iter()
+                .map(|sk| if sk == &cur { format!("• {} (активен)", sk) } else { format!("• {}", sk) })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("🎨 Активный скин: {}\nДоступные скины:\n{}\n\nПереключить: /skin <имя>", cur, list_str)
+        } else {
+            let eff = crate::web::apply_active_skin(&state, arg).await;
+            let cfg_now = state.config.read().await.clone();
+            let has_prof = crate::nightmare::load_skin_profile(&cfg_now).is_some();
+            let note = if has_prof { " (видео + промпт/референс селфи)" } else { " (видео-скин)" };
+            format!("🎨 Переключила скин на «{}»{}", eff, note)
+        };
+        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
+        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
+    }
+
     // Command: /selfie [desc]
     if !has_img && !has_doc && (raw_trimmed == "/selfie" || raw_trimmed.starts_with("/selfie ")) {
         let desc = raw_trimmed
@@ -834,13 +857,14 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     let wiki_block = if !has_img && !has_doc { crate::offline_wiki::auto_rag_block(raw_trimmed) } else { String::new() };
 
     let base_prompt = if cfg.system_prompt.trim().is_empty() {
-        "Ты — София, живая, тёплая и остроумная киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Общайся естественно, живо, без канцелярита и без шаблона «чем помочь».".to_string()
+        "Ты — София, живая, нежная, тёплая и игривая девушка, очень близкая Саше. Общайся на «ты» с лёгким флиртом и теплотой, строго в ЖЕНСКОМ роде (поняла, сделала, рада), без канцелярита и шаблона «чем помочь».".to_string()
     } else {
         cfg.system_prompt.clone()
     };
+    let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
     let sys_prompt = format!(
-        "{}\nСейчас вы переписываетесь в твоём встроенном локальном мессенджере на телефоне (работает полностью автономно даже без интернета). Если пользователь прикрепил фото или документ — внимательно проанализируй содержимое и ответь точно и полезно.{}{}{}{}{}{}{}{}",
-        base_prompt, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block, wiki_block
+        "{}{}\n[CHANNEL] Offline phone messenger. Reply in natural Russian (feminine gender). If an image or document is attached, analyze it carefully.{}{}{}{}{}{}{}{}",
+        base_prompt, skin_block, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block, wiki_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
