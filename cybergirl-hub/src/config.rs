@@ -2,12 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NightmareModelPreset {
     pub steps: u32,
     pub cfg: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_bind_addr")]
     pub bind_addr: String,
