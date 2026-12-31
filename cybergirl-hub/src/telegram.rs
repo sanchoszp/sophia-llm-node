@@ -3548,6 +3548,7 @@ fn sanitize_model_reply(raw: &str) -> String {
             if let Some(b_rel) = s[a..].find(&close) {
                 s.replace_range(a..a + b_rel + close.len(), "");
             } else {
+                tracing::warn!("[sanitize_model_reply] Stripping unclosed <{}> tag at byte {} of {}", tag, a, s.len());
                 s.truncate(a);
                 break;
             }
@@ -4535,7 +4536,11 @@ async fn call_gallery_local_telegram(
             c.effective_gallery_activation(),
         )
     };
-    let gallery_char_budget = ((gallery_ctx as usize) * 3 / 2).clamp(6000, 24000);
+    let gallery_char_budget = if gallery_ctx <= 4096 {
+        4200
+    } else {
+        ((gallery_ctx as usize) * 5 / 4).clamp(5500, 24000)
+    };
 
     for round in 0..4 {
         // Keep total input inside configured gallery_max_context window without trimming system prompt
@@ -4762,6 +4767,10 @@ async fn call_gallery_local_telegram(
                 return Err(format!("AI Edge Gallery HTTP {}: {}", status, err_msg));
             }
 
+            let finish_reason = v
+                .pointer("/choices/0/finish_reason")
+                .and_then(|x| x.as_str())
+                .unwrap_or("stop");
             raw_content = v
                 .get("choices")
                 .and_then(|c| c.as_array())
@@ -4782,6 +4791,21 @@ async fn call_gallery_local_telegram(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            if ctx_try == 0 && (finish_reason.eq_ignore_ascii_case("length") || finish_reason.eq_ignore_ascii_case("cancelled")) {
+                warn!(
+                    "[Gallery GPU] Reply truncated (finish_reason={}, chars={}), resetting session & retrying...",
+                    finish_reason,
+                    raw_content.chars().count()
+                );
+                force_reset_session = true;
+                if messages.len() > 2 {
+                    let sys = messages.remove(0);
+                    let last = messages.pop().unwrap();
+                    messages = vec![sys, last];
+                }
+                compact_gallery_messages(&mut messages, 3800, true);
+                continue;
+            }
             got_response = true;
             break;
         }

@@ -127,6 +127,7 @@ class LanApiServer(
   @Volatile private var cachedSessionId: String? = null
   private var cachedSessionSig: String? = null
   @Volatile private var cachedTurnCount: Int = 0
+  @Volatile private var cachedTokensUsed: Int = 0
 
   // Lightweight live telemetry
   private val kvCacheHits = AtomicLong(0L)
@@ -205,6 +206,7 @@ class LanApiServer(
     cachedSessionId = null
     cachedSessionSig = null
     cachedTurnCount = 0
+    cachedTokensUsed = 0
   }
 
   fun resetSession() {
@@ -1086,6 +1088,7 @@ class LanApiServer(
       put("activation_type", activeActivationType)
       put("active_session_id", cachedSessionId ?: JSONObject.NULL)
       put("cached_turn_count", cachedTurnCount)
+      put("cached_tokens_used", cachedTokensUsed)
       put("kv_cache_hits", kvCacheHits.get())
       put("kv_cache_misses", kvCacheMisses.get())
       put("total_chat_requests", totalChatRequests.get())
@@ -1524,19 +1527,36 @@ class LanApiServer(
           clearCachedSessionLocked()
         }
 
+        // Reserve sufficient KV-cache headroom so LiteRT-LM never hits maxNumTokens mid-sentence
+        val minReplyHeadroom = if (activeMaxTokens in 1..4096) 768 else 1280
+        val hasKvHeadroom = activeMaxTokens <= 0 || (cachedTokensUsed + minReplyHeadroom < activeMaxTokens)
+
         val canReuseCached = wantReuse &&
           !resetRequested &&
           cachedConv != null &&
           cachedSessionId == sessionId &&
           cachedSessionSig == sessionSig &&
-          cachedTurnCount < MAX_CACHED_TURNS
+          cachedTurnCount < MAX_CACHED_TURNS &&
+          hasKvHeadroom
+
+        if (cachedConv != null && !hasKvHeadroom) {
+          Log.i(TAG, "Cached session [$sessionId] near KV ceiling ($cachedTokensUsed/$activeMaxTokens tok), proactively rebuilding fresh conversation")
+          clearCachedSessionLocked()
+        }
 
         if (stream) {
           writeSseHeaders(out)
           sseHeadersWritten = true
         }
 
+        fun estimateTurnTokens(res: InferenceRunResult): Int {
+          val measured = res.prefillTokens + res.decodeTokens
+          if (measured > 0) return measured
+          return ((lastTurn.text.length + res.replyText.length + res.thoughtText.length) / 2) + 64
+        }
+
         var result: InferenceRunResult
+        var hitContextCeiling = false
         if (canReuseCached) {
           kvHit = true
           val reusedConv = cachedConv!!
@@ -1552,8 +1572,10 @@ class LanApiServer(
             out = out,
             t0 = t0,
           )
-          if (result.error != null && !result.wasCancelled && !result.clientDisconnected && !stream) {
-            Log.w(TAG, "Cached session [$sessionId] failed (${result.error?.message}), rebuilding fresh conversation")
+          val projectedUsed = cachedTokensUsed + estimateTurnTokens(result)
+          val cachedOverflow = activeMaxTokens > 0 && projectedUsed >= activeMaxTokens - 24
+          if ((result.error != null || cachedOverflow) && !result.wasCancelled && !result.clientDisconnected && !stream) {
+            Log.w(TAG, "Cached session [$sessionId] ${if (cachedOverflow) "hit KV ceiling ($projectedUsed/$activeMaxTokens tok)" else "failed (${result.error?.message})"}, rebuilding fresh conversation")
             clearCachedSessionLocked()
             kvHit = false
             val fresh = createFreshConversation()
@@ -1569,18 +1591,23 @@ class LanApiServer(
               out = out,
               t0 = t0,
             )
-            if (result.error == null && !result.wasCancelled && !result.clientDisconnected) {
+            val freshUsed = estimateTurnTokens(result)
+            hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
+            if (result.error == null && !result.wasCancelled && !result.clientDisconnected && !hitContextCeiling) {
               cachedConv = fresh
               cachedSessionId = sessionId
               cachedSessionSig = sessionSig
               cachedTurnCount = 1
+              cachedTokensUsed = freshUsed
             } else {
               runCatching { fresh.close() }
             }
-          } else if (result.error != null || result.wasCancelled || result.clientDisconnected) {
+          } else if (result.error != null || result.wasCancelled || result.clientDisconnected || cachedOverflow) {
+            hitContextCeiling = cachedOverflow
             clearCachedSessionLocked()
           } else {
             cachedTurnCount += 1
+            cachedTokensUsed = projectedUsed
           }
         } else {
           kvHit = false
@@ -1597,12 +1624,15 @@ class LanApiServer(
             out = out,
             t0 = t0,
           )
-          if (wantReuse && result.error == null && !result.wasCancelled && !result.clientDisconnected) {
+          val freshUsed = estimateTurnTokens(result)
+          hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
+          if (wantReuse && result.error == null && !result.wasCancelled && !result.clientDisconnected && !hitContextCeiling) {
             clearCachedSessionLocked()
             cachedConv = fresh
             cachedSessionId = sessionId
             cachedSessionSig = sessionSig
             cachedTurnCount = 1
+            cachedTokensUsed = freshUsed
           } else {
             runCatching { fresh.close() }
           }
@@ -1621,7 +1651,12 @@ class LanApiServer(
         decodeTokens = result.decodeTokens
         prefillTps = result.prefillTps
         decodeTps = result.decodeTps
-        finishReason = if (result.wasCancelled) "cancelled" else "stop"
+        val hitMaxOutput = maxTokens != null && decodeTokens > 0 && decodeTokens >= maxTokens - 2
+        finishReason = when {
+          result.wasCancelled -> "cancelled"
+          hitContextCeiling || hitMaxOutput -> "length"
+          else -> "stop"
+        }
 
         if (stream && !result.clientDisconnected) {
           val sseTotalMs = System.currentTimeMillis() - t0
