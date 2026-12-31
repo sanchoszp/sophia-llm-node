@@ -112,6 +112,8 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        currentSkin = getSharedPreferences("sophia_screen_prefs", MODE_PRIVATE)
+            .getString("active_skin", "default")?.trim()?.ifEmpty { "default" } ?: "default"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyFullscreen()
 
@@ -498,6 +500,8 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
                 val sk = j.optString("skin", j.optString("value", "")).trim()
                 if (sk.isNotEmpty()) {
                     currentSkin = sk
+                    getSharedPreferences("sophia_screen_prefs", MODE_PRIVATE)
+                        .edit().putString("active_skin", sk).apply()
                     refreshAvatarVisual()
                 }
             }

@@ -928,13 +928,18 @@ async fn handle_device_socket(socket: WebSocket, addr: SocketAddr, state: Arc<Ap
                                         .unwrap_or_default();
                                     if let Some(name) = val.get("device").and_then(|v| v.as_str()) {
                                         info!("Device hello: {} ({}) sd_ok={} skins={:?}", name, ip_str, sd_ok, skins);
+                                        let saved_skin = {
+                                            let s = state.config.read().await.active_skin.trim().to_string();
+                                            if s.is_empty() { "default".to_string() } else { s }
+                                        };
                                         if let Some(d) = state.devices.write().await.get_mut(&dev_id) {
                                             d.name = name.to_string();
                                             d.sd_ok = sd_ok;
                                             d.skins = skins.clone();
-                                            if sd_ok && !skins.is_empty() {
-                                                d.skin = skins[0].clone();
-                                            }
+                                            d.skin = saved_skin.clone();
+                                        }
+                                        if saved_skin != "default" {
+                                            state.send_device_json(&json!({ "type": "skin", "skin": saved_skin }));
                                         }
                                         if sd_ok {
                                             let sk_list = if skins.is_empty() { "нет".to_string() } else { skins.join(", ") };
