@@ -870,6 +870,169 @@ pub fn detect_language(text: &str) -> &'static str {
 
 /// Clean markdown, emojis, and normalize typography while preserving Supertonic 3 expression tags
 /// like `<laugh>`, `<breath>`, `<sigh>`, `<chuckle>`, `<gasp>`.
+fn num_to_ru_words(n: u64) -> String {
+    const ONES: [&str; 20] = [
+        "ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
+        "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
+        "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят",
+        "восемьдесят", "девяносто",
+    ];
+    const HUNDREDS: [&str; 10] = [
+        "", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот", "семьсот",
+        "восемьсот", "девятьсот",
+    ];
+    if n < 20 {
+        return ONES[n as usize].to_string();
+    }
+    if n < 100 {
+        let t = (n / 10) as usize;
+        let o = (n % 10) as usize;
+        return if o == 0 {
+            TENS[t].to_string()
+        } else {
+            format!("{} {}", TENS[t], ONES[o])
+        };
+    }
+    if n < 1000 {
+        let h = (n / 100) as usize;
+        let r = n % 100;
+        return if r == 0 {
+            HUNDREDS[h].to_string()
+        } else {
+            format!("{} {}", HUNDREDS[h], num_to_ru_words(r))
+        };
+    }
+    if n < 10000 {
+        let th = n / 1000;
+        let r = n % 1000;
+        let th_word = match th {
+            1 => "одна тысяча".to_string(),
+            2 => "две тысячи".to_string(),
+            3 => "три тысячи".to_string(),
+            4 => "четыре тысячи".to_string(),
+            _ => format!("{} тысяч", ONES[th as usize]),
+        };
+        return if r == 0 {
+            th_word
+        } else {
+            format!("{} {}", th_word, num_to_ru_words(r))
+        };
+    }
+    n.to_string()
+}
+
+/// Expand standalone digit runs into Russian words so Supertonic 3 never stutters on numbers
+/// (e.g. "25" -> "двадцать пять"), while preserving `<tag>` expression markers.
+fn expand_ru_numbers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut i = 0;
+    let mut in_tag = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '<' {
+            in_tag = true;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if in_tag {
+            out.push(ch);
+            if ch == '>' {
+                in_tag = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_str: String = chars[start..i].iter().collect();
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            if let Ok(val) = num_str.parse::<u64>() {
+                if val < 10000 {
+                    out.push_str(&num_to_ru_words(val));
+                    if i < chars.len() && chars[i].is_alphabetic() {
+                        out.push(' ');
+                    }
+                    continue;
+                }
+            }
+            for (di, dch) in num_str.chars().enumerate() {
+                if let Some(d) = dch.to_digit(10) {
+                    if di > 0 {
+                        out.push(' ');
+                    }
+                    out.push_str(&num_to_ru_words(d as u64));
+                }
+            }
+            if i < chars.len() && chars[i].is_alphabetic() {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Convert ALL-CAPS words (>= 4 letters, e.g. YouTube titles like "АГАТА КРИСТИ ЛУЧШИЕ ПЕСНИ")
+/// into normal lowercase so Supertonic 3 doesn't glitch on shouted/acronym tokens.
+fn normalize_all_caps(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let mut in_tag = false;
+
+    let flush_word = |w: &mut String, dst: &mut String| {
+        if w.is_empty() {
+            return;
+        }
+        let letter_count = w.chars().filter(|c| c.is_alphabetic()).count();
+        let all_upper = letter_count >= 4
+            && w.chars()
+                .filter(|c| c.is_alphabetic())
+                .all(|c| c.is_uppercase());
+        if all_upper {
+            dst.push_str(&w.to_lowercase());
+        } else {
+            dst.push_str(w);
+        }
+        w.clear();
+    };
+
+    for ch in text.chars() {
+        if ch == '<' {
+            flush_word(&mut word, &mut out);
+            in_tag = true;
+            out.push(ch);
+            continue;
+        }
+        if in_tag {
+            out.push(ch);
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
+        if ch.is_alphabetic() {
+            word.push(ch);
+        } else {
+            flush_word(&mut word, &mut out);
+            out.push(ch);
+        }
+    }
+    flush_word(&mut word, &mut out);
+    out
+}
+
 pub fn preprocess_text(raw: &str) -> String {
     let mut s = raw
         .replace("**", "")
@@ -879,6 +1042,19 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace('—', ", ")
         .replace('–', ", ")
         .replace('‑', "-")
+        .replace(" - ", ", ")
+        .replace('|', ", ")
+        .replace('/', ", ")
+        .replace('\\', ", ")
+        .replace('•', ", ")
+        .replace('★', " ")
+        .replace('☆', " ")
+        .replace('~', " ")
+        .replace('_', " ")
+        .replace('[', ", ")
+        .replace(']', ", ")
+        .replace('(', ", ")
+        .replace(')', ", ")
         .replace('«', "\"")
         .replace('»', "\"")
         .replace('“', "\"")
@@ -890,7 +1066,8 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace('°', " градусов ")
         .replace('%', " процентов ");
 
-    // Filter out emojis & pictographs while preserving letters, digits, punctuation, and <tags>
+    // Filter out emojis & pictographs while preserving letters, digits, punctuation, and <tags>.
+    // Convert newlines into sentence breaks when previous text has no terminal punctuation.
     let mut cleaned = String::with_capacity(s.len());
     for ch in s.chars() {
         let cp = ch as u32;
@@ -901,12 +1078,22 @@ pub fn preprocess_text(raw: &str) -> String {
         if is_emoji {
             continue;
         }
-        if ch == '\r' || ch == '\n' || ch == '\t' {
+        if ch == '\n' {
+            let last_non_ws = cleaned.chars().rev().find(|c| !c.is_whitespace());
+            if let Some(prev) = last_non_ws {
+                if !matches!(prev, '.' | '!' | '?' | ';' | ':' | ',') {
+                    cleaned.push('.');
+                }
+            }
+            cleaned.push(' ');
+        } else if ch == '\r' || ch == '\t' {
             cleaned.push(' ');
         } else {
             cleaned.push(ch);
         }
     }
+
+    let cleaned = normalize_all_caps(&cleaned);
 
     // Collapse multiple spaces
     let mut collapsed = String::with_capacity(cleaned.len());
@@ -931,6 +1118,11 @@ pub fn preprocess_text(raw: &str) -> String {
         .replace(" :", ":")
         .replace(", ,", ",")
         .replace(",,", ",")
+        .replace(",.", ".")
+        .replace(".,", ".")
+        .replace("!,", "!")
+        .replace("?,", "?")
+        .replace(":,", ":")
         .replace("..", ".")
         .trim()
         .trim_start_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '-' | '!' | '?' | ' '))
@@ -1377,7 +1569,27 @@ impl SupertonicEngine {
                 return Ok(style.clone());
             }
         }
-        let loaded = load_voice_style_file(&self.model_dir, &norm)?;
+        let mut loaded = load_voice_style_file(&self.model_dir, &norm)?;
+        // Stabilize duration predictor (`style_dp`) for custom cloned voices (e.g. `sophia.json`)
+        // by blending 75% studio `F1.json` + 25% custom `style_dp`, while keeping `style_ttl`
+        // 100% from the custom voice so the timbre stays identical without hesitation/stutters.
+        let is_stock = matches!(
+            loaded.name.as_str(),
+            "F1" | "F2" | "F3" | "F4" | "F5" | "M1" | "M2" | "M3" | "M4" | "M5"
+        );
+        if !is_stock {
+            if let Ok(base_f1) = load_voice_style_file(&self.model_dir, "F1") {
+                if base_f1.dp_dims == loaded.dp_dims && base_f1.dp_data.len() == loaded.dp_data.len() {
+                    for (d, b) in loaded.dp_data.iter_mut().zip(base_f1.dp_data.iter()) {
+                        *d = 0.25 * (*d) + 0.75 * (*b);
+                    }
+                    info!(
+                        voice = %loaded.name,
+                        "Supertonic 3: stabilized custom voice style_dp (75% F1 + 25% custom, timbre 100% custom)"
+                    );
+                }
+            }
+        }
         if let Ok(mut cache) = self.voice_cache.lock() {
             cache.insert(norm, loaded.clone());
         }
@@ -1573,7 +1785,8 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     }
     let lang = detect_language(&cleaned);
     let tts_ready = if lang == "ru" {
-        apply_ru_phonetics(&cleaned)
+        let with_nums = expand_ru_numbers(&cleaned);
+        apply_ru_phonetics(&with_nums)
     } else {
         cleaned.clone()
     };
