@@ -29,6 +29,8 @@ pub struct SkinProfile {
     pub klein_default_scene: String,
     #[serde(default)]
     pub persona_hint: String,
+    #[serde(default)]
+    pub default_outfit: String,
 }
 
 pub fn active_skin_prompt_block(cfg: &AppConfig) -> String {
@@ -582,6 +584,21 @@ async fn generate_image_sized(
 
     let translated_prompt = maybe_translate_prompt_to_english(cfg, user_prompt, is_selfie).await;
     let clean_prompt = translated_prompt.trim();
+    // Prevent SD 1.5 / AbsoluteReality from defaulting to bra/lingerie unless user explicitly asked for it
+    let req_lower = format!("{} {}", user_prompt.to_lowercase(), clean_prompt.to_lowercase());
+    let asks_swimwear_or_lingerie = ["bikini", "swimsuit", "lingerie", "bra", "bralette", "underwear", "купальник", "бель", "лифчик", "бикини"]
+        .iter()
+        .any(|k| req_lower.contains(k));
+    let neg_prompt = if is_selfie && !force_square && !asks_swimwear_or_lingerie && !neg_prompt.to_lowercase().contains("lingerie") {
+        format!("{}, bra, bralette, lingerie, underwear, bikini, naked", neg_prompt)
+    } else {
+        neg_prompt
+    };
+    let default_outfit = skin_prof
+        .as_ref()
+        .map(|p| p.default_outfit.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
     let full_prompt = if is_selfie {
         if force_square {
             if clean_prompt.is_empty() {
@@ -596,10 +613,17 @@ async fn generate_image_sized(
                 )
             }
         } else if clean_prompt.is_empty() {
-            format!(
-                "{}, cozy stylish room with warm ambient lighting, selfie angle, natural expression",
-                selfie_prefix
-            )
+            if default_outfit.is_empty() {
+                format!(
+                    "{}, cozy stylish room with warm ambient lighting, selfie angle, natural expression",
+                    selfie_prefix
+                )
+            } else {
+                format!(
+                    "{}, {}, cozy stylish room with warm ambient lighting, selfie angle, natural expression",
+                    selfie_prefix, default_outfit
+                )
+            }
         } else {
             // Put user's requested scene/object/outfit FIRST (tokens 1-25) so SD 1.5 CLIP 77-token limit NEVER truncates it!
             let low_cp = clean_prompt.to_lowercase();

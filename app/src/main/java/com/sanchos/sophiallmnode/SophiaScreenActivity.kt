@@ -714,9 +714,17 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         val clipsDir = File(base, "clips")
         val animDir = File(base, "anim")
 
-        val videoDirs = listOf(skinDir, clipsDir, animDir, defaultSkinDir, skinsRoot)
         val videoExts = setOf("mp4", "webm")
         val imageExts = setOf("jpg", "jpeg", "png", "webp")
+        val isCustomSkin = currentSkin.isNotBlank() && !currentSkin.equals("default", ignoreCase = true)
+        val customSkinHasVideos = isCustomSkin && skinDir.exists() && skinDir.isDirectory &&
+            (skinDir.listFiles()?.any { it.isFile && it.length() > 1024L && it.extension.lowercase(Locale.US) in videoExts } == true)
+        // Strict skin isolation: when a custom skin folder has its own videos, NEVER mix in default/clips/anim!
+        val videoDirs = if (customSkinHasVideos) {
+            listOf(skinDir)
+        } else {
+            listOf(skinDir, clipsDir, animDir, defaultSkinDir, skinsRoot)
+        }
 
         // 1. Music playing -> ESP32-P4 dance clips mode!
         if (musicPlaying) {
@@ -810,8 +818,9 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
         }
 
         // 8. Static skin image fallback (supports both skins/<name>.jpg and skins/<name>/*.jpg)
+        val imgDirs = if (isCustomSkin && skinDir.exists()) listOf(skinDir, skinsRoot) else listOf(skinsRoot, skinDir, defaultSkinDir)
         val skinImg = collectMatchingFiles(
-            listOf(skinsRoot, skinDir, defaultSkinDir),
+            imgDirs,
             listOf(currentSkin.lowercase(Locale.US), effAct, emoLower, "idle", "neutral", "default"),
             imageExts,
         )
