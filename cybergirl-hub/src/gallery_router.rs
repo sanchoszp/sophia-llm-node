@@ -28,6 +28,8 @@ pub(crate) fn dedup_dynamic_context(raw: &str) -> String {
         if trimmed.starts_with('[')
             || trimmed.starts_with("Время:")
             || trimmed.starts_with("Тревога")
+            || trimmed.starts_with("Time:")
+            || trimmed.starts_with("AirAlert")
             || trimmed.chars().count() < 18
         {
             out_lines.push(trimmed.to_string());
@@ -120,7 +122,7 @@ pub(crate) fn classify_turn_intent(query: &str, active_tools_count: usize) -> (T
     if support_kw.iter().any(|k| low.contains(k)) {
         return (
             TurnIntent::Support,
-            "Ответь тепло, живо и по-человечески, без сухих советов и нотаций.",
+            "Warm, empathetic, human tone; no dry advice or lecturing.",
         );
     }
 
@@ -132,7 +134,7 @@ pub(crate) fn classify_turn_intent(query: &str, active_tools_count: usize) -> (T
     if active_tools_count > 0 && action_kw.iter().any(|k| low.contains(k)) && !low.contains("почему") {
         return (
             TurnIntent::Action,
-            "Выполни задачу точно и коротко, без лишней воды.",
+            "Execute accurately and briefly, no filler.",
         );
     }
 
@@ -145,7 +147,7 @@ pub(crate) fn classify_turn_intent(query: &str, active_tools_count: usize) -> (T
     if tech_kw.iter().any(|k| low.contains(k)) {
         return (
             TurnIntent::Technical,
-            "Отвечай структурно, конкретно и по делу, опираясь на факты из контекста.",
+            "Structured, concrete, grounded in context facts.",
         );
     }
 
@@ -153,7 +155,7 @@ pub(crate) fn classify_turn_intent(query: &str, active_tools_count: usize) -> (T
     if low.contains('?') && (low.chars().count() >= 35 || explain_kw.iter().any(|k| low.contains(k))) {
         return (
             TurnIntent::Explain,
-            "Дай ясный и содержательный ответ прямо на вопрос.",
+            "Clear, direct, substantive answer.",
         );
     }
 
@@ -186,10 +188,28 @@ pub(crate) fn pack_gallery_context(
     prev_user_query: &str,
     mem_tier: u8,
 ) -> (String, usize) {
-    let budget_chars: usize = match mem_tier {
-        0 => 320,
-        1 => 950,
-        _ => 1650,
+    pack_gallery_context_for_ctx(raw, current_query, prev_user_query, mem_tier, 6144)
+}
+
+pub(crate) fn pack_gallery_context_for_ctx(
+    raw: &str,
+    current_query: &str,
+    prev_user_query: &str,
+    mem_tier: u8,
+    max_context_tokens: u32,
+) -> (String, usize) {
+    let budget_chars: usize = if max_context_tokens <= 4096 {
+        match mem_tier {
+            0 => 240,
+            1 => 720,
+            _ => 1050,
+        }
+    } else {
+        match mem_tier {
+            0 => 300,
+            1 => 920,
+            _ => 1400,
+        }
     };
 
     let cur_stems = extract_query_stems(current_query);
@@ -221,6 +241,9 @@ pub(crate) fn pack_gallery_context(
 
         let is_pinned = trimmed.starts_with("Время:")
             || trimmed.starts_with("Тревога")
+            || trimmed.starts_with("Time:")
+            || trimmed.starts_with("AirAlert")
+            || trimmed.starts_with("[SOPHIA_ACTIVITY]")
             || trimmed.contains("Текущее занятие:")
             || trimmed.contains("Фоновое исследование");
 
@@ -602,7 +625,7 @@ pub(crate) fn classify_gallery_memory_tier(query: &str) -> u8 {
 
     let deep_kw = [
         "помнишь", "раньше", "прошл", "вспомн", "проект", "план", "совет",
-        "как думаешь", "почему", "зачем", "расскажи", "объясни", "работа",
+        "как думаешь", "почему", "зачем", "объясни", "работа",
         "учёб", "учеб", "колледж", "дрон", "прошивк", "хаб", "сервер",
         "отношен", "чувств", "настроен", "устал", "болит", "пережив",
         "купить", "выбрать", "сравни", "бюджет", "телефон", "p4", "esp32",
@@ -653,10 +676,10 @@ pub(crate) fn select_gallery_memory_layers(
     act_block: &str,
 ) -> String {
     let mut out = format!(
-        "Время: {}. Тревога ({}): {}.{}",
+        "Time: {}. AirAlert({}): {}.{}",
         now_str,
         alert_region,
-        if alert_active { "АКТИВНА" } else { "нет" },
+        if alert_active { "ACTIVE" } else { "none" },
         act_block
     );
 
@@ -707,7 +730,7 @@ pub(crate) fn build_rolled_history_summary(evicted: &[Value]) -> String {
     let mut lines: Vec<String> = Vec::new();
     for turn in evicted.iter().rev().take(6).rev() {
         let role = turn.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-        let who = if role == "model" || role == "assistant" { "С" } else { "П" };
+        let who = if role == "model" || role == "assistant" { "S" } else { "U" };
         let txt = turn
             .get("parts")
             .and_then(|p| p.as_array())
@@ -729,7 +752,7 @@ pub(crate) fn build_rolled_history_summary(evicted: &[Value]) -> String {
     if lines.is_empty() {
         String::new()
     } else {
-        format!("\n\n[СВОДКА РАНЕЕ]\n{}", lines.join("\n"))
+        format!("\n\n[PRIOR]\n{}", lines.join("\n"))
     }
 }
 
@@ -805,7 +828,7 @@ pub(crate) fn has_exact_word(haystack: &str, word: &str) -> bool {
 }
 
 pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
-    // v53.179: set_emotion & remember_fact live ONCE in static gallery_sys so casual turns carry ZERO tool boilerplate!
+    // Compact English tool definitions (~30% fewer tokens on Gemma 4, cleaner JSON tool calls)
     let mut tools: Vec<&'static str> = Vec::new();
 
     let any_kw = |kws: &[&str]| kws.iter().any(|k| has_word_prefix(latest_low, k));
@@ -815,9 +838,9 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         "следующ", "пауз", "стоп", "выключ", "тише", "громч", "звук", "громкост", "mute",
         "play", "skip", "next", "prev", "stop", "vol",
     ]) {
-        tools.push(r#"- play_music: {"query":"2-5 слов для YouTube: артист и песня или жанр (БЕЗ обращений «милый» и фраз «чтобы было уютно»; если трек не назван — бери исполнителя/жанр из истории прослушиваний Саши, его памяти или похожее, можно подобрать похожих артистов через web_search; НИКОГДА не ставь шаблонный Synthwave Retrowave Mix)"} (ТОЛЬКО если Саша попросил включить или переключить музыку!)"#);
+        tools.push(r#"- play_music: {"query":"2-5 YouTube words: artist+track or genre (no pet names/filler; if unnamed use Sasha's taste/history; NEVER generic Synthwave Retrowave Mix)"} (ONLY when asked to play/switch music)"#);
         tools.push(r#"- stop_music: {}"#);
-        tools.push(r#"- set_music_volume: {"volume":50} или {"delta":-15} / {"delta":15} (громкость музыки на активном устройстве)"#);
+        tools.push(r#"- set_music_volume: {"volume":50} or {"delta":-15/+15}"#);
         tools.push(r#"- pc_media_control: {"action":"vol_up|vol_down|mute|play_pause|next|prev|stop"}"#);
     }
 
@@ -825,7 +848,7 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         "просн", "разбуд", "экран", "ярк", "ночн", "скин", "образ", "наряд",
         "диспл", "подсветк",
     ]) {
-        tools.push(r#"- wake_sophia: {} (разбудить Софию на AiKoder — поставить музыку на паузу и открыть микрофон)"#);
+        tools.push(r#"- wake_sophia: {} (pause music & open mic on AiKoder)"#);
         tools.push(r#"- set_activity: {"activity":"desk_work|reading|coffee|cooking|gaming|relax_sofa|balcony|tinkering|workout|sleeping|auto"}"#);
         tools.push(r#"- set_skin: {"skin":"anime|cyberpunk|hologram|neon_rouge|noir_glam|default"}"#);
         tools.push(r#"- set_display: {"brightness":80,"night_mode":false}"#);
@@ -837,11 +860,11 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         "расписан", "поезд", "матч", "счёт", "счет", "релиз", "характерист", "сравни",
         "гитхаб", "github", "сайт", "ссылк",
     ]) {
-        tools.push(r#"- web_search: {"query":"запрос"}"#);
+        tools.push(r#"- web_search: {"query":"search query"}"#);
     }
 
     if any_kw(&["погод", "прогноз", "дожд", "снег", "мороз", "градус", "температур", "зонт", "ветер", "тепло", "холодн"]) {
-        tools.push(r#"- get_weather: {"city":"Запорожье"} (текущая погода и прогноз на 7 дней)"#);
+        tools.push(r#"- get_weather: {"city":"Запорожье"} (current + 7-day forecast)"#);
     }
 
     let air_exact = has_exact_word(latest_low, "каб") || has_exact_word(latest_low, "кабы") || has_exact_word(latest_low, "кабов");
@@ -855,13 +878,13 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         tools.push(r#"- check_air_raid_alert: {}"#);
     }
 
-    // v53.215 + v53.218: Word-boundary safe timer trigger (no leading-space bug in has_word_prefix)
+    // Word-boundary safe timer trigger (fixed UTF-8 "через")
     let wants_timer = any_kw(&["таймер", "напомн", "засеки", "будильник", "разбуди"])
         || (has_exact_word(latest_low, "через")
             && (has_exact_word(latest_low, "час")
                 || any_kw(&["мин", "сек", "часа", "часов", "полчас"])));
     if wants_timer {
-        tools.push(r#"- set_timer: {"seconds":300,"label":"<название>"} (вызывай ТОЛЬКО если Саша прямо попросил поставить таймер/напоминание; seconds — строго в СЕКУНДАХ)"#);
+        tools.push(r#"- set_timer: {"seconds":300,"label":"<label>"} (ONLY if explicitly asked; seconds strictly in SECONDS)"#);
     }
 
     if has_exact_word(latest_low, "пк")
@@ -871,14 +894,14 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         ])
     {
         tools.push(r#"- get_pc_status: {}"#);
-        tools.push(r#"- capture_pc_screen: {} (ТОЛЬКО если Саша прямо просит скриншот его монитора Windows ПК!)"#);
+        tools.push(r#"- capture_pc_screen: {} (ONLY if explicitly asked for PC screenshot)"#);
     }
 
     let tuya_device = any_kw(&["люстр", "лент", "ламп", "розетк", "умный дом", "tuya", "подсветк"]);
     let tuya_action = any_kw(&["включ", "выключ", "потуш", "зажг", "выруб", "вруб"]);
     let tuya_light_word = (has_exact_word(latest_low, "свет") || has_exact_word(latest_low, "света")) && tuya_action;
     if tuya_device || tuya_light_word {
-        tools.push(r#"- tuya_control: {"device":"лента","action":"on|off|status"} (свет/люстра/лента в комнате = "лента")"#);
+        tools.push(r#"- tuya_control: {"device":"лента","action":"on|off|status"} (room light/chandelier/strip = "лента")"#);
     }
 
     let us_noun = any_kw(&["userside", "юзерсайд", "заявк", "наряд", "абонент"]);
@@ -887,7 +910,7 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
         "закрой", "закры", "в работу", "возьми", "отлож", "коммент", "напиши в", "статус", "проверь", "открыт", "#",
     ]);
     if us_noun && us_verb {
-        tools.push(r#"- userside_tasks: {"action":"list|add|done|work|hold|comment","type_filter":"ремонты|подключения|оптика|монтаж","task_id":0,"customer":"адрес/абонент","description":"описание и телефон","date_do":"завтра 17:00","assignee":"я или фамилия","comment":"..."} (НИКОГДА не комментируй и не меняй заявку, если Саша прямо не назвал её номер и не попросил изменить её!)"#);
+        tools.push(r#"- userside_tasks: {"action":"list|add|done|work|hold|comment","type_filter":"ремонты|подключения|оптика|монтаж","task_id":0,"customer":"addr/client","description":"desc+phone","date_do":"завтра 17:00","assignee":"я|surname","comment":"..."} (NEVER modify/comment unless Sasha explicitly gave exact task_id)"#);
     }
 
     if has_exact_word(latest_low, "арт")
@@ -896,7 +919,7 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
             "покажи комнат", "покажи квартир", "рисунок", "портрет", "выглядишь",
         ])
     {
-        tools.push(r#"- generate_image: {"prompt":"<4-12 English words translating Sasha request>","is_selfie":true,"caption":"короткая подпись по-русски"} (для своего селфи is_selfie:true, для другой картинки is_selfie:false; в prompt переведи на английский ТОЛЬКО просьбу Саши — тему/одежду/предмет/позу!)"#);
+        tools.push(r#"- generate_image: {"prompt":"<4-12 English words of Sasha request only>","is_selfie":true,"caption":"short Russian caption"} (selfie=true, other=false)"#);
     }
 
     if has_exact_word(latest_low, "код")
@@ -908,23 +931,22 @@ pub(crate) fn select_gallery_tools(latest_low: &str) -> (String, usize) {
             "гипотез", "конвертир", "библиотек", "установи пакет",
         ])
     {
-        tools.push(r#"- run_sandbox: {"mode":"python|shell|pip|skills|run_skill","payload":"код Python 3, команда shell, пакет pip или имя навыка из skills/"} (твоя Linux-песочница Armbian TV-Box 192.168.1.84 с авто-pip в venv и библиотекой сохранённых Python-навыков!)"#);
+        tools.push(r#"- run_sandbox: {"mode":"python|shell|pip|skills|run_skill","payload":"Python 3 code / shell cmd / pip pkg / skill name"} (Armbian TV-Box 192.168.1.84)"#);
     }
 
     if any_kw(&["запомн", "не забудь", "сохрани в памят", "запиши в памят"]) {
-        tools.push(r#"- remember_fact: {"fact":"короткий постоянный факт о Саше"} (ТОЛЬКО если Саша прямо попросил запомнить!)"#);
+        tools.push(r#"- remember_fact: {"fact":"short permanent fact about Sasha"} (ONLY if explicitly asked)"#);
     }
 
     let count = tools.len();
     if tools.is_empty() {
         return (String::new(), 0);
     }
-    let block = format!("[ДОП. ИНСТРУМЕНТЫ]
+    let block = format!("[EXTRA TOOLS]
 {}", tools.join("
 "));
     (block, count)
 }
-
 
 #[cfg(test)]
 mod play_music_fast_path_tests {

@@ -2754,7 +2754,7 @@ async fn call_gemini_telegram(
     let nuance_block = if nuance_hint.is_empty() {
         String::new()
     } else {
-        format!("\n\n[Сенсор эмоциональных нюансов Саши (brick #5)]\n{}", nuance_hint)
+        format!("\n\n[NUANCE]\n{}", nuance_hint)
     };
     let cur_act = state
         .devices
@@ -2766,7 +2766,7 @@ async fn call_gemini_telegram(
         .unwrap_or_default();
     let act_block = if !cur_act.is_empty() && cur_act != "auto" && cur_act != "off" {
         format!(
-            "\n\n[Твоё собственное занятие в твоей квартире (это делаешь ТЫ — София, НЕ Саша)]\nПрямо сейчас ты {}. Это ТОЛЬКО твоё занятие — НИКОГДА не приписывай его Саше. Если спросит «чем занимаешься?» — отвечай живо про это занятие!",
+            "\n[SOPHIA_ACTIVITY]: {} (your own activity, not Sasha's).",
             crate::state::activity_label_self_ru(&cur_act)
         )
     } else {
@@ -2830,9 +2830,8 @@ async fn call_gemini_telegram(
         };
         let style_lessons_block = state.sleep_memrl.read().await.style_lessons_static_block();
         let gallery_static = format!(
-            "{}{}{}\nСейчас ты переписываешься с ним в Telegram.",
+            "{}{}\nChannel: Telegram chat with Sasha.",
             short_base,
-            persona_lock,
             style_lessons_block
         );
         let q_wiki = last_q.clone();
@@ -3693,10 +3692,10 @@ fn detect_persona_drift(prev_assistant: &str) -> Option<&'static str> {
         "слушаю команды", "функция работает", "я проверил", "я сделал", "я понял", "я готов",
     ];
     if robot_hits.iter().any(|k| low.contains(k)) {
-        return Some("\n[ЯКОРЬ ОБРАЗА] Вернись в живой голос Софии: строго женский род, тепло, коротко, без канцелярита.");
+        return Some("\n[STYLE_ANCHOR] Speak naturally as Sophia: strictly feminine Russian, warm, concise, no assistant clichés.");
     }
     if t.chars().count() > 440 && !t.contains("1.") && !t.contains("•") {
-        return Some("\n[ЯКОРЬ ОБРАЗА] Прошлый ответ был слишком длинным — сейчас ответь кратко и живо (1-2 фразы).");
+        return Some("\n[STYLE_ANCHOR] Keep this reply concise and lively (1-3 sentences).");
     }
     None
 }
@@ -4216,7 +4215,7 @@ async fn call_gallery_local_telegram(
 
     // 100% static KV-cache prefix: Russian persona + compact English rules/tool format
     let gallery_sys = format!(
-        "{}\n\n[STYLE]\nReply in natural Russian (feminine gender: я поняла, сделала, рада). No made-up words, no repeating past replies, no unprompted greetings. Answer Sasha's latest message directly.\n\n[TOOLS]\nIf an action is needed and listed in [EXTRA TOOLS], emit <tool name=\"NAME\">{{\"key\":\"val\"}}</tool>. Never output raw tool names or JSON in normal text.",
+        "{}\n\n[STYLE]\nReply strictly in natural Russian (1st-person feminine: я поняла, сделала, рада; address Sasha in masculine). Never attribute your own activity to Sasha. Never repeat pet names, filler, or status/apartment details across adjacent turns. Have your own opinion; answer Sasha's latest message directly.\n\n[TOOLS]\nOnly when an action is needed and listed in [EXTRA TOOLS], emit <tool name=\"NAME\">{{\"key\":\"val\"}}</tool>. Never output raw tool names or JSON in plain text.",
         static_sys
     );
     let (filtered_tools, active_tools_count) = select_gallery_tools(&latest_low);
@@ -4327,7 +4326,7 @@ async fn call_gallery_local_telegram(
         0
     };
     let thinking_note = if manual_thinking {
-        "\n\n[РЕЖИМ ГЛУБОКОГО АНАЛИЗА]\nПодумай пошагово и дай содержательный, развёрнутый, умный ответ."
+        "\n\n[DEEP_THINK] Reason step by step and give a thoughtful, substantive reply."
     } else {
         ""
     };
@@ -4350,11 +4349,18 @@ async fn call_gallery_local_telegram(
         .map(|arr| arr.iter().filter_map(|pt| pt.get("text").and_then(|v| v.as_str())).collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
     let drift_anchor = detect_persona_drift(&prev_assistant_txt).unwrap_or("");
-    let (clean_dynamic, dropped_ctx_lines) = pack_gallery_context(dynamic_ctx, &latest_user_txt, &prev_user_txt, mem_tier);
+    let gallery_ctx_for_pack = cfg.effective_gallery_max_context();
+    let (clean_dynamic, dropped_ctx_lines) = crate::gallery_router::pack_gallery_context_for_ctx(
+        dynamic_ctx,
+        &latest_user_txt,
+        &prev_user_txt,
+        mem_tier,
+        gallery_ctx_for_pack,
+    );
     let focus_note = if focus_hint.is_empty() {
         String::new()
     } else {
-        format!("\n[ФОКУС]: {}", focus_hint)
+        format!("\n[FOCUS]: {}", focus_hint)
     };
     info!(
         "[ContextPacker] tier={} intent={:?} raw={}ch -> packed={}ch (dropped {} lines)",
