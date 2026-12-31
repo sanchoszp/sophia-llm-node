@@ -607,6 +607,7 @@ pub fn normalize_voice_id(voice: &str) -> String {
 
 pub fn voice_friendly_label(voice_id: &str) -> &'static str {
     match voice_id {
+        "sophia" => "sophia (Sophia Custom)",
         "F1" => "F1 (Sarah)",
         "F2" => "F2 (Lily)",
         "F3" => "F3 (Jessica)",
@@ -676,6 +677,8 @@ fn load_voice_style_file(model_dir: &Path, voice_id: &str) -> Result<VoiceStyle,
     let candidates = [
         model_dir.join("voice_styles").join(&file_name),
         model_dir.join(&file_name),
+        model_dir.join("voice_styles").join("sophia.json"),
+        model_dir.join("sophia.json"),
         model_dir.join("voice_styles").join("F1.json"),
         model_dir.join("F1.json"),
     ];
@@ -929,6 +932,224 @@ pub fn preprocess_text(raw: &str) -> String {
         }
     }
     s
+}
+
+
+static USER_RU_DICT: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+fn load_user_ru_dict() -> &'static HashMap<String, String> {
+    USER_RU_DICT.get_or_init(|| {
+        let mut map = HashMap::new();
+        for dir in candidate_model_dirs() {
+            let p = dir.join("ru_dict.txt");
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                for line in raw.lines() {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with('#') {
+                        continue;
+                    }
+                    if let Some((k, v)) = t.split_once('=') {
+                        let key = k.trim().to_lowercase();
+                        let val = v.trim().to_string();
+                        if !key.is_empty() && !val.is_empty() {
+                            map.insert(key, val);
+                        }
+                    }
+                }
+                if !map.is_empty() {
+                    info!(path = %p.display(), entries = map.len(), "Supertonic 3: loaded custom ru_dict.txt");
+                    break;
+                }
+            }
+        }
+        map
+    })
+}
+
+fn builtin_ru_replacement(lower: &str) -> Option<&'static str> {
+    match lower {
+        // Verified Supertonic 3 stress/pronunciation exceptions
+        "громко" => Some("громко"),
+        "трогать" => Some("тро\u{0301}гать"),
+        "трогает" => Some("тро\u{0301}гает"),
+        "трогал" => Some("тро\u{0301}гал"),
+        "трогала" => Some("тро\u{0301}гала"),
+        "трогали" => Some("тро\u{0301}гали"),
+        "войска" => Some("вайска\u{0301}"),
+        "ярмо" => Some("ярмо\u{0301}"),
+        "волчица" => Some("валчи\u{0301}ца"),
+        // Core Russian phonetic reading rules Supertonic 3 misses
+        "его" => Some("ево\u{0301}"),
+        "него" => Some("нево\u{0301}"),
+        "кого" => Some("ково\u{0301}"),
+        "того" => Some("тово\u{0301}"),
+        "чего" => Some("чево\u{0301}"),
+        "ничего" => Some("ничево\u{0301}"),
+        "сегодня" => Some("сево\u{0301}дня"),
+        "что" => Some("што"),
+        "чтобы" => Some("што\u{0301}бы"),
+        "что-то" => Some("што\u{0301}-то"),
+        "что-нибудь" => Some("што\u{0301}-нибудь"),
+        "конечно" => Some("коне\u{0301}шно"),
+        "скучно" => Some("ску\u{0301}шно"),
+        "нарочно" => Some("наро\u{0301}шно"),
+        "солнце" => Some("со\u{0301}нце"),
+        "солнца" => Some("со\u{0301}нца"),
+        "солнцу" => Some("со\u{0301}нцу"),
+        "солнцем" => Some("со\u{0301}нцем"),
+        "сердце" => Some("се\u{0301}рце"),
+        "здравствуй" => Some("здра\u{0301}ствуй"),
+        "здравствуйте" => Some("здра\u{0301}ствуйте"),
+        "чувство" => Some("чу\u{0301}ство"),
+        "чувства" => Some("чу\u{0301}ства"),
+        "чувствую" => Some("чу\u{0301}ствую"),
+        "пожалуйста" => Some("пожа\u{0301}луста"),
+        "сейчас" => Some("сейча\u{0301}с"),
+        "офлайн" => Some("о\u{0301}флайн"),
+        "оффлайн" => Some("о\u{0301}флайн"),
+        "онлайн" => Some("онла\u{0301}йн"),
+        "телефоне" => Some("телефо\u{0301}не"),
+        "задержек" => Some("заде\u{0301}ржек"),
+        _ => None,
+    }
+}
+
+fn is_ogo_exception(lower: &str) -> bool {
+    matches!(
+        lower,
+        "много"
+            | "немного"
+            | "строго"
+            | "нестрого"
+            | "дорого"
+            | "недорого"
+            | "убого"
+            | "полого"
+            | "бога"
+            | "рога"
+            | "нога"
+            | "лога"
+            | "слога"
+            | "итога"
+            | "порога"
+            | "дорога"
+            | "тревога"
+            | "подмога"
+            | "пирога"
+            | "сапога"
+            | "творога"
+            | "берлога"
+    )
+}
+
+fn preserve_case(orig: &str, replacement: &str) -> String {
+    let first_upper = orig.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+    if !first_upper {
+        return replacement.to_string();
+    }
+    let mut chars = replacement.chars();
+    match chars.next() {
+        Some(c) => {
+            let mut out = c.to_uppercase().to_string();
+            out.push_str(chars.as_str());
+            out
+        }
+        None => String::new(),
+    }
+}
+
+fn spoken_ru_word(word: &str, prev_lower: Option<&str>) -> String {
+    let lower = word.to_lowercase();
+
+    // 1. Context homographs (e.g. "без облака" -> genitive singular "о́блака")
+    if lower == "облака" {
+        if matches!(
+            prev_lower,
+            Some("без" | "из" | "от" | "до" | "для" | "вместо" | "кроме")
+        ) {
+            return preserve_case(word, "о\u{0301}блака");
+        }
+    }
+
+    // 2. External user dictionary (models/supertonic3/ru_dict.txt)
+    if let Some(custom) = load_user_ru_dict().get(&lower) {
+        return preserve_case(word, custom);
+    }
+
+    // 3. Built-in Supertonic 3 Russian dictionary
+    if let Some(rep) = builtin_ru_replacement(&lower) {
+        return preserve_case(word, rep);
+    }
+
+    // 4. General Russian phonetic reading rules
+    let char_count = lower.chars().count();
+    if char_count >= 5 && !is_ogo_exception(&lower) {
+        if let Some(stem) = lower.strip_suffix("ого") {
+            return preserve_case(word, &format!("{}ово", stem));
+        }
+        if let Some(stem) = lower.strip_suffix("его") {
+            return preserve_case(word, &format!("{}ево", stem));
+        }
+    }
+    if char_count >= 5 {
+        if let Some(stem) = lower.strip_suffix("ться") {
+            return preserve_case(word, &format!("{}ца", stem));
+        }
+        if let Some(stem) = lower.strip_suffix("тся") {
+            return preserve_case(word, &format!("{}ца", stem));
+        }
+    }
+
+    word.to_string()
+}
+
+/// Apply Russian phonetic rules, exception dictionary, and context homograph fixes
+/// strictly for Supertonic 3 TTS input while keeping `<laugh>` / `<breath>` tags intact.
+pub fn apply_ru_phonetics(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut chars = text.chars().peekable();
+    let mut prev_lower: Option<String> = None;
+
+    while let Some(&ch) = chars.peek() {
+        // Keep Supertonic 3 expression tags <laugh>, <breath>, <sigh> untouched
+        if ch == '<' {
+            out.push(chars.next().unwrap());
+            while let Some(tc) = chars.next() {
+                out.push(tc);
+                if tc == '>' {
+                    break;
+                }
+            }
+            continue;
+        }
+        let is_cyr = matches!(ch, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё');
+        if is_cyr {
+            let mut word = String::new();
+            while let Some(&wc) = chars.peek() {
+                if matches!(wc, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё' | '-' | '\u{0301}') {
+                    word.push(chars.next().unwrap());
+                } else {
+                    break;
+                }
+            }
+            let trailing_hyphen = word.ends_with('-');
+            if trailing_hyphen {
+                word.pop();
+            }
+            let spoken = spoken_ru_word(&word, prev_lower.as_deref());
+            out.push_str(&spoken);
+            if trailing_hyphen {
+                out.push('-');
+            }
+            prev_lower = Some(word.to_lowercase());
+        } else {
+            out.push(chars.next().unwrap());
+            if matches!(ch, '.' | '!' | '?' | ';' | '\n') {
+                prev_lower = None;
+            }
+        }
+    }
+    out
 }
 
 /// Split long text into <= max_chars chunks at sentence / word boundaries.
@@ -1283,7 +1504,12 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
         return Err("Пустой текст для синтеза Supertonic 3".to_string());
     }
     let lang = detect_language(&cleaned);
-    let chunks = split_chunks(&cleaned, 280);
+    let tts_ready = if lang == "ru" {
+        apply_ru_phonetics(&cleaned)
+    } else {
+        cleaned.clone()
+    };
+    let chunks = split_chunks(&tts_ready, 280);
     if chunks.is_empty() {
         return Err("Пустой текст для синтеза Supertonic 3".to_string());
     }
@@ -1388,5 +1614,11 @@ mod tests {
         let chunks = split_chunks(text, 45);
         assert!(chunks.len() >= 3);
         assert!(chunks.iter().all(|c| c.chars().count() <= 45 || !c.contains(' ')));
+    }
+
+    #[test]
+    fn ru_phonetics_fixes_homographs_rules_and_keeps_tags() {
+        let out = apply_ru_phonetics("Что сегодня? <laugh> Без облака, ничего страшного, много и дорого, научиться!");
+        assert_eq!(out, "Што сево\u{0301}дня? <laugh> Без о\u{0301}блака, ничево\u{0301} страшново, много и дорого, научица!");
     }
 }
