@@ -121,6 +121,10 @@ pub async fn build_unified_memory_context(
         }
     }
 
+    if let Some(rhythm_line) = state.memory_db.rhythm_prompt_line() {
+        lines.push(rhythm_line);
+    }
+
     lines.join("\n")
 }
 
@@ -145,6 +149,9 @@ pub async fn on_turn_completed(
     };
 
     let u_clean = user_text.trim();
+    if !u_clean.is_empty() {
+        state.memory_db.record_user_rhythm_turn(u_clean);
+    }
     let a_clean = assistant_reply.trim();
     let u_low = u_clean.to_lowercase();
 

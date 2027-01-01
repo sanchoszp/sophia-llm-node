@@ -1270,6 +1270,264 @@ pub fn simhash64(v: &[f32]) -> i64 {
     bits as i64
 }
 
+
+// ==================== v2.13.0 Behavioral Rhythm & Style Profiler (#51) ====================
+
+const RHYTHM_META_KEY: &str = "sasha_rhythm_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SashaRhythmProfile {
+    pub total_turns: u64,
+    pub ema_user_words: f32,
+    #[serde(default)]
+    pub recent_words: Vec<u16>,
+    #[serde(default)]
+    pub hour_hist: [u32; 24],
+    /// 0 = ночь (0..5), 1 = утро (6..11), 2 = день (12..17), 3 = вечер (18..23)
+    #[serde(default)]
+    pub proactive_sent_by_period: [u32; 4],
+    #[serde(default)]
+    pub proactive_replied_by_period: [u32; 4],
+    #[serde(default)]
+    pub last_proactive_unix: i64,
+    #[serde(default)]
+    pub last_proactive_period: u8,
+    #[serde(default)]
+    pub last_proactive_counted: bool,
+    #[serde(default)]
+    pub last_acoustic_note: String,
+    #[serde(default)]
+    pub last_acoustic_unix: i64,
+}
+
+impl SashaRhythmProfile {
+    pub fn period_of_hour(hour: u8) -> usize {
+        match hour % 24 {
+            0..=5 => 0,
+            6..=11 => 1,
+            12..=17 => 2,
+            _ => 3,
+        }
+    }
+
+    fn period_label_ru(period: usize) -> &'static str {
+        match period {
+            0 => "ночью",
+            1 => "утром",
+            2 => "днём",
+            _ => "вечером",
+        }
+    }
+
+    pub fn record_user_turn_at(&mut self, user_text: &str, local_hour: u8, now_unix: i64) {
+        let words = user_text.split_whitespace().count().min(500) as u16;
+        if words == 0 {
+            return;
+        }
+        self.total_turns = self.total_turns.saturating_add(1);
+        if self.total_turns == 1 || self.ema_user_words <= 0.0 {
+            self.ema_user_words = words as f32;
+        } else {
+            self.ema_user_words = 0.85 * self.ema_user_words + 0.15 * (words as f32);
+        }
+        self.recent_words.push(words);
+        if self.recent_words.len() > 5 {
+            let drop_n = self.recent_words.len() - 5;
+            self.recent_words.drain(0..drop_n);
+        }
+        let h = (local_hour as usize) % 24;
+        self.hour_hist[h] = self.hour_hist[h].saturating_add(1);
+
+        if self.last_proactive_unix > 0
+            && !self.last_proactive_counted
+            && now_unix >= self.last_proactive_unix
+            && (now_unix - self.last_proactive_unix) <= 1800
+        {
+            let p = (self.last_proactive_period as usize).min(3);
+            self.proactive_replied_by_period[p] =
+                self.proactive_replied_by_period[p].saturating_add(1);
+            self.last_proactive_counted = true;
+        }
+    }
+
+    pub fn record_proactive_sent_at(&mut self, local_hour: u8, now_unix: i64) {
+        let p = Self::period_of_hour(local_hour);
+        self.proactive_sent_by_period[p] = self.proactive_sent_by_period[p].saturating_add(1);
+        self.last_proactive_unix = now_unix;
+        self.last_proactive_period = p as u8;
+        self.last_proactive_counted = false;
+    }
+
+    pub fn record_acoustic_at(&mut self, tone_tag: &str, now_unix: i64) {
+        let t = tone_tag.trim();
+        if !t.is_empty() {
+            self.last_acoustic_note = t.chars().take(48).collect();
+            self.last_acoustic_unix = now_unix;
+        }
+    }
+
+    pub fn peak_3h_window(&self) -> Option<(usize, usize, u32)> {
+        let mut best_h = 0usize;
+        let mut best_sum = 0u32;
+        for h in 0..24 {
+            let s = self.hour_hist[h]
+                + self.hour_hist[(h + 1) % 24]
+                + self.hour_hist[(h + 2) % 24];
+            if s > best_sum {
+                best_sum = s;
+                best_h = h;
+            }
+        }
+        if best_sum >= 3 {
+            Some((best_h, (best_h + 3) % 24, best_sum))
+        } else {
+            None
+        }
+    }
+
+    pub fn prompt_line_at(&self, current_hour: u8, now_unix: i64) -> Option<String> {
+        if self.total_turns < 3 {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::with_capacity(4);
+
+        let tail_start = self.recent_words.len().saturating_sub(3);
+        let tail = &self.recent_words[tail_start..];
+        let recent_avg = if tail.is_empty() {
+            self.ema_user_words
+        } else {
+            tail.iter().map(|&w| w as f32).sum::<f32>() / (tail.len() as f32)
+        };
+        if tail.len() >= 3 && recent_avg <= 4.5 {
+            parts.push("сейчас отвечает коротко — не грузи длинными простынями".to_string());
+        } else if tail.len() >= 3 && recent_avg >= 18.0 {
+            parts.push("сейчас пишет развёрнуто — в настроении поболтать".to_string());
+        } else {
+            let avg_w = self.ema_user_words.round().max(1.0) as u32;
+            parts.push(format!("обычно пишет по ~{} сл.", avg_w));
+        }
+
+        if self.total_turns >= 10 {
+            if let Some((h0, h1, _)) = self.peak_3h_window() {
+                parts.push(format!("пик активности {:02}:00–{:02}:00", h0, h1));
+            }
+        }
+
+        let p = Self::period_of_hour(current_hour);
+        let sent = self.proactive_sent_by_period[p];
+        if sent >= 4 {
+            let rate = (self.proactive_replied_by_period[p] as f32) / (sent as f32);
+            if rate <= 0.25 {
+                parts.push(format!(
+                    "{} редко откликается на инициативу — не навязывайся",
+                    Self::period_label_ru(p)
+                ));
+            } else if rate >= 0.65 {
+                parts.push(format!(
+                    "{} охотно откликается на инициативу",
+                    Self::period_label_ru(p)
+                ));
+            }
+        }
+
+        if !self.last_acoustic_note.is_empty()
+            && now_unix >= self.last_acoustic_unix
+            && (now_unix - self.last_acoustic_unix) <= 1200
+        {
+            parts.push(format!("по голосу: {}", self.last_acoustic_note));
+        }
+
+        Some(format!("Ритм и стиль Саши: {}", parts.join("; ")))
+    }
+
+    pub fn status_json_at(&self, current_hour: u8, now_unix: i64) -> Value {
+        let peak = self
+            .peak_3h_window()
+            .map(|(h0, h1, c)| json!({"from_hour": h0, "to_hour": h1, "turns": c}));
+        let hit_rates: Vec<Value> = (0..4)
+            .map(|p| {
+                let sent = self.proactive_sent_by_period[p];
+                let replied = self.proactive_replied_by_period[p];
+                let rate = if sent > 0 {
+                    ((replied as f32 / sent as f32) * 100.0).round() as u32
+                } else {
+                    0
+                };
+                json!({
+                    "period": Self::period_label_ru(p),
+                    "sent": sent,
+                    "replied": replied,
+                    "hit_rate_pct": rate
+                })
+            })
+            .collect();
+        json!({
+            "total_turns": self.total_turns,
+            "ema_user_words": (self.ema_user_words * 10.0).round() / 10.0,
+            "recent_words": self.recent_words,
+            "peak_3h_window": peak,
+            "proactive_by_period": hit_rates,
+            "last_acoustic_note": self.last_acoustic_note,
+            "prompt_line": self.prompt_line_at(current_hour, now_unix)
+        })
+    }
+}
+
+impl MemoryDb {
+    pub fn load_rhythm_profile(&self) -> SashaRhythmProfile {
+        self.get_meta(RHYTHM_META_KEY)
+            .and_then(|raw| serde_json::from_str::<SashaRhythmProfile>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_rhythm_profile(&self, profile: &SashaRhythmProfile) {
+        if let Ok(raw) = serde_json::to_string(profile) {
+            self.set_meta(RHYTHM_META_KEY, &raw);
+        }
+    }
+
+    pub fn record_user_rhythm_turn(&self, user_text: &str) {
+        use chrono::Timelike;
+        let now_local = chrono::Local::now();
+        let hour = now_local.hour() as u8;
+        let now_unix = Utc::now().timestamp();
+        let mut prof = self.load_rhythm_profile();
+        prof.record_user_turn_at(user_text, hour, now_unix);
+        self.save_rhythm_profile(&prof);
+    }
+
+    pub fn record_proactive_sent(&self) {
+        use chrono::Timelike;
+        let now_local = chrono::Local::now();
+        let hour = now_local.hour() as u8;
+        let now_unix = Utc::now().timestamp();
+        let mut prof = self.load_rhythm_profile();
+        prof.record_proactive_sent_at(hour, now_unix);
+        self.save_rhythm_profile(&prof);
+    }
+
+    pub fn record_voice_acoustic(&self, tone_tag: &str) {
+        let now_unix = Utc::now().timestamp();
+        let mut prof = self.load_rhythm_profile();
+        prof.record_acoustic_at(tone_tag, now_unix);
+        self.save_rhythm_profile(&prof);
+    }
+
+    pub fn rhythm_prompt_line(&self) -> Option<String> {
+        use chrono::Timelike;
+        let hour = chrono::Local::now().hour() as u8;
+        let now_unix = Utc::now().timestamp();
+        self.load_rhythm_profile().prompt_line_at(hour, now_unix)
+    }
+
+    pub fn rhythm_status_json(&self) -> Value {
+        use chrono::Timelike;
+        let hour = chrono::Local::now().hour() as u8;
+        let now_unix = Utc::now().timestamp();
+        self.load_rhythm_profile().status_json_at(hour, now_unix)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1397,5 +1655,58 @@ mod tests {
         let s12 = dot_i8_sim(&quantize_i8(&v1), &quantize_i8(&v2));
         let s13 = dot_i8_sim(&quantize_i8(&v1), &quantize_i8(&v3));
         assert!(s12 > s13, "expected s12 ({}) > s13 ({})", s12, s13);
+    }
+
+    #[test]
+    fn rhythm_profiler_detects_terse_streak_and_peak_hours() {
+        let mut prof = SashaRhythmProfile::default();
+        assert!(prof.prompt_line_at(21, 1000).is_none()); // < 3 turns
+
+        for i in 0..8 {
+            prof.record_user_turn_at("обычное сообщение средней длины для теста ритма", 21, 1000 + i * 60);
+        }
+        for i in 0..3 {
+            prof.record_user_turn_at("ок да", 22, 2000 + i * 60);
+        }
+        let line = prof.prompt_line_at(22, 2300).expect("prompt line after 11 turns");
+        assert!(line.contains("отвечает коротко"), "got: {}", line);
+        assert!(line.contains("пик активности"), "got: {}", line);
+    }
+
+    #[test]
+    fn rhythm_profiler_tracks_proactive_hit_rate_once_within_30m() {
+        let mut prof = SashaRhythmProfile::default();
+        // 4 evening proactive messages, Sasha replies to 3 of them within 10 min
+        for i in 0..4 {
+            let t0 = 10_000 + i * 5000;
+            prof.record_proactive_sent_at(20, t0);
+            if i < 3 {
+                prof.record_user_turn_at("привет, всё нормально", 20, t0 + 300);
+                // Second reply in same window must NOT double-count!
+                prof.record_user_turn_at("ещё одно сообщение", 20, t0 + 400);
+            }
+        }
+        assert_eq!(prof.proactive_sent_by_period[3], 4);
+        assert_eq!(prof.proactive_replied_by_period[3], 3);
+        let line = prof.prompt_line_at(20, 30_000).unwrap();
+        assert!(line.contains("вечером охотно откликается"), "got: {}", line);
+    }
+
+    #[test]
+    fn rhythm_profiler_persists_roundtrip_and_voice_acoustic() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().unwrap()),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        db.record_user_rhythm_turn("первое сообщение");
+        db.record_user_rhythm_turn("второе сообщение");
+        db.record_user_rhythm_turn("третье сообщение");
+        db.record_voice_acoustic("тихий/уставший голос");
+
+        let line = db.rhythm_prompt_line().expect("rhythm prompt line");
+        assert!(line.contains("тихий/уставший голос"), "got: {}", line);
+        let st = db.rhythm_status_json();
+        assert_eq!(st["total_turns"], 3);
     }
 }

@@ -903,6 +903,7 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
         ts.last_tick_unix = now_unix;
         if !actually_spoken.is_empty() {
             ts.last_spoke_unix = now_unix;
+            state.memory_db.record_proactive_sent();
         }
         ts.last_thought_text = thought.clone();
         ts.last_mood = mood.clone();

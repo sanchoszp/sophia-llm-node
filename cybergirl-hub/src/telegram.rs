@@ -2807,6 +2807,9 @@ async fn call_gemini_telegram(
         if !sqlite_mem.is_empty() {
             gallery_dynamic.insert_str(0, &format!("[Единая память SQLite]\n{}\n\n", sqlite_mem));
         }
+        if let Some(rhythm_line) = state.memory_db.rhythm_prompt_line() {
+            gallery_dynamic.push_str(&format!("\n{}\n", rhythm_line));
+        }
         let res = call_gallery_local_telegram(
             client,
             state.clone(),
@@ -4265,6 +4268,9 @@ async fn call_gallery_local_telegram(
                                         }
                                     }
                                     let ac = crate::voice_guard::analyze_voice_acoustics_pcm16k(pcm_slice);
+                                    if let Some(tag) = ac.tone_tag {
+                                        state.memory_db.record_voice_acoustic(tag);
+                                    }
                                     if let Some(tag) = ac.tone_tag {
                                         if !text_joined.is_empty() { text_joined.push(' '); }
                                         text_joined.push_str(&format!("[Акустика голоса: {}]", tag));

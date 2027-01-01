@@ -972,6 +972,9 @@ pub async fn run_local_voice_session(
                             }
                         }
                         let acoustic = crate::voice_guard::analyze_voice_acoustics_pcm16k(&pcm);
+                        if let Some(tag) = acoustic.tone_tag {
+                            state.memory_db.record_voice_acoustic(tag);
+                        }
                         let native_wav = if cfg_now.native_audio_input_enabled && pcm.len() <= 16_000 * 2 * 16 {
                             Some(encode_pcm16k_wav(&pcm))
                         } else {
@@ -1298,6 +1301,7 @@ async fn handle_local_turn(
     turns.push(("user".to_string(), user_text.to_string()));
     turns.push(("assistant".to_string(), reply.clone()));
     session_transcript.push(format!("София: {}", reply));
+    state.memory_db.record_user_rhythm_turn(user_text);
     state.push_log("ai", &reply).await;
     {
         let mut h = state.chat_history.write().await;

@@ -83,6 +83,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/voice_guard/reset", post(api_voice_guard_reset))
         .route("/api/memory/embedder/status", get(api_memory_embedder_status))
         .route("/api/memory/reindex", post(api_memory_reindex))
+        .route("/api/rhythm", get(api_rhythm_status))
         .route("/api/tools/custom", get(api_custom_tools_list))
         .route("/api/tools/custom/test", post(api_custom_tools_test))
         .route("/api/tools/custom/save", post(api_custom_tools_save))
@@ -2991,4 +2992,8 @@ mod backup_zip_tests {
         assert_eq!(parsed[1].0, "toponyms_ru.json");
         assert_eq!(parsed[1].1, r#"{"Мирне":"посёлок Мирный"}"#.as_bytes());
     }
+}
+
+async fn api_rhythm_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.memory_db.rhythm_status_json())
 }

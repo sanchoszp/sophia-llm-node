@@ -82,7 +82,8 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                     state
                         .push_log("system", format!("Проактивное оповещение ПК: CPU {:.0}%, RAM {:.0}%", cpu, ram))
                         .await;
-                    let _ = state.proactive_tx.send(prompt);
+                    state.memory_db.record_proactive_sent();
+    let _ = state.proactive_tx.send(prompt);
                     continue;
                 }
             }
@@ -112,7 +113,8 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                     last_living_remark = std::time::Instant::now();
                     let prompt = "[Живой характер: сейчас уже глубокая ночь, а пользователь всё ещё за компьютером.                         Мягко, с теплотой и лёгкой улыбкой (1-2 короткие фразы на «ты») намекни, что пора отдыхать или хотя бы сделать паузу. НЕ вызывай инструменты, сразу говори вслух.]".to_string();
                     state.push_log("system", "Живой характер: ночная забота").await;
-                    let _ = state.proactive_tx.send(prompt);
+                    state.memory_db.record_proactive_sent();
+    let _ = state.proactive_tx.send(prompt);
                     continue;
                 }
 
@@ -127,7 +129,8 @@ pub fn spawn_proactive_monitor(state: Arc<AppState>) {
                         w.temp_c
                     );
                     state.push_log("system", "Живой характер: реакция на дождь").await;
-                    let _ = state.proactive_tx.send(prompt);
+                    state.memory_db.record_proactive_sent();
+    let _ = state.proactive_tx.send(prompt);
                     continue;
                 } else if !is_rainy {
                     last_rain_notified = false;
@@ -171,6 +174,7 @@ pub async fn trigger_living_checkin(state: Arc<AppState>) {
     );
     info!("Triggering living companion check-in (mood={})", mood);
     state.push_log("system", format!("Живой характер: реплика ({})", mood)).await;
+    state.memory_db.record_proactive_sent();
     let _ = state.proactive_tx.send(prompt);
 }
 
@@ -189,5 +193,6 @@ pub async fn trigger_morning_briefing(state: Arc<AppState>) {
         alert.region,
         if alert.active { "сейчас активна тревога" } else { "сейчас тихо, тревоги нет" }
     );
+    state.memory_db.record_proactive_sent();
     let _ = state.proactive_tx.send(prompt);
 }
