@@ -1,0 +1,227 @@
+From 661be132c41f6afbe06a5c4089200bbdc489afcd Mon Sep 17 00:00:00 2001
+From: Google AI Edge <ai-edge-bot@google.com>
+Date: Sat, 19 Dec 2026 06:03:05 -0800
+Subject: [PATCH] Skip filling a pruned causal global attention mask when a
+ local mask is still used.
+
+LiteRT-LM-PiperOrigin-RevId: 1048849050
+---
+ .../litert_compiled_model_executor_utils.cc   | 23 +++--
+ .../litert_compiled_model_executor_utils.h    | 14 ++-
+ ...tert_compiled_model_executor_utils_test.cc | 96 +++++++++++++++++++
+ .../llm_litert_compiled_model_executor.cc     | 16 +++-
+ 4 files changed, 138 insertions(+), 11 deletions(-)
+
+diff --git a/runtime/executor/litert_compiled_model_executor_utils.cc b/runtime/executor/litert_compiled_model_executor_utils.cc
+index ef77fc22d9..1dca61e629 100644
+--- a/runtime/executor/litert_compiled_model_executor_utils.cc
++++ b/runtime/executor/litert_compiled_model_executor_utils.cc
+@@ -1076,12 +1076,6 @@ bool ShouldSkipGlobalCausalAttentionMask(
+     const ModelSignatures& signatures, const AttentionMaskParams& attn_params,
+     const ::litert::TensorBuffer* attn_mask_buffer,
+     const ::litert::TensorBuffer* attn_mask_local_buffer) {
+-  if (backend != Backend::GPU || !gpu_optimized_single_buffer_cache ||
+-      !signatures.input_attn_mask.has_value() ||
+-      !signatures.input_int32_param.has_value() ||
+-      IsBidirectionalMaskType(attn_params.global_type)) {
+-    return false;
+-  }
+   // When the GPU delegate consumes the attention mask, it registers GPU buffer
+   // requirements for `input_attn_mask`, so `CreateInputBuffer` allocates a
+   // device buffer (e.g., Metal, OpenCL, or WebGPU). When all SDPA nodes in the
+@@ -1096,7 +1090,9 @@ bool ShouldSkipGlobalCausalAttentionMask(
+   // memory. Previously the same buffer was zeroed and filled on every prefill
+   // chunk and decode step (e.g. 1024 x 32768 bytes = 32 MB per prefill call),
+   // which did commit it.
+-  if (!IsPrunedBoolHostMask(attn_mask_buffer)) {
++  if (!ShouldSkipGlobalCausalAttentionMaskFill(
++          backend, gpu_optimized_single_buffer_cache, signatures, attn_params,
++          attn_mask_buffer)) {
+     return false;
+   }
+   // Models without a local mask leave `input_attn_mask_local` unset and pass
+@@ -1111,6 +1107,19 @@ bool ShouldSkipGlobalCausalAttentionMask(
+   return true;
+ }
+ 
++bool ShouldSkipGlobalCausalAttentionMaskFill(
++    Backend backend, bool gpu_optimized_single_buffer_cache,
++    const ModelSignatures& signatures, const AttentionMaskParams& attn_params,
++    const ::litert::TensorBuffer* attn_mask_buffer) {
++  if (backend != Backend::GPU || !gpu_optimized_single_buffer_cache ||
++      !signatures.input_attn_mask.has_value() ||
++      !signatures.input_int32_param.has_value() ||
++      IsBidirectionalMaskType(attn_params.global_type)) {
++    return false;
++  }
++  return IsPrunedBoolHostMask(attn_mask_buffer);
++}
++
+ absl::Status FillAttentionMask(
+     litert::TensorBuffer& mask, int start_timestep, int steps,
+     proto::AttentionMaskType attention_mask_type,
+diff --git a/runtime/executor/litert_compiled_model_executor_utils.h b/runtime/executor/litert_compiled_model_executor_utils.h
+index a3c482f2f4..1ef8954b14 100644
+--- a/runtime/executor/litert_compiled_model_executor_utils.h
++++ b/runtime/executor/litert_compiled_model_executor_utils.h
+@@ -248,13 +248,25 @@ AttentionMaskParams GetAttentionMaskParams(
+ // masking directly on the GPU from `param_tensor`). When
+ // `signatures.input_attn_mask_local` is present, both `attn_mask_buffer` and
+ // `attn_mask_local_buffer` must be causal boolean masks on host memory
+-// (pruned by the GPU delegate) in order to skip.
++// (pruned by the GPU delegate) in order to skip. This implies
++// `ShouldSkipGlobalCausalAttentionMaskFill`, which only checks the global mask.
+ bool ShouldSkipGlobalCausalAttentionMask(
+     Backend backend, bool gpu_optimized_single_buffer_cache,
+     const ModelSignatures& signatures, const AttentionMaskParams& attn_params,
+     const ::litert::TensorBuffer* attn_mask_buffer = nullptr,
+     const ::litert::TensorBuffer* attn_mask_local_buffer = nullptr);
+ 
++// Returns true if host-side filling of the global attention mask alone can be
++// skipped: the GPU compiled model pruned the boolean causal global mask input
++// (it is a host buffer the GPU graph never reads), regardless of whether a
++// local (sliding window) mask is still consumed by the GPU graph. Unlike
++// `ShouldSkipGlobalCausalAttentionMask`, this ignores the local mask, so the
++// executor still fills a local mask that the GPU graph consumes.
++bool ShouldSkipGlobalCausalAttentionMaskFill(
++    Backend backend, bool gpu_optimized_single_buffer_cache,
++    const ModelSignatures& signatures, const AttentionMaskParams& attn_params,
++    const ::litert::TensorBuffer* attn_mask_buffer);
++
+ // The operational mode for filling the ring-buffer attention mask.
+ enum class RingBufferAttentionMaskMode {
+   // Prefill mode: keys are split into past cache and fresh chunk.
+diff --git a/runtime/executor/litert_compiled_model_executor_utils_test.cc b/runtime/executor/litert_compiled_model_executor_utils_test.cc
+index db83f6c132..baf852a33a 100644
+--- a/runtime/executor/litert_compiled_model_executor_utils_test.cc
++++ b/runtime/executor/litert_compiled_model_executor_utils_test.cc
+@@ -3627,6 +3627,102 @@ TEST(LlmLiteRTCompiledModelExecutorUtilsTest,
+       &bool_host_mask));
+ }
+ 
++TEST(LlmLiteRTCompiledModelExecutorUtilsTest,
++     ShouldSkipGlobalCausalAttentionMaskFill) {
++  LITERT_ASSERT_OK_AND_ASSIGN(auto env, ::litert::Environment::Create({}));
++  auto bool_layout = ::litert::Layout(::litert::Dimensions({1, 1, 1, 128}));
++  RankedTensorType bool_tensor_type(ElementType::Bool, std::move(bool_layout));
++  LITERT_ASSERT_OK_AND_ASSIGN(
++      auto bool_host_mask,
++      TensorBuffer::CreateManaged(env, ::litert::TensorBufferType::kHostMemory,
++                                  bool_tensor_type, sizeof(bool) * 128));
++
++  auto float_layout = ::litert::Layout(::litert::Dimensions({1, 1, 1, 128}));
++  RankedTensorType float_tensor_type(ElementType::Float32,
++                                     std::move(float_layout));
++  LITERT_ASSERT_OK_AND_ASSIGN(
++      auto float_host_mask,
++      TensorBuffer::CreateManaged(env, ::litert::TensorBufferType::kHostMemory,
++                                  float_tensor_type, sizeof(float) * 128));
++
++  ModelSignatures signatures;
++  signatures.input_tokens = "tokens";
++  signatures.input_positions = "input_pos";
++  signatures.input_attn_mask = "mask";
++  signatures.input_attn_mask_local = "local_mask";
++  signatures.input_int32_param = "param_tensor";
++  signatures.output_logits = "logits";
++
++  // Causal global mask with a vision-bidirectional sliding-window local mask
++  // that the GPU graph still consumes.
++  AttentionMaskParams params;
++  params.global_type = proto::ATTENTION_MASK_TYPE_CAUSAL;
++  params.local_type = proto::ATTENTION_MASK_TYPE_VISION_BIDIRECTIONAL;
++  params.sliding_window_size = 512;
++
++  // The whole mask preparation cannot be skipped because the local mask is
++  // still filled, but the fill of the pruned global mask can.
++  ASSERT_FALSE(ShouldSkipGlobalCausalAttentionMask(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      params, &bool_host_mask, &float_host_mask));
++  EXPECT_TRUE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      params, &bool_host_mask));
++
++  // The global mask fill also skips without a local mask.
++  ModelSignatures global_only_signatures = signatures;
++  global_only_signatures.input_attn_mask_local.reset();
++  EXPECT_TRUE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true,
++      global_only_signatures, params, &bool_host_mask));
++
++  // A causal ring-buffer sliding-window local mask that the GPU graph consumes
++  // (not pruned, so not a boolean host buffer) must still be filled, but the
++  // pruned global mask fill is skipped.
++  AttentionMaskParams causal_local_params = params;
++  causal_local_params.local_type = proto::ATTENTION_MASK_TYPE_CAUSAL;
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMask(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      causal_local_params, &bool_host_mask, &float_host_mask));
++  EXPECT_TRUE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      causal_local_params, &bool_host_mask));
++
++  // A float global mask is consumed by the GPU graph and must be filled.
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      params, &float_host_mask));
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      params, /*attn_mask_buffer=*/nullptr));
++
++  // CPU, a disabled single-buffer cache and a missing `param_tensor` input
++  // keep filling the global mask.
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::CPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++      params, &bool_host_mask));
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/false, signatures,
++      params, &bool_host_mask));
++  ModelSignatures no_param_signatures = signatures;
++  no_param_signatures.input_int32_param.reset();
++  EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++      Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true,
++      no_param_signatures, params, &bool_host_mask));
++
++  // Bidirectional global masks are never skipped.
++  for (const proto::AttentionMaskType global_type :
++       {proto::ATTENTION_MASK_TYPE_BIDIRECTIONAL,
++        proto::ATTENTION_MASK_TYPE_VISION_BIDIRECTIONAL}) {
++    AttentionMaskParams bidirectional_params = params;
++    bidirectional_params.global_type = global_type;
++    EXPECT_FALSE(ShouldSkipGlobalCausalAttentionMaskFill(
++        Backend::GPU, /*gpu_optimized_single_buffer_cache=*/true, signatures,
++        bidirectional_params, &bool_host_mask))
++        << "global_type=" << global_type;
++  }
++}
++
+ #if defined(LITERT_LM_APPLE_COREAI_ENABLED)
+ TEST(LlmLiteRTCompiledModelExecutorUtilsTest,
+      SetAppleCoreAiOptions_DefaultsToNeuralEngineWhenUnset) {
+diff --git a/runtime/executor/llm_litert_compiled_model_executor.cc b/runtime/executor/llm_litert_compiled_model_executor.cc
+index a6d1f8811b..ea0c4e79ef 100644
+--- a/runtime/executor/llm_litert_compiled_model_executor.cc
++++ b/runtime/executor/llm_litert_compiled_model_executor.cc
+@@ -1530,9 +1530,19 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::PrepareAttentionMasks(
+                                          : absl::MakeConstSpan(tokens_copy[0]);
+   }
+ 
+-  ABSL_RETURN_IF_ERROR(InitializeAndFillAttentionMask(
+-      input_buffers[*signatures.input_attn_mask], use_fp16_precision_,
+-      start_timestep, steps, attn_params.global_type, token_ids_span));
++  // The global mask can be pruned from the GPU graph (causal SDPA computes it
++  // from `param_tensor`) while the local mask is still consumed, e.g. by
++  // ring-buffer sliding-window or VISION_BIDIRECTIONAL local attention layers.
++  // Skip only the global fill then: it is a [steps x context length] host
++  // buffer the GPU never reads.
++  const bool skip_global_fill = ShouldSkipGlobalCausalAttentionMaskFill(
++      executor_settings_.GetBackend(), gpu_optimized_single_buffer_cache_,
++      signatures, attn_params, attn_mask_buffer);
++  if (!skip_global_fill) {
++    ABSL_RETURN_IF_ERROR(InitializeAndFillAttentionMask(
++        input_buffers[*signatures.input_attn_mask], use_fp16_precision_,
++        start_timestep, steps, attn_params.global_type, token_ids_span));
++  }
+   if (signatures.input_attn_mask_local.has_value()) {
+     ABSL_RETURN_IF_ERROR(InitializeAndFillAttentionMask(
+         input_buffers[*signatures.input_attn_mask_local], use_fp16_precision_,
