@@ -2,6 +2,16 @@ name: Build Sophia OS All-in-One APK
 
 on:
   workflow_dispatch:
+    inputs:
+      use_patched_litertlm_jni:
+        description: "Bundle patched liblitertlm_jni.so from latest build-litertlm-jni artifact"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   build:
@@ -114,6 +124,35 @@ jobs:
           ls -lh app/src/main/jniLibs/arm64-v8a/
           ls -lh app/src/main/assets/qnnlibs/ || true
           readelf -d app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so 2>/dev/null | grep NEEDED || true
+
+      - name: Fetch patched liblitertlm_jni.so from build-litertlm-jni artifact
+        if: ${{ inputs.use_patched_litertlm_jni != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RUN_ID="$(gh run list --repo "${{ github.repository }}" --workflow build-litertlm-jni.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -z "$RUN_ID" ]; then
+            echo "::warning::No successful build-litertlm-jni.yml run found; using stock liblitertlm_jni.so from Maven AAR."
+            exit 0
+          fi
+          echo "Downloading patched liblitertlm_jni.so from run #$RUN_ID..."
+          rm -rf /tmp/litertlm_jni_art
+          mkdir -p /tmp/litertlm_jni_art app/src/main/jniLibs/arm64-v8a
+          if gh run download "$RUN_ID" --repo "${{ github.repository }}" --pattern "litertlm-jni-arm64-v8a-*" -D /tmp/litertlm_jni_art; then
+            SO_FILE="$(find /tmp/litertlm_jni_art -name 'liblitertlm_jni.so' -type f | head -n 1)"
+            if [ -n "$SO_FILE" ]; then
+              cp "$SO_FILE" app/src/main/jniLibs/arm64-v8a/liblitertlm_jni.so
+              chmod 644 app/src/main/jniLibs/arm64-v8a/liblitertlm_jni.so
+              echo "Bundled patched liblitertlm_jni.so:"
+              ls -lh app/src/main/jniLibs/arm64-v8a/liblitertlm_jni.so
+              sha256sum app/src/main/jniLibs/arm64-v8a/liblitertlm_jni.so
+            else
+              echo "::warning::Artifact from run #$RUN_ID did not contain liblitertlm_jni.so; using stock AAR."
+            fi
+          else
+            echo "::warning::Artifact from run #$RUN_ID could not be downloaded (expired?); using stock AAR."
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
