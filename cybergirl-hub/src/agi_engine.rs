@@ -635,7 +635,88 @@ async fn sandbox_cfg(state: &Arc<AppState>) -> (String, String) {
     (url, c.sandbox_token.trim().to_string())
 }
 
+fn local_sandbox_dir() -> std::path::PathBuf {
+    crate::config::data_dir().join("sandbox")
+}
+
+fn local_sandbox_skills_dir() -> std::path::PathBuf {
+    local_sandbox_dir().join("skills")
+}
+
+fn list_local_sandbox_skills() -> Vec<(String, String)> {
+    let dir = local_sandbox_skills_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new(); };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("py") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        let desc = std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|txt| {
+                txt.lines()
+                    .find_map(|l| l.strip_prefix("# description:").map(|d| d.trim().to_string()))
+            })
+            .unwrap_or_else(|| "Локальный Python-навык".to_string());
+        out.push((stem.to_string(), desc));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+async fn exec_local_chaquopy_python(
+    state: &Arc<AppState>,
+    code: &str,
+    timeout_sec: u64,
+) -> Result<(i64, String, String, u64), String> {
+    let t0 = std::time::Instant::now();
+    let resp = state
+        .http_lan
+        .post("http://127.0.0.1:8770/v1/sandbox/exec")
+        .timeout(std::time::Duration::from_secs(timeout_sec + 6))
+        .json(&json!({ "code": code, "timeout_sec": timeout_sec }))
+        .send()
+        .await
+        .map_err(|e| format!("local Chaquopy unavailable: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("local Chaquopy HTTP {}", resp.status()));
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("local Chaquopy bad JSON: {}", e))?;
+    let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    let stdout = v.get("stdout").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut stderr = v.get("stderr").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if let Some(err) = v.get("error").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(err);
+    }
+    let ms = t0.elapsed().as_millis() as u64;
+    Ok((if ok { 0 } else { 1 }, stdout, stderr, ms))
+}
+
 pub async fn sandbox_health(state: &Arc<AppState>) -> String {
+    // Priority 1: Built-in phone Chaquopy Python sandbox (:8770)
+    if let Ok((0, _, _, ms)) = exec_local_chaquopy_python(state, "print('ok')", 8).await {
+        let sdir = local_sandbox_dir();
+        let files_n = std::fs::read_dir(&sdir)
+            .map(|rd| rd.flatten().filter(|e| e.path().is_file()).count())
+            .unwrap_or(0);
+        let skills_n = list_local_sandbox_skills().len();
+        return format!(
+            "🧪 Встроенная Python-песочница S25 (Chaquopy) ОНЛАЙН ({} мс)\n• Папка: {}\n• Файлов: {} · Навыков: {}\n\nКоманды: /sandbox skills · /sandbox run <имя> · /sandbox py <код> · /sandbox ask <задача>",
+            ms,
+            sdir.display(),
+            files_n,
+            skills_n
+        );
+    }
+
     let (base, token) = sandbox_cfg(state).await;
     let mut req = state.http_lan.get(format!("{}/health", base)).timeout(std::time::Duration::from_secs(5));
     if !token.is_empty() {
@@ -661,13 +742,20 @@ pub async fn sandbox_health(state: &Arc<AppState>) -> String {
         }
         Ok(r) => format!("⚠️ Песочница ({}) вернула HTTP {}. Проверь токен `sandbox_token`.", base, r.status()),
         Err(e) => format!(
-            "⚠️ Песочница Armbian ({}) недоступна: {}\nУстанови демон на TV-Box (`sudo bash install_tvbox.sh` из папки `sophia_sandbox/`).",
+            "⚠️ Песочница недоступна (ни встроенный Chaquopy :8770, ни Armbian {}): {}",
             base, e
         ),
     }
 }
 
 pub async fn sandbox_exec(state: &Arc<AppState>, kind: &str, payload: &str) -> Result<(i64, String, String, u64), String> {
+    // v2.14.2: On Galaxy S25, run Python directly inside built-in Chaquopy sandbox (:8770 -> /sdcard/SophiaHub/sandbox)
+    if kind == "python" {
+        if let Ok(res) = exec_local_chaquopy_python(state, payload, 20).await {
+            return Ok(res);
+        }
+    }
+
     let (base, token) = sandbox_cfg(state).await;
     let (endpoint, body, http_timeout) = if kind == "python" {
         (format!("{}/exec/python", base), json!({ "code": payload, "timeout": 15, "auto_pip": true }), 130u64)
@@ -699,34 +787,37 @@ pub async fn sandbox_exec(state: &Arc<AppState>, kind: &str, payload: &str) -> R
 }
 
 pub async fn sandbox_list_skills(state: &Arc<AppState>) -> Vec<(String, String)> {
+    let mut skills = list_local_sandbox_skills();
     let (base, token) = sandbox_cfg(state).await;
-    let mut req = state.http_lan.get(format!("{}/skills", base)).timeout(std::time::Duration::from_secs(5));
+    let mut req = state.http_lan.get(format!("{}/skills", base)).timeout(std::time::Duration::from_secs(3));
     if !token.is_empty() {
         req = req.header("X-Sandbox-Token", token);
     }
-    let Ok(r) = req.send().await else { return Vec::new(); };
-    if !r.status().is_success() { return Vec::new(); }
-    let Ok(v) = r.json::<Value>().await else { return Vec::new(); };
-    v.get("skills")
-        .and_then(|x| x.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|it| {
-                    let n = it.get("name").and_then(|x| x.as_str())?.to_string();
-                    let d = it.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    Some((n, d))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    if let Ok(r) = req.send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                if let Some(arr) = v.get("skills").and_then(|x| x.as_array()) {
+                    for it in arr {
+                        if let Some(n) = it.get("name").and_then(|x| x.as_str()) {
+                            if !skills.iter().any(|(existing, _)| existing == n) {
+                                let d = it.get("desc").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                skills.push((n.to_string(), d));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    skills
 }
 
 pub async fn sandbox_format_skills_tg(state: &Arc<AppState>) -> String {
     let list = sandbox_list_skills(state).await;
     if list.is_empty() {
-        return "🧰 Библиотека Python-навыков на TV-Box пока пуста — она наполняется автоматически после удачных `/sandbox ask` и ночных экспериментов.".to_string();
+        return "🧰 Библиотека Python-навыков в песочнице пока пуста — она наполняется автоматически после удачных `/sandbox ask` и ночных экспериментов.".to_string();
     }
-    let mut out = format!("🧰 Библиотека навыков Софии на TV-Box ({}):\n\n", list.len());
+    let mut out = format!("🧰 Библиотека навыков Софии ({}):\n\n", list.len());
     for (n, d) in &list {
         out.push_str(&format!("• `{}` — {}\n", n, d));
     }
@@ -735,6 +826,24 @@ pub async fn sandbox_format_skills_tg(state: &Arc<AppState>) -> String {
 }
 
 pub async fn sandbox_run_skill(state: &Arc<AppState>, name: &str, args: &str) -> Result<(i64, String, String, u64), String> {
+    let clean_name: String = name
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let local_file = local_sandbox_skills_dir().join(format!("{}.py", clean_name));
+    if !clean_name.is_empty() && local_file.is_file() {
+        if let Ok(script) = std::fs::read_to_string(&local_file) {
+            let wrapped = format!(
+                "import sys, shlex\nsys.argv = [{:?}] + shlex.split({:?})\n{}",
+                clean_name,
+                args.trim(),
+                script
+            );
+            return exec_local_chaquopy_python(state, &wrapped, 25).await;
+        }
+    }
+
     let (base, token) = sandbox_cfg(state).await;
     let mut req = state
         .http_lan
@@ -764,6 +873,32 @@ pub async fn sandbox_exec_python_saved(
     save_as: &str,
     description: &str,
 ) -> Result<(i64, String, String, u64, String), String> {
+    if let Ok((ec, stdout, stderr, ms)) = exec_local_chaquopy_python(state, code, 25).await {
+        let mut saved = String::new();
+        if ec == 0 && !save_as.trim().is_empty() {
+            let slug: String = save_as
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(40)
+                .collect();
+            if !slug.is_empty() {
+                let dir = local_sandbox_skills_dir();
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    let body = format!(
+                        "# description: {}\n{}",
+                        description.replace('\n', " ").trim(),
+                        code
+                    );
+                    if std::fs::write(dir.join(format!("{}.py", slug)), body).is_ok() {
+                        saved = slug;
+                    }
+                }
+            }
+        }
+        return Ok((ec, stdout, stderr, ms, saved));
+    }
+
     let (base, token) = sandbox_cfg(state).await;
     let mut req = state
         .http_lan
