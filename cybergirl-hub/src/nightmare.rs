@@ -255,6 +255,11 @@ pub fn build_txt2img_run_body(
     body
 }
 
+/// Returns true if Nightmare Mobile API is explicitly configured OR we are running on Android (built-in :8770 SD NPU).
+pub fn is_configured(cfg: &AppConfig) -> bool {
+    !cfg.nightmare_api_url.trim().is_empty() || cfg!(target_os = "android")
+}
+
 fn normalized_base_url(raw: &str) -> Result<String, String> {
     let u = raw.trim().trim_end_matches('/');
     if u.is_empty() {
@@ -918,7 +923,7 @@ pub async fn generate_selfie_ltx_video(
     scene_desc: &str,
     for_circle: bool,
 ) -> Result<Vec<u8>, String> {
-    let init_img = if !cfg.nightmare_api_url.trim().is_empty() {
+    let init_img = if is_configured(cfg) {
         let photo_prompt = if for_circle && scene_desc.trim().is_empty() {
             "centered headshot portrait, face in exact center of frame, head and shoulders, plenty of space above head, both eyes and mouth clearly visible, looking directly at camera, cozy warm room"
         } else {

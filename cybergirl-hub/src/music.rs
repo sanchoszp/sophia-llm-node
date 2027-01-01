@@ -314,8 +314,24 @@ fn music_cache_path(key: &str) -> std::path::PathBuf {
 
 /// Downloads a YouTube audio stream at full speed in 2 MB Range chunks into %TEMP%/cybergirl_music_cache
 /// so ffplay plays 100% locally from disk with ZERO TLS 10054 drops and instant pause/resume!
+static LAST_RESOLVED_UA: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+
+fn set_last_resolved_ua(ua: &str) {
+    let lock = LAST_RESOLVED_UA.get_or_init(|| std::sync::Mutex::new(String::new()));
+    if let Ok(mut g) = lock.lock() {
+        *g = ua.trim().to_string();
+    }
+}
+
+fn get_last_resolved_ua() -> Option<String> {
+    let lock = LAST_RESOLVED_UA.get_or_init(|| std::sync::Mutex::new(String::new()));
+    lock.lock().ok().and_then(|g| if g.is_empty() { None } else { Some(g.clone()) })
+}
+
 fn pick_googlevideo_ua(url: &str) -> &'static str {
-    if url.contains("c=ANDROID_VR") {
+    if url.contains("c=VISIONOS") {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+    } else if url.contains("c=ANDROID_VR") {
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip"
     } else if url.contains("c=IOS") {
         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
@@ -344,15 +360,25 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
         .build()
         .ok()?;
 
-    // v2.14.3: YouTube googlevideo.com binds stream URLs to the InnerTube client User-Agent (c=ANDROID_VR/IOS/ANDROID).
+    // v2.14.5: Prefer exact User-Agent returned by Chaquopy yt-dlp, then client-matched fallbacks.
+    let resolved_ua = get_last_resolved_ua();
     let primary_ua = pick_googlevideo_ua(stream_url);
-    let ua_candidates: [&str; 4] = [
+    let mut ua_candidates: Vec<String> = Vec::with_capacity(5);
+    if let Some(u) = resolved_ua {
+        ua_candidates.push(u);
+    }
+    for cand in [
         primary_ua,
-        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-    ];
-    let mut active_ua: &str = primary_ua;
+    ] {
+        if !ua_candidates.iter().any(|x| x == cand) {
+            ua_candidates.push(cand.to_string());
+        }
+    }
+    let mut active_ua: String = ua_candidates[0].clone();
 
     // Fast Range-chunked download (2 MB chunks never hit YouTube's long-socket 10054 reset!)
     const CHUNK: u64 = 2 * 1024 * 1024;
@@ -370,12 +396,12 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
         let max_tries = if offset == 0 { ua_candidates.len() } else { 3 };
         for attempt in 0..max_tries {
             if offset == 0 {
-                active_ua = ua_candidates[attempt];
+                active_ua = ua_candidates[attempt].clone();
             }
             let range_hdr = format!("bytes={}-{}", offset, end);
             let resp = match client
                 .get(stream_url)
-                .header(reqwest::header::USER_AGENT, active_ua)
+                .header(reqwest::header::USER_AGENT, active_ua.as_str())
                 .header("Range", &range_hdr)
                 .send()
                 .await
@@ -499,6 +525,9 @@ async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                     if let Some(stream_url) = val.get("stream_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        if let Some(ua) = val.get("user_agent").and_then(|v| v.as_str()) {
+                            set_last_resolved_ua(ua);
+                        }
                         let title = val.get("title").and_then(|v| v.as_str()).unwrap_or(query_or_url).to_string();
                         let webpage_url = val.get("webpage_url").and_then(|v| v.as_str()).unwrap_or(query_or_url).to_string();
                         let mut queued = Vec::new();
@@ -1321,7 +1350,8 @@ fn spawn_phone_player(
             let cache_key = if webpage_url.is_empty() { &stream_url } else { &webpage_url };
             let mut cached_opt = download_stream_to_cache(cache_key, &stream_url).await;
 
-            // Fallback to yt-dlp direct download if raw reqwest hit YouTube 403 / HLS .m3u8 / socket reset
+            // Fallback to system yt-dlp direct download (desktop only; Android has no yt-dlp binary)
+            #[cfg(not(target_os = "android"))]
             if cached_opt.is_none() && !webpage_url.is_empty() {
                 let yt_bin = state_ref.lock().await.yt_dlp_bin.clone();
                 let dst = music_cache_path(cache_key);
@@ -1390,6 +1420,7 @@ fn spawn_phone_player(
                 // Last-resort fallback: send direct URL to phone MediaPlayer
                 let body = serde_json::json!({
                     "url": stream_url,
+                    "user_agent": get_last_resolved_ua().unwrap_or_else(|| pick_googlevideo_ua(&stream_url).to_string()),
                     "volume": vol,
                     "seek_ms": seek_ms
                 });

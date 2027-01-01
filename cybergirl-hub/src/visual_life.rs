@@ -82,7 +82,7 @@ pub async fn visualize_and_send_dream(
         return Err("Сон ещё не сгенерирован".to_string());
     }
     let cfg = state.config.read().await.clone();
-    if cfg.nightmare_api_url.trim().is_empty() {
+    if !crate::nightmare::is_configured(&cfg) {
         return Err("Nightmare API не настроен".to_string());
     }
     let (token, default_chat) = owner_tg_target(&cfg).ok_or_else(|| "Telegram не настроен".to_string())?;
@@ -120,7 +120,7 @@ pub async fn push_live_look_to_p4(
     target_chat_id: Option<i64>,
 ) -> Result<String, String> {
     let cfg = state.config.read().await.clone();
-    if cfg.nightmare_api_url.trim().is_empty() {
+    if !crate::nightmare::is_configured(&cfg) {
         return Err("Nightmare Mobile API не настроен".to_string());
     }
 
@@ -202,7 +202,7 @@ pub async fn send_weather_look_check(
     target_chat_id: Option<i64>,
 ) -> Result<(), String> {
     let cfg = state.config.read().await.clone();
-    if cfg.nightmare_api_url.trim().is_empty() {
+    if !crate::nightmare::is_configured(&cfg) {
         return Err("Nightmare Mobile API не настроен".to_string());
     }
     let (token, default_chat) = owner_tg_target(&cfg).ok_or_else(|| "Telegram не настроен".to_string())?;
@@ -278,7 +278,7 @@ pub async fn generate_project_sketch(
     chat_id: i64,
 ) -> Result<(), String> {
     let cfg = state.config.read().await.clone();
-    if cfg.nightmare_api_url.trim().is_empty() {
+    if !crate::nightmare::is_configured(&cfg) {
         return Err("Nightmare Mobile API не настроен".to_string());
     }
     let (token, _) = owner_tg_target(&cfg).ok_or_else(|| "Telegram не настроен".to_string())?;
@@ -312,7 +312,7 @@ pub async fn generate_project_sketch(
 /// #5 Spontaneous Thought-to-Selfie (max 1/day from Shadow Thought Stream).
 pub async fn maybe_send_thought_selfie(state: Arc<AppState>, thought: String, mood: String) {
     let cfg = state.config.read().await.clone();
-    if cfg.nightmare_api_url.trim().is_empty() {
+    if !crate::nightmare::is_configured(&cfg) {
         return;
     }
     let Some((token, chat_id)) = owner_tg_target(&cfg) else {

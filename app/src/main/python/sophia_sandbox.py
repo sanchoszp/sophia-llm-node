@@ -2,11 +2,80 @@ import io
 import json
 import os
 import traceback
+import urllib.request
+import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 
 
+def _probe_stream_url(url: str, headers: dict) -> bool:
+    """Fast 1 KB probe to verify googlevideo/HLS URL returns HTTP 200/206 instead of 403."""
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        return False
+    is_hls = (".m3u8" in url) or ("manifest" in url)
+    req_headers = {}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if k and v:
+                req_headers[str(k)] = str(v)
+    if not is_hls:
+        req_headers["Range"] = "bytes=0-1023"
+    req = urllib.request.Request(url, headers=req_headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            code = getattr(resp, "status", 200)
+            return code in (200, 206)
+    except urllib.error.HTTPError as he:
+        return he.code in (200, 206)
+    except Exception:
+        return False
+
+
+def _rank_audio_formats(info_dict):
+    """Return candidate (url, headers, is_hls) tuples sorted: direct m4a -> direct audio -> HLS m3u8."""
+    if not isinstance(info_dict, dict):
+        return []
+    base_headers = info_dict.get("http_headers") or {}
+    fmts = info_dict.get("formats") or []
+    scored = []
+    seen = set()
+
+    for f in fmts:
+        if not isinstance(f, dict):
+            continue
+        u = f.get("url")
+        if not u or u in seen:
+            continue
+        acodec = f.get("acodec")
+        vcodec = f.get("vcodec")
+        proto = (f.get("protocol") or "").lower()
+        is_hls = ("m3u8" in proto) or (".m3u8" in u) or ("manifest" in u)
+        # Skip video-only formats
+        if acodec in (None, "none") and not is_hls:
+            continue
+        seen.add(u)
+        hdrs = dict(base_headers)
+        if isinstance(f.get("http_headers"), dict):
+            hdrs.update(f["http_headers"])
+        score = (
+            1 if not is_hls else 0,
+            1 if f.get("ext") == "m4a" else 0,
+            1 if vcodec in (None, "none") else 0,
+            float(f.get("abr") or f.get("tbr") or 0),
+        )
+        scored.append((score, u, hdrs, is_hls))
+
+    # Also include top-level url if present
+    top_u = info_dict.get("url")
+    if top_u and top_u not in seen:
+        is_hls = (".m3u8" in top_u) or ("manifest" in top_u)
+        scored.append(((1 if not is_hls else 0, 1, 1, 128.0), top_u, dict(base_headers), is_hls))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [(u, hdrs, is_hls) for _, u, hdrs, is_hls in scored]
+
+
 def resolve_youtube_audio(query: str) -> str:
-    """Resolve a YouTube URL or search query into a direct playable audio URL using real yt-dlp."""
+    """Resolve a YouTube URL or search query into a verified HTTP-200/206 playable audio URL using yt-dlp."""
     try:
         import yt_dlp
     except Exception as e:
@@ -17,7 +86,7 @@ def resolve_youtube_audio(query: str) -> str:
         return json.dumps({"ok": False, "error": "empty query"})
 
     is_url = q.startswith("http://") or q.startswith("https://")
-    common_opts = {
+    base_opts = {
         "format": "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best",
         "noplaylist": True,
         "quiet": True,
@@ -25,41 +94,15 @@ def resolve_youtube_audio(query: str) -> str:
         "skip_download": True,
         "ignoreerrors": True,
         "socket_timeout": 12,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android_vr", "ios", "android", "web"],
-            }
-        },
+        "source_address": "0.0.0.0",
     }
-
-    def pick_audio_url(info_dict):
-        if not isinstance(info_dict, dict):
-            return None
-        u = info_dict.get("url")
-        if u:
-            return u
-        fmts = info_dict.get("formats") or []
-        audio_fmts = [
-            f for f in fmts
-            if f.get("url") and f.get("acodec") not in (None, "none")
-        ]
-        audio_fmts.sort(
-            key=lambda f: (
-                1 if f.get("ext") == "m4a" else 0,
-                1 if f.get("vcodec") in (None, "none") else 0,
-                f.get("abr") or f.get("tbr") or 0,
-            ),
-            reverse=True,
-        )
-        return audio_fmts[0]["url"] if audio_fmts else None
 
     try:
         candidates = []
         if is_url:
             candidates.append({"url": q, "title": q})
         else:
-            # Fast flat search first (avoids 25s timeout from resolving 5 full streams!)
-            flat_opts = dict(common_opts, extract_flat="in_playlist")
+            flat_opts = dict(base_opts, extract_flat="in_playlist")
             with yt_dlp.YoutubeDL(flat_opts) as ydl:
                 search_info = ydl.extract_info(f"ytsearch6:{q}", download=False)
             entries = (search_info or {}).get("entries") or []
@@ -78,36 +121,54 @@ def resolve_youtube_audio(query: str) -> str:
         if not candidates:
             return json.dumps({"ok": False, "error": f"Ничего не найдено по запросу: {q}"})
 
-        full_opts = dict(common_opts, extract_flat=False)
-        last_err = "yt-dlp found video but no playable audio URL"
-        with yt_dlp.YoutubeDL(full_opts) as ydl:
-            for idx, cand in enumerate(candidates[:3]):
+        # v2.14.5: Drop broken android_vr override (403 since Aug 2026).
+        # Try yt-dlp native 2026.12 defaults first (visionos + tv_samsung), then explicit fallbacks.
+        client_profiles = [
+            None,
+            ["visionos", "ios_producer"],
+            ["android", "tv_embedded"],
+        ]
+        last_err = "yt-dlp found video but all stream URLs returned HTTP 403"
+
+        for idx, cand in enumerate(candidates[:3]):
+            for profile in client_profiles:
+                opts = dict(base_opts, extract_flat=False)
+                if profile is not None:
+                    opts["extractor_args"] = {"youtube": {"player_client": profile}}
                 try:
-                    info = ydl.extract_info(cand["url"], download=False)
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(cand["url"], download=False)
                 except Exception as ex:
                     last_err = str(ex)
                     continue
                 if isinstance(info, dict) and info.get("entries"):
                     valid = [e for e in info["entries"] if e]
                     info = valid[0] if valid else None
-                stream_url = pick_audio_url(info)
-                if stream_url:
-                    vid = (info or {}).get("id") or ""
-                    webpage_url = (info or {}).get("webpage_url") or cand["url"]
-                    title = (info or {}).get("title") or cand["title"] or q
-                    queue = [
-                        {"title": c["title"], "url": c["url"]}
-                        for c in candidates[idx + 1 : idx + 6]
-                    ]
-                    return json.dumps({
-                        "ok": True,
-                        "title": title,
-                        "webpage_url": webpage_url,
-                        "stream_url": stream_url,
-                        "video_id": vid,
-                        "duration": (info or {}).get("duration") or 0,
-                        "queue": queue,
-                    })
+                if not isinstance(info, dict):
+                    continue
+
+                ranked = _rank_audio_formats(info)
+                for stream_url, hdrs, is_hls in ranked[:5]:
+                    if _probe_stream_url(stream_url, hdrs):
+                        vid = info.get("id") or ""
+                        webpage_url = info.get("webpage_url") or cand["url"]
+                        title = info.get("title") or cand["title"] or q
+                        ua = hdrs.get("User-Agent") or hdrs.get("user-agent") or ""
+                        queue = [
+                            {"title": c["title"], "url": c["url"]}
+                            for c in candidates[idx + 1 : idx + 6]
+                        ]
+                        return json.dumps({
+                            "ok": True,
+                            "title": title,
+                            "webpage_url": webpage_url,
+                            "stream_url": stream_url,
+                            "user_agent": ua,
+                            "is_hls": is_hls,
+                            "video_id": vid,
+                            "duration": info.get("duration") or 0,
+                            "queue": queue,
+                        })
 
         return json.dumps({"ok": False, "error": last_err})
     except Exception as e:

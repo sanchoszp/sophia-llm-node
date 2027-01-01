@@ -1964,11 +1964,13 @@ class LanApiServer(
     var vol = parseQueryParam(query, "volume")?.toFloatOrNull()
     var seekMs = parseQueryParam(query, "seek_ms")?.toIntOrNull() ?: 0
     var streamUrl: String? = null
+    var explicitUa: String? = null
 
     if (contentType.contains("application/json")) {
       try {
         val j = JSONObject(String(bodyBytes, Charsets.UTF_8))
         streamUrl = j.optString("url", "").trim().ifEmpty { null }
+        explicitUa = j.optString("user_agent", "").trim().ifEmpty { null }
         if (j.has("volume")) vol = j.getDouble("volume").toFloat()
         if (j.has("seek_ms")) seekMs = j.optInt("seek_ms", seekMs)
       } catch (e: Exception) {
@@ -2004,11 +2006,13 @@ class LanApiServer(
             .build()
         )
         if (streamUrl != null) {
-          val ua = when {
-            streamUrl.contains("c=ANDROID_VR") ->
-              "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip"
+          val ua = explicitUa ?: when {
+            streamUrl.contains("c=VISIONOS") ->
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
             streamUrl.contains("c=IOS") ->
               "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            streamUrl.contains("c=ANDROID_VR") ->
+              "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip"
             streamUrl.contains("c=ANDROID") ->
               "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
             else ->
