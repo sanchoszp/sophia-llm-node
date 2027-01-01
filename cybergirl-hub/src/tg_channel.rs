@@ -400,6 +400,8 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
     }
     if has_word_token(&low, "фпв", &["шка", "шки", "шек"])
         || has_word_token(&low, "fpv", &[])
+        || low.contains("эф-пи-ви")
+        || low.contains("эфпиви")
         || low.contains("мавік")
         || low.contains("мавик")
         || low.contains("mavic")
@@ -508,6 +510,8 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         return Some(("recon", "БПЛА-разведчик"));
     }
     if low.contains("бпла")
+        || low.contains("беспилотник")
+        || low.contains("безпілотник")
         || low.contains("дрон")
         || low.contains("ланцет")
         || low.contains("гербер")
@@ -547,6 +551,8 @@ fn looks_like_implicit_followup(sanitized: &str) -> bool {
         "комунар", "хортиц", "шевченк", "вознесен", "балабин", "кушугум", "вільнян",
         "комишувах", "запоріж", "запорож", "летить", "летит", "летять", "летят",
         "повторн", "триває", "продовжує", "продолжа",
+        "мирн", "першотравн", "первомай", "второмай", "другомай",
+        "увага", "уважн", "обережн", "поруч", "біля", "руха", "прямує", "вибух", "приліт",
     ];
     CUES.iter().any(|c| low.contains(c))
 }
@@ -587,10 +593,10 @@ pub fn resolve_post_thread(post: &ChannelPost, cache: &HashMap<u64, ChannelPost>
         let mut prev_ids: Vec<u64> = cache
             .keys()
             .copied()
-            .filter(|&id| id < post.id && post.id.saturating_sub(id) <= 5)
+            .filter(|&id| id < post.id && post.id.saturating_sub(id) <= 10)
             .collect();
         prev_ids.sort_unstable_by(|a, b| b.cmp(a));
-        for pid in prev_ids.into_iter().take(4) {
+        for pid in prev_ids.into_iter().take(6) {
             if let Some(prev) = cache.get(&pid) {
                 let prev_clean = sanitize_channel_text(&prev.body);
                 if is_all_clear_boundary(&prev_clean) {
@@ -768,6 +774,7 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
         "вільнянськ", "вольнянск", "гуляйпол", "оріхів", "орехов", "степногір",
         "пологи", "петропіл", "новомиколаїв", "дніпропетров", "дніпро", "днепр",
         "синельник", "нікополь", "никополь", "зарічн", "привільн",
+        "мирн", "першотравн", "первомай", "второмай", "другомай",
     ];
     if OBLAST_KW.iter().any(|k| low.contains(k)) {
         return Some(("warning", "Запорожская обл. / транзит"));
@@ -1204,11 +1211,16 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
         Some((_, label)) => format!("Цель (точно): {}", label),
         None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
     };
-    let cur = truncate_chars(&sanitize_channel_text(&thread.current_body), 280);
+    // v2.9.4: Pre-translate Ukrainian toponyms/terms to clean Russian in Rust BEFORE Gemma
+    // so the 4B model spends zero tokens/capacity guessing village names or translating.
+    let cur = truncate_chars(
+        &normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)),
+        260,
+    );
     let mut ctx_parts: Vec<String> = thread
         .ancestor_text
         .split(" | ")
-        .map(|s| sanitize_channel_text(s))
+        .map(|s| normalize_threat_text_ru_tts(&sanitize_channel_text(s)))
         .filter(|s| !s.is_empty())
         .collect();
     if ctx_parts.len() > 2 {
@@ -1218,15 +1230,14 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
     }
     let ctx_compact: String = ctx_parts
         .into_iter()
-        .map(|s| truncate_chars(&s, 180))
+        .map(|s| truncate_chars(&s, 160))
         .collect::<Vec<_>>()
         .join(" -> ");
 
-    // v53.258: Keep 100% of static instructions at the BEGINNING so local LLM KV-prefix cache
-    // (Tarkh / llama.cpp / Gallery) hits the entire rules block (~150 tokens) across consecutive posts.
+    // Compact static prefix (~105 tokens) — translation is already done deterministically in Rust.
     let static_prefix = format!(
-        "Фильтр угроз ПВО.\nРегион: {}\nВерни ТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"коротко по-русски\",\"summary\":\"1 фраза строго по-русски для озвучки\"}}.\nПравила: critical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/мінус; notify=false=реклама/другие области. Переводи с украинского все слова и районы (Південний->Южный, Піски->Пески, Балабине->Балабино, Запоріжжя->Запорожье), расшифровывай аббревиатуры для голоса (БПЛА->беспилотник, КАБ->авиабомба, ППО->ПВО) и НЕ используй английские слова (FPV->эф-пи-ви, Shahed->шахед). Не меняй указанный тип цели.",
-        truncate_chars(region, 80)
+        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"кратко\",\"summary\":\"1 фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. ОБЯЗАТЕЛЬНО назови указанный тип цели и НЕ меняй его.",
+        truncate_chars(&normalize_threat_text_ru_tts(region), 70)
     );
     if ctx_compact.is_empty() {
         format!("{}\n{}\nПост: {}", static_prefix, weapon_line, cur)
@@ -1260,7 +1271,7 @@ pub fn enforce_summary_weapon_lock(
                 }
                 Some(_) => {
                     // LLM substituted a conflicting weapon type — override cleanly using the verified post text
-                    let fallback_body = truncate_chars(&thread.current_body, 140);
+                    let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&thread.current_body), 140);
                     let safe_summary = if detect_explicit_threat_type(&fallback_body).is_some() {
                         format!("{}: {}", expected_label, fallback_body)
                     } else {
@@ -1276,7 +1287,7 @@ pub fn enforce_summary_weapon_lock(
             }
             if detect_explicit_threat_type(trimmed).is_some() {
                 // LLM invented a specific weapon type that was never in the channel thread
-                let fallback_body = truncate_chars(&thread.current_body, 140);
+                let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&thread.current_body), 140);
                 (
                     format!("Воздушная цель: {}", fallback_body),
                     "air_target",
@@ -1496,6 +1507,22 @@ pub fn normalize_threat_text_ru_tts(input: &str) -> String {
         ("Комишуваха", "Камышеваха"),
         ("Степногірськ", "Степногорск"),
         ("Малокатеринівка", "Малокатериновка"),
+        ("Першотравневого", "посёлка Первомайский"),
+        ("Першотравневому", "посёлку Первомайский"),
+        ("Першотравневім", "посёлке Первомайский"),
+        ("Першотравневе", "посёлок Первомайский"),
+        ("Первомайського", "посёлка Первомайский"),
+        ("Первомайському", "посёлку Первомайский"),
+        ("Первомайський", "посёлок Первомайский"),
+        ("Первомайське", "посёлок Первомайский"),
+        ("Второмайського", "посёлка Второмайский"),
+        ("Второмайському", "посёлку Второмайский"),
+        ("Второмайський", "посёлок Второмайский"),
+        ("Второмайське", "посёлок Второмайский"),
+        ("Мирного", "посёлка Мирный"),
+        ("Мирному", "посёлку Мирный"),
+        ("Мирнім", "посёлке Мирный"),
+        ("Мирне", "посёлок Мирный"),
         ("у напрямку", "в направлении"),
         ("в напрямку", "в направлении"),
         ("напрямок", "направление"),
@@ -2187,5 +2214,38 @@ mod tests {
         let parsed: Value = serde_json::from_str(&tj.unwrap()).unwrap();
         assert_eq!(parsed["severity"], "critical");
         assert_eq!(parsed["zone"], "Космос");
+    }
+
+    #[test]
+    fn v294_local_villages_and_implicit_weapon_inheritance() {
+        let ru = normalize_threat_text_ru_tts("Мирне, Першотравневе та Второмайський — уважно! Біля Мирного БПЛА");
+        assert!(ru.contains("посёлок Мирный"), "got: {}", ru);
+        assert!(ru.contains("посёлок Первомайский"), "got: {}", ru);
+        assert!(ru.contains("посёлок Второмайский"), "got: {}", ru);
+        assert!(ru.contains("посёлка Мирный"), "got: {}", ru);
+
+        assert_eq!(detect_explicit_threat_type("Беспилотник летит на юг").map(|x| x.0), Some("shahed"));
+        assert_eq!(detect_explicit_threat_type("Эф-пи-ви дрон над трассой").map(|x| x.0), Some("fpv"));
+
+        let mut cache = HashMap::new();
+        cache.insert(100, ChannelPost {
+            id: 100,
+            channel: "eyes_everywhere_ua".to_string(),
+            body: "Пуск КАБ в бік Запоріжжя".to_string(),
+            reply_to_id: None,
+            reply_quote: None,
+        });
+        let follow = ChannelPost {
+            id: 106,
+            channel: "eyes_everywhere_ua".to_string(),
+            body: "Мирне / Першотравневе — уважно!".to_string(),
+            reply_to_id: None,
+            reply_quote: None,
+        };
+        let th = resolve_post_thread(&follow, &cache);
+        assert_eq!(th.threat_type.map(|x| x.0), Some("kab"));
+        let prompt = build_local_4k_threat_prompt("Запоріжжя", &th);
+        assert!(prompt.contains("посёлок Мирный"));
+        assert!(prompt.contains("посёлок Первомайский"));
     }
 }
