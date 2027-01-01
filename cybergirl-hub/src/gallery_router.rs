@@ -288,6 +288,11 @@ pub(crate) fn pack_gallery_context_for_ctx(
             let line_low = trimmed.to_lowercase();
             let cur_hits = cur_stems.iter().filter(|s| line_low.contains(s.as_str())).count().min(5) as i32;
             let prev_hits = prev_stems.iter().filter(|s| line_low.contains(s.as_str())).count().min(3) as i32;
+            // On 4K NPU context, drop unrelated memory/diary filler lines when query has concrete stems
+            if max_context_tokens <= 4096 && !cur_stems.is_empty() && cur_hits == 0 && prev_hits == 0 {
+                dropped_count += 1;
+                continue;
+            }
             score += cur_hits * 12 + prev_hits * 5;
             if trimmed.chars().count() <= 140 {
                 score += 1;
@@ -719,6 +724,18 @@ pub(crate) fn compute_block_window_start(len: usize) -> usize {
         0
     } else {
         ((len - 7) / 16) * 16
+    }
+}
+
+pub(crate) fn compute_block_window_start_for_ctx(len: usize, max_ctx_tokens: u32) -> usize {
+    if max_ctx_tokens <= 4096 {
+        if len <= 12 {
+            0
+        } else {
+            ((len - 5) / 10) * 10
+        }
+    } else {
+        compute_block_window_start(len)
     }
 }
 

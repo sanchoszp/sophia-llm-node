@@ -4180,19 +4180,21 @@ async fn call_gallery_local_telegram(
         String::new()
     };
 
-    // 100% static KV-cache prefix: Russian persona + compact English rules/tool format
+    // 100% static KV-cache prefix: single [STYLE] comes from static_sys (no duplicate), plus compact [TOOLS] rule
     let gallery_sys = format!(
-        "{}\n\n[STYLE]\nReply strictly in natural Russian (1st-person feminine: я поняла, сделала, рада; address Sasha in masculine). Never attribute your own activity to Sasha. Never repeat pet names, filler, or status/apartment details across adjacent turns. Have your own opinion; answer Sasha's latest message directly.\n\n[TOOLS]\nOnly when an action is needed and listed in [EXTRA TOOLS], emit <tool name=\"NAME\">{{\"key\":\"val\"}}</tool>. Never output raw tool names or JSON in plain text.",
+        "{}\n\n[TOOLS]\nOnly when an action is needed and listed in [EXTRA TOOLS], emit <tool name=\"NAME\">{{\"key\":\"val\"}}</tool>. Never output raw tool names or JSON in plain text.",
         static_sys
     );
     let (filtered_tools, active_tools_count) = select_gallery_tools(&latest_low);
 
     // v53.179: 16-message block-aligned KV window (sweet spot for 4B Gemma: fast cache reuse without repetition collapse)
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": gallery_sys })];
-    let start_idx = compute_block_window_start(history.len());
-    let window_block = start_idx / 16;
+    let gallery_ctx_cfg = cfg.effective_gallery_max_context();
+    let block_stride = if gallery_ctx_cfg <= 4096 { 10 } else { 16 };
+    let start_idx = crate::gallery_router::compute_block_window_start_for_ctx(history.len(), gallery_ctx_cfg);
+    let window_block = start_idx / block_stride;
     let rolled_summary = if start_idx > 0 {
-        build_rolled_history_summary(&history[start_idx.saturating_sub(16)..start_idx])
+        build_rolled_history_summary(&history[start_idx.saturating_sub(block_stride)..start_idx])
     } else {
         String::new()
     };
@@ -4314,7 +4316,7 @@ async fn call_gallery_local_telegram(
     }
 
     let (turn_intent, focus_hint) = classify_turn_intent(&latest_user_txt, active_tools_count);
-    let auto_thinking = !manual_thinking && should_auto_think(&latest_low, turn_intent, active_tools_count);
+    let auto_thinking = !manual_thinking && gallery_ctx_cfg > 4096 && should_auto_think(&latest_low, turn_intent, active_tools_count);
     let enable_thinking = manual_thinking || auto_thinking;
     let thinking_budget: u32 = if manual_thinking {
         1024
@@ -4375,7 +4377,41 @@ async fn call_gallery_local_telegram(
         || !focus_note.is_empty()
         || !filtered_tools.is_empty();
     let dynamic_multiline = clean_dynamic.trim().contains('\n') || clean_dynamic.chars().count() > 140;
-    let turn_prefix = if !has_extra_ctx && !dynamic_multiline {
+    // v2.15.5: Delta [CTX] injection — skip re-sending identical dynamic context within 15 min on a warm KV-cache
+    let skip_redundant_ctx = {
+        static LAST_CTX_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (u64, i64)>>> =
+            std::sync::OnceLock::new();
+        let norm_sig_str: String = clean_dynamic
+            .trim()
+            .chars()
+            .filter(|c| !c.is_ascii_digit())
+            .collect();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in norm_sig_str.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let now_u = chrono::Utc::now().timestamp();
+        let ctx_sess_key = format!("tg_{}_b{}", chat_id, window_block);
+        let cache = LAST_CTX_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut hit = false;
+        if let Ok(mut g) = cache.lock() {
+            if !has_extra_ctx && !has_media && !manual_thinking {
+                if let Some(&(prev_h, prev_ts)) = g.get(&ctx_sess_key) {
+                    if prev_h == h && now_u.saturating_sub(prev_ts) < 900 {
+                        hit = true;
+                    }
+                }
+            }
+            if !hit {
+                g.insert(ctx_sess_key, (h, now_u));
+            }
+        }
+        hit
+    };
+    let turn_prefix = if skip_redundant_ctx {
+        String::new()
+    } else if !has_extra_ctx && !dynamic_multiline {
         format!("[{}]\n", clean_dynamic.trim())
     } else {
         let tools_sep = if filtered_tools.is_empty() { "" } else { "\n" };
@@ -4442,9 +4478,17 @@ async fn call_gallery_local_telegram(
         }
         // First cap individual non-system history turns (except the latest turn)
         let n = msgs.len();
+        let old_turn_cap = if gallery_ctx_cfg <= 4096 { 340 } else { 750 };
         for i in 1..n {
             let is_last_msg = i + 1 == n;
-            let cap = if is_last_msg { 9500 } else { 750 };
+            let is_recent_msg = i + 3 >= n;
+            let cap = if is_last_msg {
+                9500
+            } else if is_recent_msg {
+                750
+            } else {
+                old_turn_cap
+            };
             if let Some(txt) = msgs[i].get("content").and_then(|v| v.as_str()) {
                 if txt.chars().count() > cap {
                     let cut: String = txt.chars().take(cap).collect();

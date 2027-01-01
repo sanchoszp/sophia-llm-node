@@ -799,10 +799,9 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     } else {
         cfg.system_prompt.clone()
     };
-    let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
     let sys_prompt = format!(
-        "{}{}{}\n[CHANNEL] Offline phone messenger. If an image or document is attached, analyze it carefully.\n{}{}{}{}",
-        base_prompt, crate::conversation::SOPHIA_DIALOGUE_STYLE_RULES_EN, skin_block, unified_mem, living_block, custom_tools_block, wiki_block
+        "{}{}\n[CHANNEL] Offline phone messenger. If an image or document is attached, analyze it carefully.\n{}{}{}{}",
+        base_prompt, crate::conversation::SOPHIA_DIALOGUE_STYLE_RULES_EN, unified_mem, living_block, custom_tools_block, wiki_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
