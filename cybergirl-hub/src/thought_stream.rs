@@ -751,15 +751,33 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
 
     // v2.9.5: 100% routed through unified LlmRouter (local Gemma :8770, priority queue)
     let _ = (&dedicated_bg, &cfg);
-    let raw_reply = crate::llm_router::chat_local_text_bg(
+    let thought_schema = json!({
+        "type": "object",
+        "properties": {
+            "thought": { "type": "string" },
+            "mood": { "type": "string" },
+            "desire": { "type": "string" },
+            "speak_line": { "type": "string" },
+            "intention": { "type": "string" }
+        },
+        "required": ["thought", "mood", "desire"],
+        "additionalProperties": false
+    });
+    let ts_prio = if force {
+        crate::llm_router::LlmPriority::CriticalAlert
+    } else {
+        crate::llm_router::LlmPriority::Background
+    };
+    let raw_reply = crate::llm_router::chat_local_json_schema(
         &state,
+        ts_prio,
         "thought_stream",
         &sys_prompt,
         &user_ctx,
         300,
         0.55,
         90,
-        force,
+        thought_schema,
     )
     .await
     .map(|r| crate::config::strip_bg_thinking_tags(&r))?;

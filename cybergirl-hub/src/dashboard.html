@@ -522,6 +522,17 @@
       </div>
       <div class="chk pc-only"><input id="proPcEn" type="checkbox"><span>Предупреждать о высокой нагрузке ПК (&gt;93%)</span></div>
       <div class="chk"><input id="livingEn" type="checkbox" onchange="saveConfig()"><span>Живой характер и мягкая проактивность</span></div>
+      <div class="chk"><input id="speakerGuardEn" type="checkbox" onchange="saveConfig()"><span>🛡 VoiceGuard: отвечать только на голос владельца (отсекает ТВ/фон)</span></div>
+      <div class="chk"><input id="nativeAudioEn" type="checkbox" onchange="saveConfig()"><span>🎙 Нативный аудиовход Gemma 4 E4B (живая интонация и звуки фона)</span></div>
+      <div class="row" style="align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <button class="sec" onclick="enrollVoiceGuard()">🎙 Запомнить мой голос</button>
+        <button class="sec" onclick="resetVoiceGuard()">🗑 Сбросить</button>
+        <span id="vgStatus" style="font-size:11px;color:var(--muted);">VoiceGuard: проверка...</span>
+      </div>
+      <div class="row" style="align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <button class="sec" onclick="reindexMemory()">🧠 Переиндексировать память</button>
+        <span id="embStatus" style="font-size:11px;color:var(--muted);">Векторный индекс: проверка...</span>
+      </div>
       <div class="row" style="align-items:center;">
         <span style="font-size:12px;color:var(--muted);">Настроение: <b id="moodVal" style="color:var(--cyan);">...</b></span>
         <button class="sec" style="margin-left:auto;" onclick="testLiving()">Тест живой реплики</button>
@@ -827,6 +838,10 @@ async function loadConfig() {
   document.getElementById('proMorningTime').value = cfgCache.proactive_morning_time || '09:00';
   document.getElementById('proPcEn').checked = cfgCache.proactive_pc_alerts !== false;
   document.getElementById('livingEn').checked = cfgCache.living_personality_enabled !== false;
+  if (document.getElementById('speakerGuardEn')) document.getElementById('speakerGuardEn').checked = !!cfgCache.speaker_guard_enabled;
+  if (document.getElementById('nativeAudioEn')) document.getElementById('nativeAudioEn').checked = cfgCache.native_audio_input_enabled !== false;
+  refreshVoiceGuard();
+  refreshEmbedder();
 }
 
 async function saveConfig() {
@@ -926,6 +941,8 @@ async function saveConfig() {
   cfgCache.proactive_morning_time = document.getElementById('proMorningTime').value.trim() || '09:00';
   cfgCache.proactive_pc_alerts = document.getElementById('proPcEn').checked;
   cfgCache.living_personality_enabled = document.getElementById('livingEn').checked;
+  if (document.getElementById('speakerGuardEn')) cfgCache.speaker_guard_enabled = document.getElementById('speakerGuardEn').checked;
+  if (document.getElementById('nativeAudioEn')) cfgCache.native_audio_input_enabled = document.getElementById('nativeAudioEn').checked;
 
   const r = await fetch('/api/config', {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(cfgCache)
@@ -2030,6 +2047,65 @@ async function exportSophiaBackup() {
   } catch (e) { alert('Ошибка сети при бэкапе'); }
 }
 setTimeout(() => { refreshLlmRouter(); searchMemoryDb(); setInterval(refreshLlmRouter, 5000); }, 800);
+
+async function refreshVoiceGuard() {
+  try {
+    const r = await fetch('/api/voice_guard/status');
+    const d = await r.json();
+    const el = document.getElementById('vgStatus');
+    if (!el) return;
+    if (d.armed_for_enroll) {
+      el.textContent = '🎙 Жду твою следующую голосовую фразу...';
+      el.style.color = '#fbbf24';
+    } else if (d.enrolled) {
+      el.textContent = `✅ Отпечаток записан (сэмплов: ${d.samples_count})` + (d.last_acoustic ? ` · ${d.last_acoustic}` : '');
+      el.style.color = '#34d399';
+    } else {
+      el.textContent = '⚪ Голос владельца ещё не записан';
+      el.style.color = 'var(--muted)';
+    }
+  } catch(e) {}
+}
+async function enrollVoiceGuard() {
+  try {
+    const r = await fetch('/api/voice_guard/enroll', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || 'Скажи фразу Софии для записи голоса');
+    refreshVoiceGuard();
+  } catch(e) { toast('Ошибка VoiceGuard'); }
+}
+async function resetVoiceGuard() {
+  try {
+    await fetch('/api/voice_guard/reset', { method: 'POST' });
+    toast('Отпечаток голоса сброшен');
+    refreshVoiceGuard();
+  } catch(e) { toast('Ошибка сброса VoiceGuard'); }
+}
+
+async function refreshEmbedder() {
+  try {
+    const r = await fetch('/api/memory/embedder/status');
+    const d = await r.json();
+    const el = document.getElementById('embStatus');
+    if (!el) return;
+    if (d.backend === 'onnx_neural') {
+      el.textContent = `🧠 ONNX (${d.model}, ${d.dim}d Int8+SimHash)`;
+      el.style.color = '#34d399';
+    } else {
+      el.textContent = `🧠 Int8+SimHash (${d.dim}d встроенный · ONNX готов к подключению)`;
+      el.style.color = 'var(--muted)';
+    }
+  } catch(e) {}
+}
+async function reindexMemory() {
+  try {
+    toast('Переиндексация векторной памяти...');
+    const r = await fetch('/api/memory/reindex', { method: 'POST' });
+    const d = await r.json();
+    toast(`Готово: переиндексировано ${d.reindexed || 0} записей (${d.dim || 128}d)`);
+    refreshEmbedder();
+  } catch(e) { toast('Ошибка переиндексации'); }
+}
 </script>
 </body>
 </html>

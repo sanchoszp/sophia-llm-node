@@ -157,6 +157,33 @@ pub async fn chat_local_messages(
     temperature: f32,
     timeout_secs: u64,
 ) -> Result<String, String> {
+    chat_local_messages_with_format(
+        state,
+        priority,
+        session_id,
+        reset_session,
+        messages,
+        max_tokens,
+        temperature,
+        timeout_secs,
+        None,
+    )
+    .await
+}
+
+/// Unified 100% local Gemma chat completion with optional OpenAI `response_format`
+/// (enforced on-device via LiteRT-LM LLGuidance constrained decoding).
+pub async fn chat_local_messages_with_format(
+    state: &Arc<AppState>,
+    priority: LlmPriority,
+    session_id: &str,
+    reset_session: bool,
+    messages: Value,
+    max_tokens: u32,
+    temperature: f32,
+    timeout_secs: u64,
+    response_format: Option<Value>,
+) -> Result<String, String> {
     let now_u = chrono::Utc::now().timestamp();
 
     // Background jobs yield if phone is hot (Thermal Guard) or user is actively chatting (last 15s).
@@ -210,7 +237,7 @@ pub async fn chat_local_messages(
     let (endpoint, api_key, model) = resolve_local_endpoint(state, priority).await;
 
     let is_bg = priority != LlmPriority::Interactive;
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
@@ -222,6 +249,9 @@ pub async fn chat_local_messages(
         "enable_thinking": false,
         "thinking_budget": 0,
     });
+    if let Some(rf) = response_format {
+        body["response_format"] = rf;
+    }
 
     let mut req = state
         .http_lan
@@ -333,6 +363,46 @@ pub async fn chat_local_messages(
 }
 
 /// Convenience helper for single-turn text prompt (system + user) via local Gemma.
+
+/// Guaranteed-JSON single-turn local Gemma call using LiteRT-LM LLGuidance `json_schema`.
+pub async fn chat_local_json_schema(
+    state: &Arc<AppState>,
+    priority: LlmPriority,
+    session_id: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    max_tokens: u32,
+    temperature: f32,
+    timeout_secs: u64,
+    schema: Value,
+) -> Result<String, String> {
+    let mut msgs = Vec::new();
+    if !system_prompt.trim().is_empty() {
+        msgs.push(json!({ "role": "system", "content": system_prompt.trim() }));
+    }
+    msgs.push(json!({ "role": "user", "content": user_prompt.trim() }));
+    let rf = json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "structured_output",
+            "strict": true,
+            "schema": schema
+        }
+    });
+    chat_local_messages_with_format(
+        state,
+        priority,
+        session_id,
+        true,
+        Value::Array(msgs),
+        max_tokens,
+        temperature,
+        timeout_secs,
+        Some(rf),
+    )
+    .await
+}
+
 pub async fn chat_local_text(
     state: &Arc<AppState>,
     priority: LlmPriority,

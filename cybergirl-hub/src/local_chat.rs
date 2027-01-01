@@ -458,47 +458,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         });
     }
 
-    // Command: /fix <правильный ответ> -> LoRA Flywheel DPO+SFT capture
-    if !has_img && !has_doc && (raw_trimmed == "/fix" || raw_trimmed.starts_with("/fix ")) {
-        let chosen = raw_trimmed.strip_prefix("/fix").unwrap_or("").trim();
-        let reply = if chosen.is_empty() {
-            "Использование: `/fix <как надо было ответить>` — сохранит пару (контекст, прошлый ответ → правильный ответ) в датасет для дообучения LoRA.".to_string()
-        } else {
-            let recent = store.messages.clone();
-            let mut ctx_turns = Vec::new();
-            let mut last_assistant = String::new();
-            for m in recent.iter().rev() {
-                if m.id == user_msg.id { continue; }
-                if last_assistant.is_empty() && m.role == "assistant" {
-                    last_assistant = m.text.clone();
-                    continue;
-                }
-                if ctx_turns.len() < 4 {
-                    ctx_turns.push(crate::lora_flywheel::ChatTurn {
-                        role: m.role.clone(),
-                        content: m.text.clone(),
-                    });
-                }
-            }
-            ctx_turns.reverse();
-            match crate::lora_flywheel::record_fix(&cfg.system_prompt, &ctx_turns, &last_assistant, chosen, "local_chat") {
-                Ok(v) => format!(
-                    "✅ Правка сохранена в LoRA-датасет (ID `{}`).
-• SFT-примеров: {}
-• DPO/Regression-кейсов: {}
-Экспорт: `/api/lora/export?format=sft` и `format=dpo`",
-                    v["id"].as_str().unwrap_or(""),
-                    v["stats"]["sft_count"].as_u64().unwrap_or(0),
-                    v["stats"]["dpo_count"].as_u64().unwrap_or(0),
-                ),
-                Err(e) => format!("⚠️ Не удалось сохранить правку: {}", e),
-            }
-        };
-        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
-        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
-    }
-
-    // Command: /lora -> LoRA Flywheel stats
+    // Command: /wiki -> Offline Wikipedia
     if !has_img && !has_doc && (raw_trimmed == "/wiki" || raw_trimmed.starts_with("/wiki ")) {
         let q = raw_trimmed.strip_prefix("/wiki").unwrap_or("").trim();
         let reply = if q.is_empty() {
@@ -546,24 +506,6 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
             "user_message": user_msg,
             "assistant_message": assistant_msg,
         });
-    }
-
-    if !has_img && !has_doc && raw_trimmed.eq_ignore_ascii_case("/lora") {
-        let st = crate::lora_flywheel::stats_json();
-        let reply = format!(
-            "🧬 LoRA Flywheel (авто-датасет Софии):
-• SFT-примеров (messages): {}
-• DPO / Regression кейсов (/fix): {}
-• Экспорт SFT: GET /api/lora/export?format=sft
-• Экспорт DPO: GET /api/lora/export?format=dpo
-• Проверка новой модели: POST /api/lora/eval
-
-Чтобы зафиксировать правку после любого ответа: `/fix <как надо было ответить>`",
-            st["sft_count"].as_u64().unwrap_or(0),
-            st["dpo_count"].as_u64().unwrap_or(0),
-        );
-        let assistant_msg = store.push_message("assistant", reply, None, None, Some(user_msg.id), None, false, "local");
-        return json!({ "ok": true, "user_message": user_msg, "assistant_message": assistant_msg });
     }
 
     // Command: /tools -> list custom sandbox tools
@@ -939,14 +881,6 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
                 "local_chat",
             )
             .await;
-            if !has_img && !has_doc && !raw_trimmed.starts_with('/') && reply_text.chars().count() >= 16 {
-                let _ = crate::lora_flywheel::record_sft_success(
-                    &base_prompt,
-                    raw_trimmed,
-                    &reply_text,
-                    "local_chat",
-                );
-            }
             {
                 let mut hist = state.chat_history.write().await;
                 hist.add_turn("assistant", reply_text.clone());
@@ -1020,7 +954,8 @@ async fn call_local_llm(
         "stream": false,
         "enable_thinking": false,
         "thinking_budget": 0,
-        "session_id": "local_chat"
+        "session_id": "local_chat",
+        "system_cache_key": crate::config::static_system_cache_key(cfg)
     });
     cfg.apply_gallery_params(&mut body, false);
 

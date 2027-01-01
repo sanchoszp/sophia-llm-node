@@ -98,6 +98,15 @@ impl MemoryDb {
                  VALUES (new.id, new.entity, new.content, new.tags);
              END;",
         );
+        // Safe idempotent v2.10.0 MemMe-style semantic vector + expiry/supersede columns
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN embedding BLOB", []);
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN valid_until INTEGER NOT NULL DEFAULT 0", []);
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER NOT NULL DEFAULT 0", []);
+        // Safe idempotent v2.11.0 quantized int8 + 64-bit SimHash binary vector index columns
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN vec_i8 BLOB", []);
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN vec_bits INTEGER NOT NULL DEFAULT 0", []);
+        let _ = c.execute("ALTER TABLE memories ADD COLUMN vec_dim INTEGER NOT NULL DEFAULT 0", []);
+        let _ = c.execute("CREATE INDEX IF NOT EXISTS idx_memories_vec_dim ON memories(vec_dim, archived)", []);
     }
 
     /// One-time idempotent import of legacy memory.json, episodes.json, diary.json, sleep_memrl.json.
@@ -221,16 +230,23 @@ impl MemoryDb {
 
         let Ok(c) = self.conn.lock() else { return -1 };
 
-        // 1. Exact entity match within same kind
+        let emb_text = format!("{} {} {}", clean_entity, clean_content, clean_tags);
+        let emb_vec = compute_best_vec(&emb_text, false);
+        let emb_blob = pack_vec_le(&emb_vec);
+        let vec_i8 = quantize_i8(&emb_vec);
+        let vec_bits = simhash64(&emb_vec);
+        let vec_dim = emb_vec.len() as i64;
+
+        // 1. Exact entity match within same kind -> update in place with fresh embedding
         if !clean_entity.is_empty() {
             if let Ok(existing_id) = c.query_row(
-                "SELECT id FROM memories WHERE kind = ?1 AND lower(entity) = ?2 AND archived = 0 LIMIT 1",
+                "SELECT id FROM memories WHERE kind = ?1 AND lower(entity) = ?2 AND archived = 0 AND superseded_by = 0 LIMIT 1",
                 params![kind, clean_entity],
                 |r| r.get::<_, i64>(0),
             ) {
                 let _ = c.execute(
-                    "UPDATE memories SET content = ?1, tags = ?2, importance = max(importance, ?3), updated_at = ?4, source = ?5 WHERE id = ?6",
-                    params![clean_content, clean_tags, importance, now, source, existing_id],
+                    "UPDATE memories SET content = ?1, tags = ?2, importance = max(importance, ?3), updated_at = ?4, source = ?5, embedding = ?6, vec_i8 = ?7, vec_bits = ?8, vec_dim = ?9 WHERE id = ?10",
+                    params![clean_content, clean_tags, importance, now, source, emb_blob, vec_i8, vec_bits, vec_dim, existing_id],
                 );
                 return existing_id;
             }
@@ -239,7 +255,7 @@ impl MemoryDb {
         // 2. Semantic trigram dedup against recent 80 entries of the same kind
         let new_tri = char_trigrams(&clean_content);
         if let Ok(mut stmt) = c.prepare(
-            "SELECT id, content FROM memories WHERE kind = ?1 AND archived = 0 ORDER BY updated_at DESC LIMIT 80",
+            "SELECT id, content FROM memories WHERE kind = ?1 AND archived = 0 AND superseded_by = 0 ORDER BY updated_at DESC LIMIT 80",
         ) {
             if let Ok(rows) = stmt.query_map(params![kind], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
@@ -248,8 +264,8 @@ impl MemoryDb {
                     let sim = trigram_cosine(&new_tri, &char_trigrams(&row.1));
                     if sim >= 0.72 {
                         let _ = c.execute(
-                            "UPDATE memories SET content = ?1, updated_at = ?2, importance = max(importance, ?3) WHERE id = ?4",
-                            params![clean_content, now, importance, row.0],
+                            "UPDATE memories SET content = ?1, updated_at = ?2, importance = max(importance, ?3), embedding = ?4, vec_i8 = ?5, vec_bits = ?6, vec_dim = ?7 WHERE id = ?8",
+                            params![clean_content, now, importance, emb_blob, vec_i8, vec_bits, vec_dim, row.0],
                         );
                         return row.0;
                     }
@@ -257,13 +273,67 @@ impl MemoryDb {
             }
         }
 
-        // 3. Insert new row
+        // 3. Insert new row with semantic embedding
         let _ = c.execute(
-            "INSERT INTO memories(kind, entity, content, tags, importance, q_value, created_at, updated_at, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0.5, ?6, ?6, ?7)",
-            params![kind, clean_entity, clean_content, clean_tags, importance.clamp(0.1, 1.0), now, source],
+            "INSERT INTO memories(kind, entity, content, tags, importance, q_value, created_at, updated_at, source, embedding, vec_i8, vec_bits, vec_dim)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0.5, ?6, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![kind, clean_entity, clean_content, clean_tags, importance.clamp(0.1, 1.0), now, source, emb_blob, vec_i8, vec_bits, vec_dim],
         );
         c.last_insert_rowid()
+    }
+
+    /// Sets an expiry timestamp (Unix secs) on a memory row so stale temporary facts auto-expire.
+    pub fn set_valid_until(&self, id: i64, valid_until_unix: i64) {
+        let Ok(c) = self.conn.lock() else { return };
+        let _ = c.execute(
+            "UPDATE memories SET valid_until = ?1 WHERE id = ?2",
+            params![valid_until_unix, id],
+        );
+    }
+
+    /// Re-indexes all active memories with the currently active embedder (384d ONNX neural or 128d built-in)
+    /// into int8 quantized blobs + 64-bit SimHash signatures.
+    pub fn reindex_all_embeddings(&self) -> Value {
+        let rows: Vec<(i64, String, String, String)> = {
+            let Ok(c) = self.conn.lock() else { return json!({"ok": false}); };
+            let mut out = Vec::new();
+            if let Ok(mut stmt) = c.prepare("SELECT id, entity, content, tags FROM memories WHERE archived = 0") {
+                if let Ok(iter) = stmt.query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                }) {
+                    for row in iter.flatten() {
+                        out.push(row);
+                    }
+                }
+            }
+            out
+        };
+        let mut updated = 0usize;
+        let dim = crate::embedder_onnx::active_dim() as i64;
+        if let Ok(c) = self.conn.lock() {
+            for (id, entity, content, tags) in rows {
+                let text = format!("{} {} {}", entity, content, tags);
+                let vec = compute_best_vec(&text, false);
+                let blob = pack_vec_le(&vec);
+                let vi8 = quantize_i8(&vec);
+                let bits = simhash64(&vec);
+                let d = vec.len() as i64;
+                if c.execute(
+                    "UPDATE memories SET embedding = ?1, vec_i8 = ?2, vec_bits = ?3, vec_dim = ?4 WHERE id = ?5",
+                    params![blob, vi8, bits, d, id],
+                )
+                .is_ok()
+                {
+                    updated += 1;
+                }
+            }
+        }
+        json!({
+            "ok": true,
+            "reindexed": updated,
+            "dim": dim,
+            "embedder": crate::embedder_onnx::status_json(),
+        })
     }
 
     /// Hybrid retrieval: FTS5 (Russian prefix-stemmed) + character 3-gram cosine + importance + recency.
@@ -280,25 +350,92 @@ impl MemoryDb {
 
         let mut candidates: HashMap<i64, (MemoryRecord, f32)> = HashMap::new();
 
-        // Phase A: FTS5 matches (fast index lookup)
+        let q_vec = compute_best_vec(query, true);
+        let q_i8 = quantize_i8(&q_vec);
+        let q_bits = simhash64(&q_vec);
+        let q_dim = q_vec.len() as i64;
+        let mut cand_emb: HashMap<i64, Option<Vec<u8>>> = HashMap::new();
+        let mut cand_i8: HashMap<i64, Option<Vec<u8>>> = HashMap::new();
+
+        // Phase B0 (v2.11.0): Fast 64-bit SimHash binary prefilter across up to 2,000 active rows
+        if !query.trim().is_empty() {
+            let bits_sql = if kind_filter.is_some() {
+                "SELECT id, vec_bits FROM memories WHERE archived = 0 AND superseded_by = 0 AND (valid_until = 0 OR valid_until > ?2) AND vec_dim = ?3 AND kind = ?1 LIMIT 2000"
+            } else {
+                "SELECT id, vec_bits FROM memories WHERE archived = 0 AND superseded_by = 0 AND (valid_until = 0 OR valid_until > ?1) AND vec_dim = ?2 LIMIT 2000"
+            };
+            let mut coarse: Vec<(i64, u32)> = Vec::new();
+            if let Ok(mut stmt) = c.prepare(bits_sql) {
+                let bits_map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64)> {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                };
+                let rows_res = if let Some(kf) = kind_filter {
+                    stmt.query_map(params![kf, now, q_dim], bits_map)
+                } else {
+                    stmt.query_map(params![now, q_dim], bits_map)
+                };
+                if let Ok(rows) = rows_res {
+                    for (id, bits) in rows.flatten() {
+                        let dist = ((bits ^ q_bits) as u64).count_ones();
+                        coarse.push((id, dist));
+                    }
+                }
+            }
+            if !coarse.is_empty() {
+                coarse.sort_by_key(|x| x.1);
+                coarse.truncate(64);
+                for (cid, _) in coarse {
+                    if let Ok((rec, emb, vi8)) = c.query_row(
+                        "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source, embedding, vec_i8 FROM memories WHERE id = ?1",
+                        params![cid],
+                        |r| {
+                            Ok((
+                                MemoryRecord {
+                                    id: r.get(0)?,
+                                    kind: r.get(1)?,
+                                    entity: r.get(2)?,
+                                    content: r.get(3)?,
+                                    tags: r.get(4)?,
+                                    importance: r.get(5)?,
+                                    q_value: r.get(6)?,
+                                    created_at: r.get(7)?,
+                                    updated_at: r.get(8)?,
+                                    access_count: r.get(9)?,
+                                    source: r.get(10)?,
+                                    score: 0.0,
+                                },
+                                r.get::<_, Option<Vec<u8>>>(11).unwrap_or(None),
+                                r.get::<_, Option<Vec<u8>>>(12).unwrap_or(None),
+                            ))
+                        },
+                    ) {
+                        cand_emb.entry(rec.id).or_insert(emb);
+                        cand_i8.entry(rec.id).or_insert(vi8);
+                        candidates.entry(rec.id).or_insert((rec, 0.0));
+                    }
+                }
+            }
+        }
+
+        // Phase A: FTS5 matches (fast index lookup, skipping superseded & expired rows)
         if !fts_q.is_empty() {
             let sql = if kind_filter.is_some() {
-                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts)
+                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts), m.embedding
                  FROM memories_fts f
                  JOIN memories m ON m.id = f.rowid
-                 WHERE memories_fts MATCH ?1 AND m.archived = 0 AND m.kind = ?2
+                 WHERE memories_fts MATCH ?1 AND m.archived = 0 AND m.superseded_by = 0 AND (m.valid_until = 0 OR m.valid_until > ?3) AND m.kind = ?2
                  ORDER BY bm25(memories_fts) ASC
                  LIMIT 40"
             } else {
-                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts)
+                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts), m.embedding
                  FROM memories_fts f
                  JOIN memories m ON m.id = f.rowid
-                 WHERE memories_fts MATCH ?1 AND m.archived = 0
+                 WHERE memories_fts MATCH ?1 AND m.archived = 0 AND m.superseded_by = 0 AND (m.valid_until = 0 OR m.valid_until > ?2)
                  ORDER BY bm25(memories_fts) ASC
                  LIMIT 40"
             };
             if let Ok(mut stmt) = c.prepare(sql) {
-                let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(MemoryRecord, f64)> {
+                let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(MemoryRecord, f64, Option<Vec<u8>>)> {
                     Ok((
                         MemoryRecord {
                             id: r.get(0)?,
@@ -315,61 +452,68 @@ impl MemoryDb {
                             score: 0.0,
                         },
                         r.get::<_, f64>(11).unwrap_or(0.0),
+                        r.get::<_, Option<Vec<u8>>>(12).unwrap_or(None),
                     ))
                 };
                 let rows_res = if let Some(kf) = kind_filter {
-                    stmt.query_map(params![fts_q, kf], mapper)
+                    stmt.query_map(params![fts_q, kf, now], mapper)
                 } else {
-                    stmt.query_map(params![fts_q], mapper)
+                    stmt.query_map(params![fts_q, now], mapper)
                 };
                 if let Ok(rows) = rows_res {
-                    for (rec, bm25) in rows.flatten() {
-                        // In SQLite FTS5, more negative bm25 is a better match
+                    for (rec, bm25, emb) in rows.flatten() {
                         let fts_norm = ((-bm25 as f32).max(0.0) / 10.0).min(1.0);
+                        cand_emb.insert(rec.id, emb);
                         candidates.insert(rec.id, (rec, fts_norm.max(0.25)));
                     }
                 }
             }
         }
 
-        // Phase B: Top recent/important rows (so fuzzy Russian morphology or empty queries still work)
+        // Phase B: Top recent/important rows for semantic vector & fuzzy associative recall
         let recent_sql = if kind_filter.is_some() {
-            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
-             FROM memories WHERE archived = 0 AND kind = ?1 ORDER BY importance DESC, updated_at DESC LIMIT 80"
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source, embedding
+             FROM memories WHERE archived = 0 AND superseded_by = 0 AND (valid_until = 0 OR valid_until > ?2) AND kind = ?1
+             ORDER BY importance DESC, updated_at DESC LIMIT 120"
         } else {
-            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
-             FROM memories WHERE archived = 0 ORDER BY importance DESC, updated_at DESC LIMIT 100"
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source, embedding
+             FROM memories WHERE archived = 0 AND superseded_by = 0 AND (valid_until = 0 OR valid_until > ?1)
+             ORDER BY importance DESC, updated_at DESC LIMIT 160"
         };
         if let Ok(mut stmt) = c.prepare(recent_sql) {
-            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryRecord> {
-                Ok(MemoryRecord {
-                    id: r.get(0)?,
-                    kind: r.get(1)?,
-                    entity: r.get(2)?,
-                    content: r.get(3)?,
-                    tags: r.get(4)?,
-                    importance: r.get(5)?,
-                    q_value: r.get(6)?,
-                    created_at: r.get(7)?,
-                    updated_at: r.get(8)?,
-                    access_count: r.get(9)?,
-                    source: r.get(10)?,
-                    score: 0.0,
-                })
+            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(MemoryRecord, Option<Vec<u8>>)> {
+                Ok((
+                    MemoryRecord {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        entity: r.get(2)?,
+                        content: r.get(3)?,
+                        tags: r.get(4)?,
+                        importance: r.get(5)?,
+                        q_value: r.get(6)?,
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
+                        access_count: r.get(9)?,
+                        source: r.get(10)?,
+                        score: 0.0,
+                    },
+                    r.get::<_, Option<Vec<u8>>>(11).unwrap_or(None),
+                ))
             };
             let rows_res = if let Some(kf) = kind_filter {
-                stmt.query_map(params![kf], mapper)
+                stmt.query_map(params![kf, now], mapper)
             } else {
-                stmt.query_map([], mapper)
+                stmt.query_map(params![now], mapper)
             };
             if let Ok(rows) = rows_res {
-                for rec in rows.flatten() {
+                for (rec, emb) in rows.flatten() {
+                    cand_emb.entry(rec.id).or_insert(emb);
                     candidates.entry(rec.id).or_insert((rec, 0.0));
                 }
             }
         }
 
-        // Phase C: Hybrid scoring
+        // Phase C: Hybrid RRF-inspired scoring (FTS5 + Dense Semantic Vector + Trigram + Importance + Recency)
         let mut scored: Vec<MemoryRecord> = candidates
             .into_values()
             .map(|(mut rec, fts_norm)| {
@@ -379,9 +523,30 @@ impl MemoryDb {
                 } else {
                     trigram_cosine(&q_tri, &char_trigrams(&text_for_tri))
                 };
+                let vec_sim = if query.trim().is_empty() {
+                    0.0
+                } else if let Some(Some(vi8)) = cand_i8.get(&rec.id) {
+                    if vi8.len() == q_i8.len() {
+                        dot_i8_sim(&q_i8, vi8).max(0.0)
+                    } else {
+                        vec_cosine(&q_vec, &compute_best_vec(&text_for_tri, false)).max(0.0)
+                    }
+                } else {
+                    let doc_vec = cand_emb
+                        .get(&rec.id)
+                        .and_then(|o| o.as_deref())
+                        .and_then(unpack_vec_le)
+                        .filter(|v| v.len() == q_vec.len())
+                        .unwrap_or_else(|| compute_best_vec(&text_for_tri, false));
+                    vec_cosine(&q_vec, &doc_vec).max(0.0)
+                };
                 let age_days = ((now - rec.updated_at).max(0) as f32) / 86400.0;
                 let recency = 1.0 / (1.0 + age_days / 14.0);
-                rec.score = 0.45 * fts_norm + 0.35 * tri_sim + 0.12 * rec.importance + 0.08 * recency;
+                rec.score = 0.34 * fts_norm
+                    + 0.32 * vec_sim
+                    + 0.20 * tri_sim
+                    + 0.08 * rec.importance
+                    + 0.06 * recency;
                 rec
             })
             .collect();
@@ -829,6 +994,117 @@ fn char_trigrams(text: &str) -> HashSet<String> {
     set
 }
 
+const SEM_DIM: usize = 128;
+
+/// 24 Russian/Ukrainian/English semantic concept clusters so associative queries
+/// (e.g. "резервное питание и свет" <-> "аккумулятор LiFePO4 и инвертор") match with zero exact word overlap.
+const CONCEPT_CLUSTERS: &[&[&str]] = &[
+    &["свет", "блекаут", "отключен", "питан", "резервн", "инвертор", "lifepo", "акб", "аккумулятор", "батаре", "солнеч", "генератор", "зарядк", "электрич", "график", "зоэ", "дтэк"],
+    &["интернет", "сеть", "оптик", "роутер", "megalan", "мегалан", "nodeny", "userside", "юзерсайд", "абонент", "кабел", "ону", "onu", "пинг", "вайфай", "wifi", "сервер"],
+    &["дрон", "fpv", "фпв", "шахед", "бпла", "каб", "молн", "тревог", "пво", "ппо", "небо", "сирен", "отбой", "ракет", "баллист", "sdr", "plutosdr", "антенн", "частот"],
+    &["3d", "принтер", "печат", "openscad", "stl", "petg", "pla", "корпус", "пластик", "модел", "сопло", "стол"],
+    &["esp32", "прошивк", "плат", "пайк", "пая", "камер", "ov02c10", "lvgl", "экран", "диспле", "датчик", "микроконтрол", "железк"],
+    &["устал", "сон", "спат", "выгорел", "болит", "голов", "спин", "здоров", "отдохн", "давлен", "простуд", "таблетк"],
+    &["кофе", "капучин", "латте", "чай", "еда", "ужин", "завтрак", "обед", "кухн", "готов", "пицц", "вкусн"],
+    &["музык", "трек", "плейлист", "песн", "наушник", "синтвейв", "лоу-фай", "звук", "колонк", "радио"],
+    &["код", "rust", "раст", "kotlin", "котлин", "android", "андроид", "github", "гитхаб", "баг", "компил", "скрипт", "python", "apk"],
+    &["телефон", "samsung", "самсунг", "s25", "oneplus", "процессор", "snapdragon", "npu", "gpu", "gemma", "гемма", "нейросет", "модел"],
+    &["погод", "дожд", "снег", "мороз", "ветер", "тепло", "холод", "жар", "туман", "солнц"],
+    &["машин", "авто", "дорог", "поездк", "рул", "бензин", "гараж", "колес", "запорож"],
+    &["колледж", "учеб", "экзамен", "курсов", "диплом", "горн", "электромех", "автоматиз", "конспект"],
+    &["дом", "квартир", "комнат", "уют", "ламп", "tuya", "туя", "умный дом", "розетк", "подсветк"],
+    &["настроен", "весел", "смех", "груст", "бесит", "рад", "любл", "обним", "скуча", "тепл"],
+    &["фильм", "кино", "сериал", "игр", "youtube", "ютуб", "видео", "стрим", "книг"],
+    &["работ", "заявк", "клиент", "коллег", "начальник", "смен", "дежур", "офис", "задач"],
+    &["деньг", "бюджет", "куп", "цен", "магазин", "заказ", "доставк", "посылк", "нов почт"],
+    &["утр", "вечер", "ноч", "завтра", "выходн", "план", "напомн", "встреч"],
+    &["кот", "собак", "питом", "животн"],
+    &["фото", "селфи", "картинк", "скин", "милен", "софи", "внешност"],
+    &["голос", "микрофон", "озвучк", "tts", "stt", "supertonic", "gigaam", "ударен"],
+    &["память", "sqlite", "бэкап", "архив", "синхрон", "дневник", "сны"],
+    &["безопасн", "парол", "токен", "ключ", "vpn", "прокси", "ssh"],
+];
+
+fn fnv1a_32(s: &str) -> u32 {
+    let mut h: u32 = 2166136261;
+    for b in s.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    h
+}
+
+pub fn compute_semantic_vec(text: &str) -> Vec<f32> {
+    let low = text.to_lowercase();
+    let mut vec = vec![0.0_f32; SEM_DIM];
+
+    // 0..24: Curated semantic concept clusters (high weight for true associative recall)
+    for (ci, kws) in CONCEPT_CLUSTERS.iter().enumerate() {
+        let mut hits = 0.0_f32;
+        for kw in *kws {
+            if low.contains(kw) {
+                hits += 1.0;
+            }
+        }
+        if hits > 0.0 {
+            vec[ci] = (1.0 + hits.ln()) * 2.2;
+        }
+    }
+
+    // 24..128: Hashed Russian-stemmed tokens + character 3-grams for open vocabulary
+    let bucket_count = SEM_DIM - 24;
+    for raw in low.split(|c: char| !c.is_alphanumeric()) {
+        if raw.chars().count() < 3 {
+            continue;
+        }
+        let stem = ru_stem_prefix(raw);
+        let h = fnv1a_32(&stem);
+        let idx = 24 + (h as usize % bucket_count);
+        let sign = if (h & 1) == 0 { 1.0 } else { -1.0 };
+        vec[idx] += sign * 1.0;
+    }
+    for tri in char_trigrams(&low) {
+        let h = fnv1a_32(&tri);
+        let idx = 24 + (h as usize % bucket_count);
+        let sign = if (h & 2) == 0 { 1.0 } else { -1.0 };
+        vec[idx] += sign * 0.25;
+    }
+
+    let norm = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 1e-6 {
+        for x in &mut vec {
+            *x /= norm;
+        }
+    }
+    vec
+}
+
+fn pack_vec_le(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn unpack_vec_le(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() != SEM_DIM * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(SEM_DIM);
+    for ch in bytes.chunks_exact(4) {
+        out.push(f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]));
+    }
+    Some(out)
+}
+
+fn vec_cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>()
+}
+
 fn trigram_cosine(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -872,16 +1148,29 @@ pub async fn run_sleep_consolidation(
     } else {
         crate::llm_router::LlmPriority::Background
     };
-    let raw = crate::llm_router::chat_local_text(
+    let sc_schema = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "entity": { "type": "string" },
+                "content": { "type": "string" },
+                "importance": { "type": "number" }
+            },
+            "required": ["entity", "content", "importance"],
+            "additionalProperties": false
+        }
+    });
+    let raw = crate::llm_router::chat_local_json_schema(
         state,
         prio,
         "sleep_consolidation",
-        true,
         "Ты — модуль ночной консолидации памяти Софии. Отвечай строго валидным JSON-массивом без пояснений.",
         &prompt,
         280,
         0.15,
         60,
+        sc_schema,
     )
     .await?;
 
@@ -929,6 +1218,56 @@ pub async fn run_sleep_consolidation(
         archived, created
     );
     Ok((archived, created))
+}
+
+
+pub fn compute_best_vec(text: &str, is_query: bool) -> Vec<f32> {
+    if let Some(v) = crate::embedder_onnx::embed_text(text, is_query) {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    compute_semantic_vec(text)
+}
+
+/// Scalar int8 quantization of an L2-normalized vector (4x smaller than f32).
+pub fn quantize_i8(v: &[f32]) -> Vec<u8> {
+    v.iter()
+        .map(|&x| (x.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8)
+        .collect()
+}
+
+/// Fast cosine similarity on L2-normalized int8-quantized vectors.
+pub fn dot_i8_sim(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot: i32 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += (x as i8 as i32) * (y as i8 as i32);
+    }
+    (dot as f32) / (127.0 * 127.0)
+}
+
+/// 64-bit locality-sensitive SimHash signature for sub-millisecond Hamming prefiltering.
+pub fn simhash64(v: &[f32]) -> i64 {
+    let mut bits: u64 = 0;
+    for b in 0..64u64 {
+        let mut acc = 0.0_f32;
+        let mut h = 0x9e3779b97f4a7c15u64 ^ (b.wrapping_mul(0xbf58476d1ce4e5b9));
+        for &val in v {
+            h = h.wrapping_mul(0x94d049bb133111eb) ^ (h >> 31);
+            if (h & 1) == 0 {
+                acc += val;
+            } else {
+                acc -= val;
+            }
+        }
+        if acc >= 0.0 {
+            bits |= 1u64 << b;
+        }
+    }
+    bits as i64
 }
 
 #[cfg(test)]
@@ -1015,5 +1354,48 @@ mod tests {
         let lore_hits = db.search_hybrid("помнишь кота и роутер", 2, Some("lore"));
         assert!(!lore_hits.is_empty());
         assert!(lore_hits[0].content.contains("роутера"));
+    }
+
+    #[test]
+    fn semantic_vector_recalls_zero_word_overlap_and_filters_expired() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().expect("in-memory sqlite")),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        db.upsert_memory("fact", "power", "Саша купил аккумулятор LiFePO4 и гибридный инвертор", "diy", 0.9, "test");
+        db.upsert_memory("fact", "coffee", "Саша любит крепкий капучино утром", "warm", 0.9, "test");
+        let exp_id = db.upsert_memory("fact", "temp", "Временное отключение света сегодня в 14:00", "temp", 0.95, "test");
+        db.set_valid_until(exp_id, 1); // expired in the past
+
+        // Zero overlapping words with "аккумулятор LiFePO4 и гибридный инвертор"!
+        let hits = db.search_hybrid("как там дела с резервным питанием и блекаутом?", 3, Some("fact"));
+        assert!(!hits.is_empty());
+        assert!(hits[0].content.contains("LiFePO4"), "expected semantic match first, got: {:?}", hits[0].content);
+        assert!(hits.iter().all(|h| h.id != exp_id), "expired fact must be filtered out");
+    }
+
+    #[test]
+    fn quantized_int8_and_simhash64_preserve_vector_order() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().unwrap()),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        db.upsert_memory("fact", "drone", "Собираю квадрокоптер на полетнике SpeedyBee и ELRS", "fpv", 0.9, "test");
+        db.upsert_memory("fact", "coffee", "Люблю крепкий эспрессо утром без сахара", "food", 0.9, "test");
+        let re = db.reindex_all_embeddings();
+        assert_eq!(re["ok"], true);
+        assert_eq!(re["reindexed"], 2);
+        let hits = db.search_hybrid("дрон и радиоуправление", 2, Some("fact"));
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].entity, "drone");
+
+        let v1 = compute_semantic_vec("дрон fpv elrs");
+        let v2 = compute_semantic_vec("квадрокоптер fpv");
+        let v3 = compute_semantic_vec("эспрессо кофе завтрак");
+        let s12 = dot_i8_sim(&quantize_i8(&v1), &quantize_i8(&v2));
+        let s13 = dot_i8_sim(&quantize_i8(&v1), &quantize_i8(&v3));
+        assert!(s12 > s13, "expected s12 ({}) > s13 ({})", s12, s13);
     }
 }

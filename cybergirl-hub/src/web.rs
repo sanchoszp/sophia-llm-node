@@ -78,10 +78,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/bg_llm/health", get(api_bg_llm_health))
         .route("/api/silero/health", get(api_silero_health))
         .route("/api/supertonic/health", get(api_supertonic_health))
-        .route("/api/lora/stats", get(api_lora_stats))
-        .route("/api/lora/export", get(api_lora_export))
-        .route("/api/lora/fix", post(api_lora_fix))
-        .route("/api/lora/eval", post(api_lora_eval))
+        .route("/api/voice_guard/status", get(api_voice_guard_status))
+        .route("/api/voice_guard/enroll", post(api_voice_guard_enroll))
+        .route("/api/voice_guard/reset", post(api_voice_guard_reset))
+        .route("/api/memory/embedder/status", get(api_memory_embedder_status))
+        .route("/api/memory/reindex", post(api_memory_reindex))
         .route("/api/tools/custom", get(api_custom_tools_list))
         .route("/api/tools/custom/test", post(api_custom_tools_test))
         .route("/api/tools/custom/save", post(api_custom_tools_save))
@@ -2459,83 +2460,49 @@ async fn api_local_chat_tts(
 }
 
 
-// ===== v2.7.0: LoRA Flywheel & Dynamic Custom Tools API =====
+// ===== v2.10.0: On-Device VoiceGuard & Dynamic Custom Tools API =====
 
-async fn api_lora_stats() -> Json<Value> {
-    Json(crate::lora_flywheel::stats_json())
+async fn api_voice_guard_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let cfg = state.config.read().await;
+    Json(crate::voice_guard::status_json(
+        cfg.speaker_guard_enabled,
+        cfg.speaker_guard_threshold,
+    ))
 }
 
-#[derive(Deserialize)]
-struct LoraExportQuery {
-    #[serde(default = "default_sft_fmt")]
-    format: String,
-}
-fn default_sft_fmt() -> String { "sft".to_string() }
-
-async fn api_lora_export(axum::extract::Query(q): axum::extract::Query<LoraExportQuery>) -> impl IntoResponse {
-    let fmt = if q.format.eq_ignore_ascii_case("dpo") { "dpo" } else { "sft" };
-    match crate::lora_flywheel::export_jsonl(fmt) {
-        Ok(data) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    if fmt == "dpo" {
-                        r#"attachment; filename="sophia_dpo.jsonl""#
-                    } else {
-                        r#"attachment; filename="sophia_sft.jsonl""#
-                    },
-                ),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
+async fn api_voice_guard_enroll(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::voice_guard::arm_next_utterance_enroll();
+    let cfg = state.config.read().await;
+    let mut st = crate::voice_guard::status_json(
+        cfg.speaker_guard_enabled,
+        cfg.speaker_guard_threshold,
+    );
+    st["ok"] = json!(true);
+    st["message"] = json!("Скажи любую фразу Софии — следующая голосовая реплика запишет твой отпечаток голоса.");
+    Json(st)
 }
 
-#[derive(Deserialize)]
-struct LoraFixReq {
-    chosen: String,
-    #[serde(default)]
-    rejected: String,
-    #[serde(default)]
-    prompt: String,
+async fn api_voice_guard_reset(State(state): State<Arc<AppState>>) -> Json<Value> {
+    crate::voice_guard::reset_owner_voiceprint();
+    let cfg = state.config.read().await;
+    let mut st = crate::voice_guard::status_json(
+        cfg.speaker_guard_enabled,
+        cfg.speaker_guard_threshold,
+    );
+    st["ok"] = json!(true);
+    Json(st)
 }
 
-async fn api_lora_fix(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<LoraFixReq>,
-) -> Json<Value> {
-    let sys_prompt = state.config.read().await.system_prompt.clone();
-    let ctx = if req.prompt.trim().is_empty() {
-        Vec::new()
-    } else {
-        vec![crate::lora_flywheel::ChatTurn {
-            role: "user".to_string(),
-            content: req.prompt,
-        }]
-    };
-    match crate::lora_flywheel::record_fix(&sys_prompt, &ctx, &req.rejected, &req.chosen, "api") {
-        Ok(v) => Json(v),
-        Err(e) => Json(json!({ "ok": false, "error": e })),
-    }
+async fn api_memory_embedder_status() -> Json<Value> {
+    Json(crate::embedder_onnx::status_json())
 }
 
-#[derive(Deserialize)]
-struct LoraEvalReq {
-    #[serde(default = "default_eval_limit")]
-    limit: usize,
-}
-fn default_eval_limit() -> usize { 10 }
-
-async fn api_lora_eval(
-    State(state): State<Arc<AppState>>,
-    body: Option<Json<LoraEvalReq>>,
-) -> Json<Value> {
-    let limit = body.map(|b| b.limit).unwrap_or(10);
-    Json(crate::lora_flywheel::run_regression_eval(state, limit).await)
+async fn api_memory_reindex(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || st.memory_db.reindex_all_embeddings())
+        .await
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+    Json(res)
 }
 
 async fn api_custom_tools_list() -> Json<Value> {

@@ -539,6 +539,7 @@ async fn stream_gallery_completion(
     let gallery_api_key = {
         let cfg_r = state.config.read().await;
         cfg_r.apply_gallery_params(&mut payload, true);
+        payload["system_cache_key"] = json!(crate::config::static_system_cache_key(&cfg_r));
         cfg_r.gallery_llm_api_key.clone()
     };
 
@@ -704,11 +705,36 @@ async fn stream_gallery_completion(
     Ok((full_reply.trim().to_string(), streamed_any))
 }
 
+
+/// Wraps raw 16kHz mono s16le PCM bytes into a standard 44-byte RIFF/WAVE container
+/// for Gemma 4 E4B native `input_audio` multimodal understanding.
+pub fn encode_pcm16k_wav(pcm: &[u8]) -> Vec<u8> {
+    let data_len = pcm.len() as u32;
+    let riff_len = 36u32.saturating_add(data_len);
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes());  // PCM format
+    wav.extend_from_slice(&1u16.to_le_bytes());  // mono
+    wav.extend_from_slice(&16000u32.to_le_bytes()); // sample rate
+    wav.extend_from_slice(&32000u32.to_le_bytes()); // byte rate (16000 * 1 * 2)
+    wav.extend_from_slice(&2u16.to_le_bytes());  // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    wav
+}
+
 async fn ask_and_stream_gallery_voice(
     state: &Arc<AppState>,
     cfg: &crate::config::AppConfig,
     turns: &[(String, String)],
     user_text: &str,
+    native_audio_wav: Option<&[u8]>,
     sentence_tx: mpsc::Sender<String>,
 ) -> Result<(String, bool, bool), String> {
     crate::llm_router::mark_interactive_busy(state);
@@ -748,7 +774,19 @@ async fn ask_and_stream_gallery_voice(
             messages.push(json!({ "role": role, "content": content }));
         }
     }
-    messages.push(json!({ "role": "user", "content": user_text }));
+    let use_native_audio = native_audio_wav.map(|w| w.len() > 44).unwrap_or(false);
+    if let Some(wav) = native_audio_wav.filter(|w| w.len() > 44) {
+        let wav_b64 = base64::engine::general_purpose::STANDARD.encode(wav);
+        messages.push(json!({
+            "role": "user",
+            "content": [
+                { "type": "input_audio", "input_audio": { "data": wav_b64, "format": "wav" } },
+                { "type": "text", "text": format!("{} [Живой голос: учитывай интонацию, эмоции и звуки окружения]", user_text) }
+            ]
+        }));
+    } else {
+        messages.push(json!({ "role": "user", "content": user_text }));
+    }
 
     let client = state.http_lan.clone();
 
@@ -759,7 +797,7 @@ async fn ask_and_stream_gallery_voice(
             round,
             messages.len()
         );
-        let (reply, streamed) = stream_gallery_completion(
+        let (reply, streamed) = match stream_gallery_completion(
             &client,
             &url,
             model,
@@ -768,7 +806,27 @@ async fn ask_and_stream_gallery_voice(
             round == 0,
             Some(&sentence_tx),
         )
-        .await?;
+        .await
+        {
+            Ok(ok) => ok,
+            Err(e) if round == 0 && use_native_audio && (e.contains("audioBackend") || e.contains("input_audio")) => {
+                warn!("[Local Voice] Model has no audioBackend, seamlessly retrying text-only: {}", e);
+                if let Some(last) = messages.last_mut() {
+                    *last = json!({ "role": "user", "content": user_text });
+                }
+                stream_gallery_completion(
+                    &client,
+                    &url,
+                    model,
+                    &messages,
+                    state,
+                    true,
+                    Some(&sentence_tx),
+                )
+                .await?
+            }
+            Err(e) => return Err(e),
+        };
 
         if round == 0 && !streamed {
             if let Some((tool_name, args)) = parse_tool_call(&reply) {
@@ -886,6 +944,39 @@ pub async fn run_local_voice_session(
                     if pcm.len() >= 6400 {
                         // >= 0.2s @ 16kHz
                         let cfg_now = state.config.read().await.clone();
+                        // v2.10.0: On-device VoiceGuard (enrollment / speaker verification / acoustic tone)
+                        if crate::voice_guard::take_enroll_armed() {
+                            match crate::voice_guard::enroll_pcm16k(&pcm) {
+                                Ok(vp) => {
+                                    info!("[Local Voice] 🛡 VoiceGuard: enrolled owner voiceprint (samples={})", vp.samples_count);
+                                    state.push_log("system", format!("🛡 VoiceGuard: голос владельца записан (сэмплов: {})", vp.samples_count)).await;
+                                }
+                                Err(e) => {
+                                    warn!("[Local Voice] VoiceGuard enroll failed: {}", e);
+                                    state.push_log("system", format!("⚠️ VoiceGuard: {}", e)).await;
+                                }
+                            }
+                        } else if cfg_now.speaker_guard_enabled {
+                            let chk = crate::voice_guard::verify_speaker_pcm16k(&pcm, cfg_now.speaker_guard_threshold);
+                            if chk.enrolled && !chk.is_owner {
+                                info!(
+                                    "[Local Voice] 🔇 VoiceGuard: отфильтрован чужой/фоновый голос (sim={:.2} < {:.2})",
+                                    chk.similarity, chk.threshold
+                                );
+                                state.push_log(
+                                    "system",
+                                    format!("🔇 VoiceGuard: чужой/фоновый голос (сходство {:.0}%)", chk.similarity * 100.0),
+                                ).await;
+                                state.send_device_json(&json!({ "type": "state", "state": "listening" }));
+                                continue;
+                            }
+                        }
+                        let acoustic = crate::voice_guard::analyze_voice_acoustics_pcm16k(&pcm);
+                        let native_wav = if cfg_now.native_audio_input_enabled && pcm.len() <= 16_000 * 2 * 16 {
+                            Some(encode_pcm16k_wav(&pcm))
+                        } else {
+                            None
+                        };
                         state.send_device_json(&json!({ "type": "state", "state": "thinking" }));
                         match transcribe_utterance(&cfg_now, pcm).await {
                             Ok(user_text) if !user_text.trim().is_empty() => {
@@ -902,6 +993,8 @@ pub async fn run_local_voice_session(
                                     &mut turns,
                                     &mut session_transcript,
                                     &user_text,
+                                    acoustic.tone_tag,
+                                    native_wav.as_deref(),
                                     &mut mic_mute_until,
                                 )
                                 .await;
@@ -973,6 +1066,8 @@ pub async fn run_local_voice_session(
                                 &mut turns,
                                 &mut session_transcript,
                                 &t,
+                                None,
+                                None,
                                 &mut mic_mute_until,
                             )
                             .await;
@@ -1060,6 +1155,8 @@ async fn handle_local_turn(
     turns: &mut Vec<(String, String)>,
     session_transcript: &mut Vec<String>,
     user_text: &str,
+    acoustic_tag: Option<&'static str>,
+    native_audio_wav: Option<&[u8]>,
     mic_mute_until: &mut std::time::Instant,
 ) -> bool {
     let turn_t0 = std::time::Instant::now();
@@ -1152,8 +1249,12 @@ async fn handle_local_turn(
     });
 
     let llm_t0 = std::time::Instant::now();
+    let llm_input = match acoustic_tag {
+        Some(tag) => format!("{} [Акустика голоса: {}]", user_text, tag),
+        None => user_text.to_string(),
+    };
     let (reply, end_session, _streamed) =
-        match ask_and_stream_gallery_voice(state, cfg, turns, user_text, sentence_tx.clone()).await
+        match ask_and_stream_gallery_voice(state, cfg, turns, &llm_input, native_audio_wav, sentence_tx.clone()).await
         {
             Ok(r) => r,
             Err(e) => {
@@ -1203,4 +1304,20 @@ async fn handle_local_turn(
         h.add_turn("assistant", reply.clone());
     }
     end_session
+}
+
+#[cfg(test)]
+mod native_audio_tests {
+    use super::*;
+
+    #[test]
+    fn encode_pcm16k_wav_builds_valid_riff_header() {
+        let pcm = vec![0u8; 3200];
+        let wav = encode_pcm16k_wav(&pcm);
+        assert_eq!(wav.len(), 44 + 3200);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 3200);
+    }
 }

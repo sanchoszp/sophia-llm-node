@@ -231,6 +231,14 @@ pub struct AppConfig {
     pub sandbox_url: String,
     #[serde(default)]
     pub sandbox_token: String,
+    // v2.10.0: On-device VoiceGuard (owner speaker verification)
+    #[serde(default)]
+    pub speaker_guard_enabled: bool,
+    #[serde(default = "default_speaker_guard_threshold")]
+    pub speaker_guard_threshold: f32,
+    // v2.12.0: Native Gemma 4 E4B multimodal audio input (intonation + ambient sound)
+    #[serde(default = "default_true")]
+    pub native_audio_input_enabled: bool,
 }
 
 fn default_bind_addr() -> String { "0.0.0.0:8787".to_string() }
@@ -243,6 +251,7 @@ fn default_voice() -> String { "Aoede".to_string() }
 fn default_tg_reply_mode() -> String { "text".to_string() }
 fn default_thinking_level() -> String { "default".to_string() }
 fn default_true() -> bool { true }
+fn default_speaker_guard_threshold() -> f32 { 0.78 }
 fn default_idle_timeout() -> u64 { 20 }
 fn default_alert_uid() -> String { "564".to_string() } // м. Запоріжжя
 fn default_alert_oblast() -> String { "Запорізька область".to_string() }
@@ -423,6 +432,9 @@ impl Default for AppConfig {
             watch_together_interval_sec: default_watch_together_interval(),
             sandbox_url: default_sandbox_url(),
             sandbox_token: String::new(),
+            speaker_guard_enabled: false,
+            speaker_guard_threshold: default_speaker_guard_threshold(),
+            native_audio_input_enabled: true,
         }
     }
 }
@@ -508,6 +520,24 @@ pub fn data_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+
+/// Stable FNV-1a cache key over static persona config (`system_prompt` + `active_skin`)
+/// so LiteRT-LM `LanApiServer` reuses KV-cache across turns even when per-turn time/mood changes.
+pub fn static_system_cache_key(cfg: &AppConfig) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in cfg.system_prompt.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= 0xff;
+    h = h.wrapping_mul(0x100000001b3);
+    for b in cfg.active_skin.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("sys_{:016x}", h)
 }
 
 impl AppConfig {
@@ -1182,5 +1212,17 @@ Clean answer"),
         let def_gen = build_bg_qwen_payload("default", msgs, 0.6, 300);
         assert_eq!(def_gen["presence_penalty"], 0.0);
         assert_eq!(def_gen["repeat_penalty"], 1.05);
+    }
+
+    #[test]
+    fn test_static_system_cache_key_stable_and_sensitive() {
+        let mut cfg = AppConfig::default();
+        let k1 = static_system_cache_key(&cfg);
+        let k2 = static_system_cache_key(&cfg);
+        assert_eq!(k1, k2);
+        assert!(k1.starts_with("sys_"));
+        cfg.active_skin = "milena".to_string();
+        let k3 = static_system_cache_key(&cfg);
+        assert_ne!(k1, k3);
     }
 }

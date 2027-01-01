@@ -375,16 +375,6 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                         let _ = send_telegram_text(&client, &token, chat_id, &reply).await;
                         continue;
                     }
-                    if trimmed == "/lora" {
-                        let st = crate::lora_flywheel::stats_json();
-                        let reply = format!(
-                            "🧠 LoRA Flywheel:\n• SFT-примеров: {}\n• DPO/Regression-кейсов: {}\n• Экспорт: /api/lora/export?format=sft и format=dpo",
-                            st["sft_count"].as_u64().unwrap_or(0),
-                            st["dpo_count"].as_u64().unwrap_or(0),
-                        );
-                        let _ = send_telegram_text(&client, &token, chat_id, &reply).await;
-                        continue;
-                    }
                     if trimmed == "/tools" {
                         let tools = crate::dynamic_tools::list_tools();
                         let reply = if tools.is_empty() {
@@ -4251,6 +4241,34 @@ async fn call_gallery_local_telegram(
                             match wav_opt {
                                 Ok(wav_bytes) => {
                                     has_media = true;
+                                    let pcm_slice = if wav_bytes.len() > 44 && &wav_bytes[0..4] == b"RIFF" {
+                                        &wav_bytes[44..]
+                                    } else {
+                                        &wav_bytes[..]
+                                    };
+                                    if crate::voice_guard::take_enroll_armed() {
+                                        match crate::voice_guard::enroll_pcm16k(pcm_slice) {
+                                            Ok(vp) => {
+                                                info!("[TG Voice] 🛡 VoiceGuard: enrolled owner voiceprint from Telegram (samples={})", vp.samples_count);
+                                                state.push_log("system", format!("🛡 VoiceGuard: голос владельца записан из Telegram (сэмплов: {})", vp.samples_count)).await;
+                                            }
+                                            Err(e) => {
+                                                warn!("[TG Voice] VoiceGuard enroll failed: {}", e);
+                                            }
+                                        }
+                                    } else if cfg.speaker_guard_enabled {
+                                        let chk = crate::voice_guard::verify_speaker_pcm16k(pcm_slice, cfg.speaker_guard_threshold);
+                                        if chk.enrolled && !chk.is_owner {
+                                            info!("[TG Voice] 🛡 VoiceGuard: non-owner voice detected (sim={:.2})", chk.similarity);
+                                            if !text_joined.is_empty() { text_joined.push(' '); }
+                                            text_joined.push_str(&format!("[VoiceGuard: в голосовом, похоже, говорит не Саша, а другой человек (сходство {:.0}%)]", chk.similarity * 100.0));
+                                        }
+                                    }
+                                    let ac = crate::voice_guard::analyze_voice_acoustics_pcm16k(pcm_slice);
+                                    if let Some(tag) = ac.tone_tag {
+                                        if !text_joined.is_empty() { text_joined.push(' '); }
+                                        text_joined.push_str(&format!("[Акустика голоса: {}]", tag));
+                                    }
                                     let wav_b64 = base64::engine::general_purpose::STANDARD.encode(&wav_bytes);
                                     content_arr.push(json!({
                                         "type": "input_audio",
@@ -4565,6 +4583,7 @@ async fn call_gallery_local_telegram(
                 || (did_repeat_retry && force_reset_session)
                 || (round == 0 && (force_reset_session || has_media || manual_thinking));
             body["session_id"] = json!(dynamic_session_id.clone());
+            body["system_cache_key"] = json!(crate::config::static_system_cache_key(cfg));
             if need_reset {
                 body["reset_session"] = json!(true);
             }

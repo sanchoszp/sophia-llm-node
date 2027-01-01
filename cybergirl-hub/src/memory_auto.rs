@@ -2,7 +2,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tracing::{info, warn};
 
-use crate::llm_router::{chat_local_text, LlmPriority};
+use crate::llm_router::{chat_local_json_schema, LlmPriority};
 use crate::state::AppState;
 
 /// Extracts 0-2 enduring new facts + 1 short diary line from a finished conversation
@@ -42,16 +42,36 @@ pub async fn extract_and_save_memories(state: Arc<AppState>, transcript: Vec<Str
         existing_block, conv_text
     );
 
-    let raw = match chat_local_text(
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "entity": { "type": "string" },
+                        "fact": { "type": "string" }
+                    },
+                    "required": ["entity", "fact"],
+                    "additionalProperties": false
+                }
+            },
+            "diary": { "type": "string" }
+        },
+        "required": ["facts", "diary"],
+        "additionalProperties": false
+    });
+    let raw = match chat_local_json_schema(
         &state,
         LlmPriority::Background,
         "mem_extract",
-        true,
         sys,
         &prompt,
         220,
         0.1,
         25,
+        schema,
     )
     .await
     {

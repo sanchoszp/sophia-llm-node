@@ -29,6 +29,7 @@ import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.ModelInfo
+import com.google.ai.edge.litertlm.ResponseFormat
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.BufferedInputStream
@@ -1252,6 +1253,34 @@ class LanApiServer(
     val error: Throwable?,
   )
 
+  private fun parseResponseFormat(req: JSONObject): ResponseFormat? {
+    val rf = req.optJSONObject("response_format") ?: return null
+    val rtype = rf.optString("type", "").trim().lowercase()
+    return runCatching {
+      when (rtype) {
+        "json_schema" -> {
+          val jsObj = rf.optJSONObject("json_schema")
+          val schemaStr = when {
+            jsObj != null && jsObj.optJSONObject("schema") != null -> jsObj.getJSONObject("schema").toString()
+            jsObj != null && jsObj.optString("schema", "").isNotBlank() -> jsObj.getString("schema")
+            rf.optJSONObject("schema") != null -> rf.getJSONObject("schema").toString()
+            rf.optString("schema", "").isNotBlank() -> rf.getString("schema")
+            else -> "{\"type\":\"object\"}"
+          }
+          ResponseFormat.json(schemaStr)
+        }
+        "json_object" -> ResponseFormat.json("{\"type\":\"object\"}")
+        "regex" -> {
+          val pat = rf.optString("pattern", "").trim()
+          if (pat.isNotEmpty()) ResponseFormat.regex(pat) else null
+        }
+        else -> null
+      }
+    }.onFailure { e ->
+      Log.w(TAG, "Ignoring invalid response_format ($rtype): ${e.message}")
+    }.getOrNull()
+  }
+
   private fun runAsyncConversationTurn(
     conv: Conversation,
     contents: Contents,
@@ -1263,6 +1292,7 @@ class LanApiServer(
     modelName: String,
     out: OutputStream,
     t0: Long,
+    responseFormat: ResponseFormat? = null,
   ): InferenceRunResult {
     val replySb = StringBuilder()
     val thoughtSb = StringBuilder()
@@ -1358,6 +1388,7 @@ class LanApiServer(
         },
         extraCtx,
         maxOutputToken = maxTokens,
+        responseFormat = responseFormat,
       )
       latch.await()
     } catch (e: Exception) {
@@ -1520,7 +1551,9 @@ class LanApiServer(
         val lastContents = buildContentsForTurn(lastTurn)
         val wantReuse = !isEphemeral && !lastTurn.hasMedia()
         val systemKey = req.optString("system_cache_key", "").trim().ifEmpty { systemText.hashCode().toString() }
-        val sessionSig = "${modelFile.absolutePath}|$activeBackendName|$systemKey|$enableThinking|$thinkingBudget"
+        val responseFormat = parseResponseFormat(req)
+        val wantResponseFormat = responseFormat != null
+        val sessionSig = "${modelFile.absolutePath}|$activeBackendName|$systemKey|$enableThinking|$thinkingBudget|$wantResponseFormat"
 
         fun createFreshConversation(): Conversation = engine.createConversation(
           ConversationConfig(
@@ -1537,6 +1570,7 @@ class LanApiServer(
               enableThinking = enableThinking,
               thinkingTokenBudget = thinkingBudget,
             ),
+            enableResponseFormat = wantResponseFormat,
           )
         )
 
@@ -1589,6 +1623,7 @@ class LanApiServer(
             modelName = modelFile.name,
             out = out,
             t0 = t0,
+            responseFormat = responseFormat,
           )
           val projectedUsed = cachedTokensUsed + estimateTurnTokens(result)
           val cachedOverflow = activeMaxTokens > 0 && projectedUsed >= activeMaxTokens - 24
@@ -1608,6 +1643,7 @@ class LanApiServer(
               modelName = modelFile.name,
               out = out,
               t0 = t0,
+              responseFormat = responseFormat,
             )
             val freshUsed = estimateTurnTokens(result)
             hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
@@ -1641,6 +1677,7 @@ class LanApiServer(
             modelName = modelFile.name,
             out = out,
             t0 = t0,
+            responseFormat = responseFormat,
           )
           val freshUsed = estimateTurnTokens(result)
           hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
