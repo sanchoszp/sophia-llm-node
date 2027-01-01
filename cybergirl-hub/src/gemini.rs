@@ -73,7 +73,7 @@ pub enum GeminiInbound {
 pub async fn run_gemini_session(
     state: Arc<AppState>,
     device_id: String,
-    mut in_rx: mpsc::Receiver<GeminiInbound>,
+    in_rx: mpsc::Receiver<GeminiInbound>,
 ) {
     // v2.9.0 All-Local: always route voice sessions to local Gemma + Supertonic 3 + GigaAM
     let _ = &state;

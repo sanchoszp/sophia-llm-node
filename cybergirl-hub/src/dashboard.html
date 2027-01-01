@@ -774,8 +774,8 @@ async function loadConfig() {
   document.getElementById('tgChats').value = cfgCache.telegram_allowed_chat_ids || '';
   if (document.getElementById('chatModel')) document.getElementById('chatModel').value = '';
   if (document.getElementById('tgProvider')) document.getElementById('tgProvider').value = 'gallery';
-  document.getElementById('nvKey').value = cfgCache.nvidia_api_key || '';
-  document.getElementById('nvModel').value = cfgCache.nvidia_model || 'meta/llama-3.3-70b-instruct';
+  const _nvK = document.getElementById('nvKey'); if (_nvK) _nvK.value = '';
+  const _nvM = document.getElementById('nvModel'); if (_nvM) _nvM.value = '';
   document.getElementById('galleryUrl').value = cfgCache.gallery_llm_url || 'http://192.168.1.174:8770';
   document.getElementById('galleryApiKey').value = cfgCache.gallery_llm_api_key || '';
   document.getElementById('galleryModel').value = cfgCache.gallery_llm_model || '';
@@ -887,8 +887,8 @@ async function saveConfig() {
   cfgCache.telegram_allowed_chat_ids = document.getElementById('tgChats').value.trim();
   cfgCache.gemini_chat_model = '';
   cfgCache.telegram_provider = 'gallery';
-  cfgCache.nvidia_api_key = document.getElementById('nvKey').value.trim();
-  cfgCache.nvidia_model = document.getElementById('nvModel').value.trim() || 'meta/llama-3.3-70b-instruct';
+  cfgCache.nvidia_api_key = '';
+  cfgCache.nvidia_model = '';
   cfgCache.gallery_llm_url = document.getElementById('galleryUrl').value.trim() || 'http://192.168.1.174:8770';
   cfgCache.gallery_llm_api_key = document.getElementById('galleryApiKey').value.trim();
   cfgCache.gallery_llm_model = document.getElementById('galleryModel').value.trim();

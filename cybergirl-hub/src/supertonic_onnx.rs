@@ -1651,9 +1651,10 @@ pub fn split_chunks(text: &str, max_chars: usize) -> Vec<String> {
                         push_clean(&mut chunks, &clause_buf);
                         clause_buf.clear();
                     }
+                    let safe_max = max_chars.saturating_sub(1).max(1);
                     let mut sub = String::new();
                     for word in cl.split_whitespace() {
-                        if !sub.is_empty() && sub.chars().count() + word.chars().count() + 1 > max_chars {
+                        if !sub.is_empty() && sub.chars().count() + word.chars().count() + 1 > safe_max {
                             push_clean(&mut chunks, &sub);
                             sub.clear();
                         }

@@ -292,6 +292,7 @@ pub async fn chat_local_text(
 }
 
 /// Convenience helper for local multimodal vision prompt (base64 image + text) via local Gemma E4B (:8770).
+#[allow(dead_code)]
 pub async fn chat_local_vision(
     state: &Arc<AppState>,
     priority: LlmPriority,

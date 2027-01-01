@@ -989,6 +989,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 }
 
+#[allow(dead_code)]
 async fn call_local_llm(
     state: &Arc<AppState>,
     cfg: &crate::config::AppConfig,

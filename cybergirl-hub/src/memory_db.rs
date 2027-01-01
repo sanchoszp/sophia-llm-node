@@ -583,3 +583,30 @@ fn trigram_cosine(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     }
     inter / ((a.len() as f32).sqrt() * (b.len() as f32).sqrt())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_search_finds_russian_morphology_and_deduplicates() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().expect("in-memory sqlite")),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        let id1 = db.upsert_memory("fact", "hardware", "Саша собирает умную колонку на ESP32-P4", "excited", 0.9, "test");
+        let id2 = db.upsert_memory("fact", "hardware", "Саша собирает умную колонку на ESP32-P4", "excited", 0.9, "test");
+        let id3 = db.upsert_memory("fact", "coffee", "Саша любит крепкий капучино утром", "warm", 0.8, "test");
+        assert!(id1 > 0 && id3 > 0);
+        assert_eq!(id1, id2, "duplicate fact should be merged, not duplicated");
+
+        let stats = db.stats_json();
+        assert_eq!(stats["total"].as_i64(), Some(2));
+
+        // Morphology query ("колонке" -> matches "колонку" via Russian stem/trigram)
+        let hits = db.search_hybrid("как там дела с колонке ESP32", 5, None);
+        assert!(!hits.is_empty(), "hybrid search must match Russian inflected form");
+        assert!(hits[0].content.contains("ESP32-P4"));
+    }
+}

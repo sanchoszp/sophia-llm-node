@@ -1433,7 +1433,7 @@ async fn fetch_rss_feed_items(client: &reqwest::Client, url: &str, category: &st
 
 async fn curate_digest_news(
     state: &Arc<AppState>,
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     cfg: &crate::config::AppConfig,
     candidates: &[String],
 ) -> Option<String> {

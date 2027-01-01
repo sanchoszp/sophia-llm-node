@@ -499,7 +499,7 @@ pub async fn run_web_research_telegram(
     }
 
     if verified_urls.is_empty() && hits.is_empty() {
-        if !cfg.gemini_api_key.trim().is_empty() {
+        if false && !cfg.gemini_api_key.trim().is_empty() {
             update_progress_msg(
                 &client,
                 &token,

@@ -4741,7 +4741,7 @@ pub async fn run_symfsm_metacognition(state: &Arc<AppState>, user_text: &str) ->
         axiology
     );
 
-    let raw = match crate::telegram::run_background_llm(state, sys, &usr, 310, 0.3).await {
+    let raw = match crate::llm_router::chat_local_text(state, crate::llm_router::LlmPriority::Background, "symfsm_critic", true, sys, &usr, 310, 0.3, 30).await {
         Ok(r) if !r.trim().is_empty() => r,
         Err(e) => {
             warn!("[LivingCore SymFSM] background LLM error: {}", e);
@@ -5635,7 +5635,7 @@ pub async fn maybe_record_failed_lesson(state: Arc<AppState>, user_text: &str) {
                ТЕМА | ключ1, ключ2, ключ3 | что именно не сработало (до 14 слов) | как делать иначе (до 14 слов). \
                Если это просто бытовая фраза без задачи, ответь ровно: НЕТ.";
 
-    if let Ok(raw) = crate::telegram::run_background_llm(&state, sys, &context_excerpt, 140, 0.25).await {
+    if let Ok(raw) = crate::llm_router::chat_local_text(&state, crate::llm_router::LlmPriority::Background, "failed_lesson", true, sys, &context_excerpt, 140, 0.25, 25).await {
         let line = raw.trim();
         if !line.eq_ignore_ascii_case("НЕТ") && line.contains('|') {
             let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();

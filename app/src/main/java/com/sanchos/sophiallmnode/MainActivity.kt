@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
@@ -35,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var tvHub: TextView
     private lateinit var tvModels: TextView
     private lateinit var btnStorage: Button
+    private lateinit var btnBattery: Button
     private lateinit var btnSdDownload: Button
     private lateinit var btnHyperDownload: Button
 
@@ -129,6 +131,14 @@ class MainActivity : Activity() {
             }
         }
 
+        btnBattery = makeButton("⚡ Allow Unrestricted Battery (24/7 Keep-Alive)", "#B45309") {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }.onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+            }
+        }
+
         btnSdDownload = makeButton("🎨 SD: Download AbsoluteReality + 4x Upscaler", "#6D28D9") {
             SdImageEngine.startDownloadAsync(true, SdImageEngine.MODEL_ABSOLUTE_REALITY)
             refreshUi()
@@ -181,7 +191,8 @@ class MainActivity : Activity() {
         root.addView(tvStatus)
         root.addView(sophiaRow)
         root.addView(btnRow)
-        root.addView(btnStorage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
+        root.addView(btnStorage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 10 })
+        root.addView(btnBattery, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
         root.addView(btnSdDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 8 })
         root.addView(btnHyperDownload, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 12 })
         root.addView(cbAuto)
@@ -239,6 +250,10 @@ class MainActivity : Activity() {
             Environment.isExternalStorageManager()
         } else true
         btnStorage.visibility = if (granted) Button.GONE else Button.VISIBLE
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryExempt = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        btnBattery.visibility = if (batteryExempt) Button.GONE else Button.VISIBLE
     }
 
     private fun refreshUi() {

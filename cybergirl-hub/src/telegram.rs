@@ -5348,20 +5348,12 @@ async fn synthesize_silero_pcm24k(cfg: &crate::config::AppConfig, text: &str) ->
 }
 
 async fn synthesize_voice_pcm24k(cfg: &crate::config::AppConfig, text: &str) -> Result<Vec<u8>, String> {
-    if cfg.tts_provider.eq_ignore_ascii_case("silero") || cfg.tts_provider.eq_ignore_ascii_case("supertonic") || cfg.tts_provider.eq_ignore_ascii_case("local") || (cfg.gemini_api_key.trim().is_empty() && crate::silero_onnx::is_available()) {
-        match synthesize_silero_pcm24k(cfg, text).await {
-            Ok(pcm) => return Ok(pcm),
-            Err(e) => {
-                warn!("[Silero TTS] failed ({}), falling back to Gemini Live TTS if available", e);
-                if cfg.gemini_api_key.trim().is_empty() {
-                    return Err(e);
-                }
-            }
-        }
-    }
+    // 100% local TTS (Supertonic 3 ONNX -> Silero v5 ONNX), never falls back to cloud Gemini TTS
+    return synthesize_silero_pcm24k(cfg, text).await;
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
 
+    #[allow(unreachable_code)]
     return Err("Облачный Gemini TTS отключён (режим 100% локального Supertonic 3)".to_string());
     #[allow(unreachable_code)]
     let ws_url = String::new();
@@ -6444,7 +6436,7 @@ async fn run_background_llm_core(
         return Err("Gallery BG LLM preempted twice".to_string());
     }
 
-    if cfg.telegram_provider.eq_ignore_ascii_case("nvidia") && !cfg.nvidia_api_key.trim().is_empty() {
+    if false && cfg.telegram_provider.eq_ignore_ascii_case("nvidia") && !cfg.nvidia_api_key.trim().is_empty() {
         let model = if cfg.nvidia_model.trim().is_empty() {
             "meta/llama-3.3-70b-instruct"
         } else {

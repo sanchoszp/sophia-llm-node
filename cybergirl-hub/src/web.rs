@@ -170,7 +170,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({
         "platform": if cfg!(target_os = "android") { "android" } else { std::env::consts::OS },
         "data_dir": crate::config::data_dir().to_string_lossy(),
-        "has_api_key": !cfg.gemini_api_key.trim().is_empty(),
+        "has_api_key": !cfg.gallery_llm_url.trim().is_empty(),
         "model": cfg.gemini_model,
         "voice": cfg.gemini_voice,
         "alert": alert,
@@ -552,11 +552,11 @@ async fn api_stt_health(State(state): State<Arc<AppState>>) -> Json<Value> {
             .unwrap_or_else(|e| json!({ "ok": false, "error": format!("join error: {}", e) }));
         return Json(v);
     }
-    let has_key = !state.config.read().await.gemini_api_key.trim().is_empty();
+    let has_local = !state.config.read().await.gallery_llm_url.trim().is_empty();
     Json(json!({
-        "ok": has_key,
-        "mode": if has_key { "gemini-flash-fallback" } else { "missing" },
-        "error": if has_key { "v2_ctc.int8.onnx не найден — работает резервный Gemini Flash STT" } else { "Положи v2_ctc.int8.onnx рядом с cybergirl-hub.exe или задай GEMINI_API_KEY" }
+        "ok": has_local,
+        "mode": if has_local { "gallery-audio-stt" } else { "missing" },
+        "error": if has_local { "v2_ctc.int8.onnx не найден — используется локальный Gallery Audio STT" } else { "Положи v2_ctc.int8.onnx рядом с cybergirl-hub или настрой Gallery LLM URL" }
     }))
 }
 
@@ -684,8 +684,11 @@ async fn api_gallery_unload(State(state): State<Arc<AppState>>) -> Json<Value> {
     }
 }
 
-async fn api_nvidia_models(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let key = state.config.read().await.nvidia_api_key.trim().to_string();
+async fn api_nvidia_models(State(_state): State<Arc<AppState>>) -> Json<Value> {
+    return Json(json!({ "ok": false, "live": false, "count": 0, "models": [], "error": "Облачный NVIDIA API отключён (режим 100% локальной Gemma)" }));
+    #[allow(unreachable_code)]
+    let key = String::new();
+    let state = _state;
     let mut req = state.http_ext.get("https://integrate.api.nvidia.com/v1/models").timeout(std::time::Duration::from_secs(12));
     if !key.is_empty() {
         req = req.bearer_auth(&key);
@@ -1258,9 +1261,6 @@ async fn api_call_chat(
         return Json(json!({ "ok": false, "error": "empty text" }));
     }
     let cfg = state.config.read().await.clone();
-    if cfg.gemini_api_key.trim().is_empty() {
-        return Json(json!({ "ok": false, "error": "GEMINI_API_KEY не задан" }));
-    }
 
     let mood_now = {
         let mut rel = state.relationship.write().await;
@@ -1277,37 +1277,41 @@ async fn api_call_chat(
         eps.maybe_capture_heuristic(user_text, false, &mood_now, "call");
     }
 
-    let mem_block = state.memory.read().await.as_prompt_block();
-    let diary_block = state.diary.read().await.as_prompt_block();
+    let unified_mem = crate::conversation::build_unified_memory_context(&state, user_text, 900).await;
     let (_, living_block) = state.living_mood_summary().await;
-    let rel_block = state.relationship.read().await.as_prompt_block();
-    let ep_block = state.episodes.read().await.as_prompt_block();
-    let journal_block = state.life_journal.read().await.as_prompt_block();
     let sys = format!(
-        "Ты — София, живая, тёплая и остроумная 18-летняя киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Вы сейчас общаетесь на рабочем столе ПК / в видеозвонке. Помни факты из памяти и прошлых диалогов. Отвечай коротко (1-3 живые фразы), естественно, с лёгким флиртом и юмором, без списков и без «чем помочь».{}{}{}{}{}{}",
-        mem_block, diary_block, living_block, rel_block, ep_block, journal_block
+        "Ты — София, живая, тёплая и остроумная 18-летняя киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Вы сейчас общаетесь на рабочем столе ПК / в видеозвонке. Помни факты из памяти и прошлых диалогов. Отвечай коротко (1-3 живые фразы), естественно, с лёгким флиртом и юмором, без списков и без «чем помочь».{}{}",
+        living_block,
+        if unified_mem.is_empty() { String::new() } else { format!("
+{}", unified_mem) }
     );
 
-    let mut contents: Vec<Value> = {
+    let hist_text: String = {
         let hist = state.chat_history.read().await;
         hist.turns
             .iter()
             .rev()
-            .take(8)
+            .take(6)
             .rev()
-            .map(|t| json!({ "role": t.role, "parts": [{ "text": t.text }] }))
-            .collect()
+            .map(|t| format!("{}: {}", if t.role == "user" { "Саша" } else { "София" }, t.text))
+            .collect::<Vec<_>>()
+            .join("
+")
     };
-    contents.push(json!({ "role": "user", "parts": [{ "text": user_text }] }));
-
-    let _ = contents;
+    let user_prompt = if hist_text.is_empty() {
+        user_text.to_string()
+    } else {
+        format!("Недавний разговор:
+{}
+Саша: {}", hist_text, user_text)
+    };
     let reply = crate::llm_router::chat_local_text(
         &state,
         crate::llm_router::LlmPriority::Interactive,
         "browser_call",
         false,
         &sys,
-        user_text,
+        &user_prompt,
         200,
         0.85,
         30,
@@ -1452,9 +1456,6 @@ async fn api_call_audio(
         return Json(json!({ "ok": false, "error": "Пустое аудио" }));
     }
     let cfg = state.config.read().await.clone();
-    if cfg.gemini_api_key.trim().is_empty() {
-        return Json(json!({ "ok": false, "error": "GEMINI_API_KEY не задан" }));
-    }
 
     let raw_mime = req.mime_type.split(';').next().unwrap_or("audio/webm").trim();
     let mime = if raw_mime.starts_with("audio/") { raw_mime } else { "audio/webm" };

@@ -29,13 +29,12 @@ pub async fn on_turn_completed(
     state: Arc<AppState>,
     user_text: &str,
     assistant_reply: &str,
-    had_photo: bool,
+    _had_photo: bool,
     source: &str,
 ) {
-    // 1. Update relationship state
+    // 1. Read current relationship mood (callers already invoked rel.on_user_message before replying)
     let mood_now = {
-        let mut rel = state.relationship.write().await;
-        rel.on_user_message(user_text, had_photo);
+        let rel = state.relationship.read().await;
         rel.vibe_label_ru().to_string()
     };
 
@@ -53,19 +52,29 @@ pub async fn on_turn_completed(
         );
     }
 
-    // 3. Spawn background local Gemma fact/diary extraction (yields automatically if chat is active)
-    if u_clean.chars().count() >= 14 && assistant_reply.trim().chars().count() >= 10 {
-        let transcript = vec![
-            format!("Саша: {}", u_clean.chars().take(360).collect::<String>()),
-            format!(
-                "София: {}",
-                assistant_reply.trim().chars().take(360).collect::<String>()
-            ),
-        ];
+    // 3. Spawn background local Gemma workers (yield automatically if user is actively chatting):
+    //    (a) SymFSM Metacognition -> updates Прогнозы (pending_prediction), Критик, Скрытая мысль, Self-Arch rules
+    //    (b) Failed Lesson recorder (Грабли) when user reports something failed
+    //    (c) Auto-memory extraction -> SQLite MemoryDb
+    if u_clean.chars().count() >= 8 {
+        let u_owned = u_clean.to_string();
+        let a_owned = assistant_reply.trim().to_string();
+        let src_owned = source.to_string();
         tokio::spawn(async move {
-            // Brief settle delay so immediate follow-up messages are never blocked
+            // Settle delay so immediate follow-up messages get 100% GPU priority
             tokio::time::sleep(std::time::Duration::from_secs(16)).await;
-            crate::memory_auto::extract_and_save_memories(state, transcript).await;
+            let _ = crate::living_core::run_symfsm_metacognition(&state, &u_owned).await;
+            if src_owned != "telegram" {
+                // telegram.rs already triggers maybe_record_failed_lesson; run it for local_chat too
+                crate::living_core::maybe_record_failed_lesson(state.clone(), &u_owned).await;
+            }
+            if u_owned.chars().count() >= 14 && a_owned.chars().count() >= 10 {
+                let transcript = vec![
+                    format!("Саша: {}", u_owned.chars().take(360).collect::<String>()),
+                    format!("София: {}", a_owned.chars().take(360).collect::<String>()),
+                ];
+                crate::memory_auto::extract_and_save_memories(state, transcript).await;
+            }
         });
     }
 }

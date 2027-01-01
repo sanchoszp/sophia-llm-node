@@ -71,6 +71,7 @@ fn strip_html(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[allow(dead_code)]
 fn strip_thought_tags(raw: &str) -> String {
     let mut s = raw.to_string();
     while let Some(start) = s.find("<thought>") {
@@ -831,6 +832,7 @@ pub fn classify_zone_and_severity_thread(
 
 /// Calls local AI Edge Gallery (:8770) as zero-cost fallback classifier when Gemini key is absent/unavailable.
 /// Respects foreground chat priority + llm_bg_sem and isolates context via session_id="bg_worker" + reset_session=true.
+#[allow(dead_code)]
 async fn classify_via_gallery_local(
     _client: &reqwest::Client,
     state: &Arc<AppState>,
@@ -1078,6 +1080,7 @@ pub(crate) fn extract_gemini_live_threat_frame(v: &Value) -> (Option<String>, Op
 
 /// One-shot threat classification via Gemini 4 Live WebSocket (`BidiGenerateContent`, `AUDIO` + `toolCall`).
 /// Uses the Unlimited RPM/RPD Live API quota instead of the 20 RPD Flash Lite REST limit.
+#[allow(dead_code)]
 async fn classify_via_gemini_live_text(api_key: &str, model_cfg: &str, prompt: &str) -> Option<String> {
     let key = api_key.trim();
     if key.is_empty() {
@@ -1289,7 +1292,7 @@ pub fn enforce_summary_weapon_lock(
 /// Uses Gemini Flash Lite and/or local 4K-optimized LLM (controlled by `tg_channel_llm_mode`: "auto"|"local"|"cloud")
 /// + deterministic thread-aware zone/weapon lock to classify a post into critical (red), warning (yellow), or clear (green).
 async fn classify_threat_post(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     state: &Arc<AppState>,
     post: &ChannelPost,
     thread: &ResolvedThread,
@@ -1334,12 +1337,10 @@ async fn classify_threat_post(
         post.channel, region, thread.chain_text, weapon_hint
     );
 
-    let mut raw_opt: Option<String> = None;
-
     // v2.9.0 All-Local: always classify via local Gemma E4B (:8770) at CriticalAlert priority
     let _ = (&llm_mode, &cloud_prompt);
     let compact_prompt = build_local_4k_threat_prompt(&region, thread);
-    raw_opt = crate::llm_router::chat_local_text(
+    let raw_opt: Option<String> = crate::llm_router::chat_local_text(
         state,
         crate::llm_router::LlmPriority::CriticalAlert,
         "skywatch_alert",

@@ -45,6 +45,7 @@ fn wrap_pcm16k_wav(pcm: &[u8]) -> Vec<u8> {
     wav
 }
 
+#[allow(dead_code)]
 async fn transcribe_gemini_flash_fallback(_api_key: &str, _pcm16k: &[u8]) -> Result<String, String> {
     Err("Облачный Gemini STT отключён (режим 100% локальной Gemma + GigaAM)".to_string())
 }
@@ -93,13 +94,7 @@ async fn transcribe_utterance(
             .await
             .map_err(|e| format!("GigaAM STT join error: {}", e))?
     } else {
-        match transcribe_gallery_audio_fallback(cfg, &pcm16k).await {
-            Ok(txt) => Ok(txt),
-            Err(e) => {
-                tracing::warn!("[LocalVoice] Gallery Audio STT unavailable ({}), falling back to Gemini Flash STT", e);
-                transcribe_gemini_flash_fallback(&cfg.gemini_api_key, &pcm16k).await
-            }
-        }
+        transcribe_gallery_audio_fallback(cfg, &pcm16k).await
     }
 }
 
@@ -821,10 +816,8 @@ pub async fn run_local_voice_session(
     let cfg = state.config.read().await.clone();
     let stt_mode = if crate::gigaam_stt::is_available() {
         "GigaAM v2 ONNX (оффлайн CPU)"
-    } else if !cfg.gemini_api_key.trim().is_empty() {
-        "Gemini Flash STT (фолбэк)"
     } else {
-        "Gallery Audio STT"
+        "Gallery Audio STT (локальный)"
     };
 
     if !crate::silero_onnx::is_available() {
