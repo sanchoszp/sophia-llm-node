@@ -272,8 +272,6 @@ pub struct AppState {
     pub announce_tx: broadcast::Sender<String>,
     /// Proactive companion triggers that open a fresh Gemini Live session even from idle
     pub proactive_tx: broadcast::Sender<String>,
-    /// Real-time JSON events for Desktop Pet (/pet) & Browser Video Call (/call)
-    pub pet_tx: broadcast::Sender<String>,
     pub latest_threat: RwLock<ThreatVisualEvent>,
     pub threat_seq: AtomicU64,
     pub tuya_schedules: RwLock<crate::tuya::TuyaScheduleStore>,
@@ -597,7 +595,6 @@ impl AppState {
         let (device_audio_tx, _) = broadcast::channel(2048);
         let (announce_tx, _) = broadcast::channel(32);
         let (proactive_tx, _) = broadcast::channel(16);
-        let (pet_tx, _) = broadcast::channel(64);
 
         Arc::new(Self {
             config: RwLock::new(cfg),
@@ -637,7 +634,6 @@ impl AppState {
             device_audio_tx,
             announce_tx,
             proactive_tx,
-            pet_tx,
             latest_threat: RwLock::new(ThreatVisualEvent::default()),
             threat_seq: AtomicU64::new(0),
             tuya_schedules: RwLock::new(crate::tuya::TuyaScheduleStore::load()),

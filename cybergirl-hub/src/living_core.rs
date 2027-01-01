@@ -2365,10 +2365,9 @@ impl LivingCoreState {
             return;
         }
         let low = trimmed.to_lowercase();
-        let known_projects: [(&str, &[&str]); 7] = [
+        let known_projects: [(&str, &[&str]); 6] = [
             ("ESP32-P4 / Sophia Display", &["esp32", "ov02c10", "прошивк", "guition", "камер", "awb", "lvgl"]),
             ("CyberGirl Hub (Rust)", &["cybergirl", "хаб", "self_arch", "кирпичик", "living_core", "gemma"]),
-            ("Sophia-Pet Overlay", &["sophia-pet", "софия пет", "спрайт", "оверлей"]),
             ("3D-печать / CAD", &["3d-принтер", "принтер", "openscad", "stl", "petg", "корпус"]),
             ("SDR / FPV / Радио", &["plutosdr", "sdr", "fpv", "дрон", "антенн", "частот"]),
             ("MegaLan / Сеть", &["megalan", "мегалан", "nodeny", "роутер", "оптик", "заявк"]),
@@ -4513,9 +4512,6 @@ pub fn spawn_living_core_loop(state: Arc<AppState>) {
                 info!("[LivingCore] Routine -> {} (emotion={})", act, rec_emotion);
                 state.send_device_json(&json!({ "type": "activity", "activity": act }));
                 state.send_device_json(&json!({ "type": "emotion", "emotion": rec_emotion }));
-                let _ = state.pet_tx.send(
-                    json!({ "type": "living_core", "routine": act, "emotion": rec_emotion }).to_string(),
-                );
             }
 
             // 2. Full LLM NREM/REM Night Consolidation
@@ -4915,14 +4911,6 @@ pub async fn run_symfsm_metacognition(state: &Arc<AppState>, user_text: &str) ->
         "thinking"
     };
     state.send_device_json(&json!({ "type": "emotion", "emotion": pet_em }));
-    let _ = state.pet_tx.send(
-        json!({
-            "type": "living_core",
-            "emotion": pet_em,
-            "thought": intent.internal_thought.chars().take(120).collect::<String>()
-        })
-        .to_string(),
-    );
     state
         .push_log(
             "system",

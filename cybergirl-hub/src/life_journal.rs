@@ -267,14 +267,5 @@ pub async fn record_current_beat(state: &Arc<AppState>) -> JournalBeat {
         j.record_beat(&act, &w.cond, w.temp_c)
     };
     info!("LifeJournal beat [{}]: {}", beat.time, beat.text);
-    // Notify Desktop Pet / Video Call UI
-    let ev = serde_json::json!({
-        "type": "journal",
-        "time": beat.time,
-        "activity": beat.activity,
-        "text": beat.text,
-    })
-    .to_string();
-    let _ = state.pet_tx.send(ev);
     beat
 }

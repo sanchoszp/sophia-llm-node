@@ -131,7 +131,7 @@ pub(crate) async fn stream_pcm24k_to_device(
     {
         let cfg = state.config.read().await;
         if cfg.music_output.eq_ignore_ascii_case("phone") && !cfg.gallery_llm_url.trim().is_empty() {
-            let wav = crate::lipsync::build_wav_24k_pub(&pcm24k);
+            let wav = crate::audio::build_wav_24k_pub(&pcm24k);
             crate::watch_together::spawn_play_wav_on_phone(cfg.gallery_llm_url.clone(), wav, 100);
             tokio::time::sleep(std::time::Duration::from_millis(dur_ms + if add_tail_drain { 250 } else { 60 })).await;
             return dur_ms;

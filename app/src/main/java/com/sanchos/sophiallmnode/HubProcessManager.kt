@@ -33,7 +33,6 @@ class HubProcessManager(
         File(dir, "skins").mkdirs()
         File(dir, "clips").mkdirs()
         File(dir, "anim").mkdirs()
-        File(dir, "circles").mkdirs()
         File(dir, "sophia_modules").mkdirs()
         File(dir, "sophia_notes").mkdirs()
         File(dir, "sandbox").mkdirs()

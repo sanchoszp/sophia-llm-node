@@ -1598,12 +1598,167 @@ async fn classify_threat_post(
 /// Deterministically translates common Ukrainian Zaporizhzhia / air-raid channel terms &
 /// abbreviations into clean spoken Russian so both local Silero v5 RU TTS and cloud Gemini Live
 /// pronounce threat alerts naturally without stumbling on Ukrainian characters or acronyms.
-pub fn normalize_threat_text_ru_tts(input: &str) -> String {
-    let mut s = input.to_string();
-    for (src, dst) in load_external_toponyms() {
-        if s.contains(&src) {
-            s = s.replace(&src, &dst);
+const ZAPORIZHZHIA_TOPONYMS_JSON: &str = include_str!("data/zaporizhzhia_toponyms_uk_ru.json");
+
+fn replace_word_case_insensitive(text: &str, needle_low: &str, replacement: &str) -> String {
+    if needle_low.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    let text_chars: Vec<char> = text.chars().collect();
+    let low_chars: Vec<char> = text_chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    // Fast path when 1:1 char-to-lowercase mapping holds (standard Cyrillic/Latin)
+    if low_chars.len() != text_chars.len() {
+        return text.to_string();
+    }
+    let needle_chars: Vec<char> = needle_low.chars().collect();
+    let nlen = needle_chars.len();
+    if nlen == 0 || nlen > text_chars.len() {
+        return text.to_string();
+    }
+
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '\'' || c == '-';
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0usize;
+    let mut matched_any = false;
+    while i < text_chars.len() {
+        if i + nlen <= text_chars.len() && low_chars[i..i + nlen] == needle_chars[..] {
+            let left_ok = i == 0 || !is_word_char(text_chars[i - 1]);
+            let right_ok = i + nlen == text_chars.len() || !is_word_char(text_chars[i + nlen]);
+            if left_ok && right_ok {
+                matched_any = true;
+                // Preserve lowercase if the original token started with lowercase and replacement isn't multi-word proper phrase
+                let orig_upper = text_chars[i].is_uppercase();
+                if !orig_upper && !replacement.starts_with("посёлок ") && !replacement.starts_with("посёлка ") && !replacement.starts_with("посёлку ") && !replacement.starts_with("посёлке ") {
+                    let mut rc = replacement.chars();
+                    if let Some(first) = rc.next() {
+                        for lc in first.to_lowercase() {
+                            out.push(lc);
+                        }
+                        out.push_str(rc.as_str());
+                    }
+                } else {
+                    out.push_str(replacement);
+                }
+                i += nlen;
+                continue;
+            }
         }
+        out.push(text_chars[i]);
+        i += 1;
+    }
+    if matched_any { out } else { text.to_string() }
+}
+
+fn expand_uk_ru_inflections(uk: &str, ru: &str, out: &mut Vec<(String, String)>) {
+    let uk_norm = uk.replace('’', "'").replace('ʼ', "'").trim().to_string();
+    let ru_norm = ru.trim().to_string();
+    if uk_norm.is_empty() || ru_norm.is_empty() {
+        return;
+    }
+    let uk_low = uk_norm.to_lowercase();
+    out.push((uk_low.clone(), ru_norm.clone()));
+
+    // Multi-word special inflections (e.g. "Нижня Хортиця" -> "Нижняя Хортица")
+    if let Some((u1, u2)) = uk_low.split_once(' ') {
+        if let Some((r1, r2)) = ru_norm.split_once(' ') {
+            if u1 == "нижня" && r1.eq_ignore_ascii_case("Нижняя") && u2.ends_with('я') && r2.ends_with('а') {
+                let u2s = &u2[..u2.len() - 'я'.len_utf8()];
+                let r2s = &r2[..r2.len() - 'а'.len_utf8()];
+                out.push((format!("нижньої {}і", u2s), format!("Нижней {}ы", r2s)));
+                out.push((format!("нижній {}і", u2s), format!("Нижней {}е", r2s)));
+                out.push((format!("нижню {}ю", u2s), format!("Нижнюю {}у", r2s)));
+            } else if u1 == "верхня" && r1.eq_ignore_ascii_case("Верхняя") && u2.ends_with('я') && r2.ends_with('а') {
+                let u2s = &u2[..u2.len() - 'я'.len_utf8()];
+                let r2s = &r2[..r2.len() - 'а'.len_utf8()];
+                out.push((format!("верхньої {}і", u2s), format!("Верхней {}ы", r2s)));
+                out.push((format!("верхній {}і", u2s), format!("Верхней {}е", r2s)));
+                out.push((format!("верхню {}ю", u2s), format!("Верхнюю {}у", r2s)));
+            }
+        }
+        return;
+    }
+
+    // Single-word automatic Ukrainian -> Russian case expansion
+    if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ка"), ru_norm.strip_suffix("ка")) {
+        out.push((format!("{}ки", us), format!("{}ки", rs)));
+        out.push((format!("{}ці", us), format!("{}ке", rs)));
+        out.push((format!("{}ку", us), format!("{}ку", rs)));
+        out.push((format!("{}кою", us), format!("{}кой", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ха"), ru_norm.strip_suffix("ха")) {
+        out.push((format!("{}хи", us), format!("{}хи", rs)));
+        out.push((format!("{}сі", us), format!("{}хе", rs)));
+        out.push((format!("{}ху", us), format!("{}ху", rs)));
+        out.push((format!("{}хою", us), format!("{}хой", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("га"), ru_norm.strip_suffix("га")) {
+        out.push((format!("{}ги", us), format!("{}ги", rs)));
+        out.push((format!("{}зі", us), format!("{}ге", rs)));
+        out.push((format!("{}гу", us), format!("{}гу", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ське"), ru_norm.strip_suffix("ское")) {
+        out.push((format!("{}ського", us), format!("{}ского", rs)));
+        out.push((format!("{}ському", us), format!("{}скому", rs)));
+        out.push((format!("{}ськім", us), format!("{}ском", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("цьке"), ru_norm.strip_suffix("цкое")) {
+        out.push((format!("{}цького", us), format!("{}цкого", rs)));
+        out.push((format!("{}цькому", us), format!("{}цкому", rs)));
+    } else if let Some(us) = uk_low.strip_suffix("не") {
+        if let Some(rs) = ru_norm.strip_suffix("ное") {
+            out.push((format!("{}ного", us), format!("{}ного", rs)));
+            out.push((format!("{}ному", us), format!("{}ному", rs)));
+            out.push((format!("{}нім", us), format!("{}ном", rs)));
+        } else if ru_norm.ends_with("но") {
+            // Indeclinable Russian -о villages (Балабино): Ukrainian oblique -> Russian Балабино
+            out.push((format!("{}ного", us), ru_norm.clone()));
+            out.push((format!("{}ному", us), ru_norm.clone()));
+            out.push((format!("{}нім", us), ru_norm.clone()));
+        }
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ий"), ru_norm.strip_suffix("ый")) {
+        out.push((format!("{}ого", us), format!("{}ого", rs)));
+        out.push((format!("{}ому", us), format!("{}ому", rs)));
+        out.push((format!("{}им", us), format!("{}ым", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ий"), ru_norm.strip_suffix("ий")) {
+        out.push((format!("{}ого", us), format!("{}ого", rs)));
+        out.push((format!("{}ому", us), format!("{}ому", rs)));
+        out.push((format!("{}им", us), format!("{}им", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ів"), ru_norm.strip_suffix("ов")) {
+        // e.g. Острів -> Остров, Оріхів -> Орехов
+        out.push((format!("{}ова", us), format!("{}ова", rs)));
+        out.push((format!("{}ові", us), format!("{}ове", rs)));
+        out.push((format!("{}ову", us), format!("{}ову", rs)));
+        out.push((format!("{}овом", us), format!("{}овом", rs)));
+    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ки"), ru_norm.strip_suffix("ки")) {
+        // e.g. Піски -> Пески
+        out.push((format!("{}ків", us), format!("{}ков", rs)));
+        out.push((format!("{}ках", us), format!("{}ках", rs)));
+        out.push((format!("{}кам", us), format!("{}кам", rs)));
+    }
+}
+
+fn builtin_zaporizhzhia_toponyms() -> &'static Vec<(String, String)> {
+    static TABLE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut expanded: Vec<(String, String)> = Vec::new();
+        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(ZAPORIZHZHIA_TOPONYMS_JSON) {
+            for (uk, ru) in map {
+                expand_uk_ru_inflections(&uk, &ru, &mut expanded);
+            }
+        }
+        // Sort longest-first so multi-word and longer inflections match before shorter stems
+        expanded.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
+        expanded.dedup_by(|a, b| a.0 == b.0);
+        expanded
+    })
+}
+
+pub fn normalize_threat_text_ru_tts(input: &str) -> String {
+    let mut s = input.replace('’', "'").replace('ʼ', "'");
+    // 1. User hot-reloaded overrides (/sdcard/SophiaHub/toponyms_ru.json) — highest priority
+    for (src, dst) in load_external_toponyms() {
+        let src_low = src.replace('’', "'").replace('ʼ', "'").to_lowercase();
+        s = replace_word_case_insensitive(&s, &src_low, &dst);
+    }
+    // 2. Built-in Zaporizhzhia Oblast + border settlements dictionary (675+ settlements + oblique cases)
+    for (src_low, dst) in builtin_zaporizhzhia_toponyms() {
+        s = replace_word_case_insensitive(&s, src_low, dst);
     }
     const PAIRS: &[(&str, &str)] = &[
         ("Запорізької області", "Запорожской области"),
@@ -1630,7 +1785,7 @@ pub fn normalize_threat_text_ru_tts(input: &str) -> String {
         ("Заводський", "Заводской"),
         ("Дніпровський", "Днепровский"),
         ("Вільнянськ", "Вольнянск"),
-        ("Комишуваха", "Камышеваха"),
+        ("Комишуваха", "Комышеваха"),
         ("Степногірськ", "Степногорск"),
         ("Малокатеринівка", "Малокатериновка"),
         ("Першотравневого", "посёлка Первомайский"),
@@ -2355,6 +2510,30 @@ mod tests {
         let parsed: Value = serde_json::from_str(&tj.unwrap()).unwrap();
         assert_eq!(parsed["severity"], "critical");
         assert_eq!(parsed["zone"], "Космос");
+    }
+
+    #[test]
+    fn v298_zaporizhzhia_oblast_toponym_dictionary_and_inflections() {
+        let sample = "БПЛА у напрямку Піски, Комишуваха, Острів, Наталівка, Малий, Розумівка, Новоолександрівка, Балабине, Мар’ївка, Степне, Нижня Хортиця, Канівське";
+        let out = normalize_threat_text_ru_tts(sample);
+        for expected in [
+            "Пески", "Комышеваха", "Остров", "Натальевка", "Малый", "Розумовка",
+            "Новоалександровка", "Балабино", "Марьевка", "Степное", "Нижняя Хортица", "Каневское",
+        ] {
+            assert!(out.contains(expected), "expected '{}' in '{}'", expected, out);
+        }
+
+        // Oblique cases & lowercase
+        let oblique = "летить біля Комишувасі, повз Наталівки, на піски, біля Нижньої Хортиці та Канівського і Балабиного";
+        let out2 = normalize_threat_text_ru_tts(oblique);
+        assert!(out2.contains("Комышевахе"), "got: {}", out2);
+        assert!(out2.contains("Натальевки"), "got: {}", out2);
+        assert!(out2.contains("пески"), "got: {}", out2);
+        assert!(out2.contains("Нижней Хортицы"), "got: {}", out2);
+        assert!(out2.contains("Каневского"), "got: {}", out2);
+        assert!(out2.contains("Балабино"), "got: {}", out2);
+        // Zero leaked Ukrainian-only letters
+        assert!(!out2.contains('і') && !out2.contains('ї') && !out2.contains('є') && !out2.contains('ґ'));
     }
 
     #[test]

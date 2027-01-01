@@ -288,35 +288,21 @@ pub async fn run_watch_together_once(state: Arc<AppState>, force: bool) -> Resul
 
     // Synthesize short voice WAV (with micro-ambience) and play it out loud!
     let w_cond = state.weather.read().await.cond.clone();
-    let audio_b64 = match crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
-        Ok(pcm) => {
-            let hr = chrono::Local::now().hour();
-            let amb = crate::lipsync::mix_room_ambient_pcm24k(&pcm, &w_cond, &rel.vibe, hr);
-            let wav = crate::lipsync::build_wav_24k_pub(&amb);
-            let has_esp = !state.devices.read().await.is_empty();
-            if cfg.music_output.eq_ignore_ascii_case("phone") && !cfg.gallery_llm_url.trim().is_empty() {
-                spawn_play_wav_on_phone(cfg.gallery_llm_url.clone(), wav.clone(), 100);
-            } else if cfg.music_output.eq_ignore_ascii_case("esp32") && has_esp {
-                spawn_stream_voice_to_esp32(state.clone(), amb);
-            } else {
-                spawn_play_wav_on_pc(wav.clone());
-            }
-            Some(base64::engine::general_purpose::STANDARD.encode(&wav))
+    if let Ok(pcm) = crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
+        let hr = chrono::Local::now().hour();
+        let amb = crate::audio::mix_room_ambient_pcm24k(&pcm, &w_cond, &rel.vibe, hr);
+        let wav = crate::audio::build_wav_24k_pub(&amb);
+        let has_esp = !state.devices.read().await.is_empty();
+        if cfg.music_output.eq_ignore_ascii_case("phone") && !cfg.gallery_llm_url.trim().is_empty() {
+            spawn_play_wav_on_phone(cfg.gallery_llm_url.clone(), wav, 100);
+        } else if cfg.music_output.eq_ignore_ascii_case("esp32") && has_esp {
+            spawn_stream_voice_to_esp32(state.clone(), amb);
+        } else {
+            spawn_play_wav_on_pc(wav);
         }
-        Err(_) => None,
-    };
+    }
 
     let emotion = detect_simple_emotion(&reply, &rel.vibe);
-    let ev = json!({
-        "type": "speak",
-        "source": "watch_together",
-        "backend": backend,
-        "text": reply,
-        "emotion": emotion,
-        "audio_wav_b64": audio_b64,
-    })
-    .to_string();
-    let _ = state.pet_tx.send(ev);
 
     // Update ESP32-S3 emotion so AiKoder S3 reacts simultaneously
     let _ = state
@@ -430,34 +416,20 @@ pub async fn analyze_device_camera_local_gemma(
     if speak {
         let rel = state.relationship.read().await.clone();
         let w_cond = state.weather.read().await.cond.clone();
-        let audio_b64 = match crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
-            Ok(pcm) => {
-                let hr = chrono::Local::now().hour();
-                let amb = crate::lipsync::mix_room_ambient_pcm24k(&pcm, &w_cond, &rel.vibe, hr);
-                let wav = crate::lipsync::build_wav_24k_pub(&amb);
-                let has_esp = !state.devices.read().await.is_empty();
-                if cfg.music_output.eq_ignore_ascii_case("phone") && !cfg.gallery_llm_url.trim().is_empty() {
-                    spawn_play_wav_on_phone(cfg.gallery_llm_url.clone(), wav.clone(), 100);
-                } else if cfg.music_output.eq_ignore_ascii_case("esp32") && has_esp {
-                    spawn_stream_voice_to_esp32(state.clone(), amb);
-                } else {
-                    spawn_play_wav_on_pc(wav.clone());
-                }
-                Some(base64::engine::general_purpose::STANDARD.encode(&wav))
+        if let Ok(pcm) = crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
+            let hr = chrono::Local::now().hour();
+            let amb = crate::audio::mix_room_ambient_pcm24k(&pcm, &w_cond, &rel.vibe, hr);
+            let wav = crate::audio::build_wav_24k_pub(&amb);
+            let has_esp = !state.devices.read().await.is_empty();
+            if cfg.music_output.eq_ignore_ascii_case("phone") && !cfg.gallery_llm_url.trim().is_empty() {
+                spawn_play_wav_on_phone(cfg.gallery_llm_url.clone(), wav, 100);
+            } else if cfg.music_output.eq_ignore_ascii_case("esp32") && has_esp {
+                spawn_stream_voice_to_esp32(state.clone(), amb);
+            } else {
+                spawn_play_wav_on_pc(wav);
             }
-            Err(_) => None,
-        };
+        }
         let emotion = detect_simple_emotion(&reply, &rel.vibe);
-        let ev = json!({
-            "type": "speak",
-            "source": "p4_camera",
-            "backend": "Local Gemma Vision",
-            "text": reply,
-            "emotion": emotion,
-            "audio_wav_b64": audio_b64,
-        })
-        .to_string();
-        let _ = state.pet_tx.send(ev);
         let _ = state
             .device_cmd_tx
             .send(json!({ "type": "emotion", "emotion": emotion }).to_string());

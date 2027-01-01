@@ -158,14 +158,6 @@ pub struct AppConfig {
     pub nightmare_selfie_prompt: String,
     #[serde(default = "default_nightmare_negative_prompt")]
     pub nightmare_negative_prompt: String,
-    #[serde(default = "default_nightmare_circle_prompt")]
-    pub nightmare_circle_prompt: String,
-    #[serde(default = "default_nightmare_circle_negative_prompt")]
-    pub nightmare_circle_negative_prompt: String,
-    #[serde(default = "default_true")]
-    pub nightmare_live_circle_enabled: bool,
-    #[serde(default = "default_nightmare_circle_flow")]
-    pub nightmare_circle_flow: String,
     #[serde(default = "default_true")]
     pub nightmare_selfie_klein_enabled: bool,
     #[serde(default = "default_nightmare_klein_model")]
@@ -192,14 +184,6 @@ pub struct AppConfig {
     pub llmhub_video_fps: u32,
     #[serde(default = "default_llmhub_video_steps")]
     pub llmhub_video_steps: u32,
-    #[serde(default)]
-    pub llmhub_video_use_for_circles: bool,
-    #[serde(default)]
-    pub facefusion_api_url: String,
-    #[serde(default)]
-    pub facefusion_lipsync_circles: bool,
-    #[serde(default = "default_facefusion_circle_mode")]
-    pub facefusion_circle_mode: String,
     #[serde(default)]
     pub tuya_access_id: String,
     #[serde(default)]
@@ -307,7 +291,6 @@ fn default_nightmare_model_presets() -> std::collections::BTreeMap<String, Night
     m.insert("hyperspire_v5".to_string(), NightmareModelPreset { steps: 14, cfg: 4.5 });
     m
 }
-fn default_nightmare_circle_flow() -> String { "saved:circle".to_string() }
 fn default_nightmare_klein_model() -> String { "flux2_klein_4b".to_string() }
 fn default_nightmare_klein_size() -> u32 { 512 }
 fn default_nightmare_klein_steps() -> u32 { 4 }
@@ -316,19 +299,12 @@ fn default_nightmare_upscale_scale() -> String { "2x".to_string() }
 fn default_llmhub_video_model() -> String { "LTX-Video 2B 0.9.8 Distilled (NPU v73)".to_string() }
 fn default_llmhub_video_fps() -> u32 { 12 }
 fn default_llmhub_video_steps() -> u32 { 8 }
-fn default_facefusion_circle_mode() -> String { "animate_driver".to_string() }
 fn default_tuya_region() -> String { "eu".to_string() }
 fn default_userside_url() -> String { "http://us.msh.zp.ua".to_string() }
 fn default_userside_employee() -> String { "Березняк".to_string() }
 fn default_userside_poll() -> u64 { 60 }
 fn default_watch_together_interval() -> u64 { 45 }
 fn default_sandbox_url() -> String { "http://192.168.1.84:8790".to_string() }
-fn default_nightmare_circle_prompt() -> String {
-    "photorealistic headshot portrait of an 18 year old charismatic young woman, short layered silver-white bob hair with subtle pastel cyan and soft pink strands, bright expressive cyan-blue eyes, tiny delicate metallic silver tech lines on cheeks, wearing stylish black leather jacket over high-neck dark top, natural skin texture, looking directly at camera, cinematic lighting, high detail".to_string()
-}
-fn default_nightmare_circle_negative_prompt() -> String {
-    "ugly, blurry, lowres, deformed, bad anatomy, extra fingers, cartoon, anime 2d lineart, watermark, signature, text, logo, cropped head, cut off head, cut off forehead, out of frame, full body, wide shot, bare shoulders, sleeveless, tank top, strapless, cleavage".to_string()
-}
 fn default_nightmare_selfie_prompt() -> String {
     "photorealistic portrait photo of an 18 year old charismatic young woman, short layered silver-white bob hair with subtle pastel cyan and soft pink strands, bright expressive cyan-blue eyes, tiny delicate metallic silver tech lines on cheeks, natural skin texture, warm smile looking at camera, cinematic lighting, high detail".to_string()
 }
@@ -411,10 +387,6 @@ impl Default for AppConfig {
             nightmare_model_presets: default_nightmare_model_presets(),
             nightmare_selfie_prompt: default_nightmare_selfie_prompt(),
             nightmare_negative_prompt: default_nightmare_negative_prompt(),
-            nightmare_circle_prompt: default_nightmare_circle_prompt(),
-            nightmare_circle_negative_prompt: default_nightmare_circle_negative_prompt(),
-            nightmare_live_circle_enabled: true,
-            nightmare_circle_flow: default_nightmare_circle_flow(),
             nightmare_selfie_klein_enabled: true,
             nightmare_selfie_klein_model: default_nightmare_klein_model(),
             nightmare_selfie_klein_size: default_nightmare_klein_size(),
@@ -428,10 +400,6 @@ impl Default for AppConfig {
             llmhub_video_model: default_llmhub_video_model(),
             llmhub_video_fps: default_llmhub_video_fps(),
             llmhub_video_steps: default_llmhub_video_steps(),
-            llmhub_video_use_for_circles: false,
-            facefusion_api_url: String::new(),
-            facefusion_lipsync_circles: false,
-            facefusion_circle_mode: default_facefusion_circle_mode(),
             tuya_access_id: String::new(),
             tuya_access_secret: String::new(),
             tuya_region: default_tuya_region(),

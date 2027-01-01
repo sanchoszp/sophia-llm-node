@@ -570,20 +570,8 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                             .await;
                             continue;
                         }
-                        let mut parts = desc.splitn(2, char::is_whitespace);
-                        let first_word = parts.next().unwrap_or("").trim();
-                        let rest_action = parts.next().unwrap_or("").trim().to_string();
-                        let pet_slot = if !first_word.is_empty() {
-                            crate::nightmare::resolve_pet_clip_slot(first_word).map(|(s, _)| s.to_string())
-                        } else {
-                            None
-                        };
-                        let status_msg = if let Some(ref sl) = pet_slot {
-                            format!("🎬 Генерирую клип для пета ({}) из pet_ref.png через LTX-Video 2B NPU (~40 сек)...", sl)
-                        } else {
-                            "🎬 Делаю живой клип Софии на NPU телефона (селфи → LTX-Video 2B, ~45 сек)...".to_string()
-                        };
-                        let _ = send_telegram_text(&client, &token, chat_id, &status_msg).await;
+                        let status_msg = "🎬 Делаю живой клип Софии на NPU телефона (селфи → LTX-Video 2B, ~45 сек)...";
+                        let _ = send_telegram_text(&client, &token, chat_id, status_msg).await;
                         let st_c = state.clone();
                         let cli = client.clone();
                         let tok = token.clone();
@@ -602,58 +590,28 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                                     }
                                 }
                             });
-                            if let Some(slot_name) = pet_slot {
-                                let res = crate::nightmare::generate_pet_clip(&cfg_snap, &slot_name, &rest_action).await;
-                                let _ = stop_tx.send(());
-                                let _ = ka_task.await;
-                                match res {
-                                    Ok((saved_path, mp4)) => {
-                                        let fname = saved_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{}.mp4", slot_name));
-                                        let cap = format!("✅ Клип для пета сохранён: clips\\{}", fname);
-                                        if let Err(e) = send_telegram_video(&cli, &tok, chat_id, mp4, &cap).await {
-                                            let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Клип сохранён ({}), но не удалось отправить превью: {}", fname, e)).await;
-                                        }
-                                        st_c.push_log("info", format!("[LLMHub-Video] Сохранён клип пета: {}", saved_path.display())).await;
-                                    }
-                                    Err(e) => {
-                                        let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Не получилось сделать клип пета: {}", e)).await;
-                                        st_c.push_log("error", format!("[LLMHub-Video] Ошибка /clip {}: {}", slot_name, e)).await;
+                            let res = crate::nightmare::generate_selfie_ltx_video(&cfg_snap, &desc, false).await;
+                            let _ = stop_tx.send(());
+                            let _ = ka_task.await;
+                            match res {
+                                Ok(mp4) => {
+                                    let cap = if desc.is_empty() {
+                                        "🎬 Лови живой клип (LTX-Video 2B NPU)".to_string()
+                                    } else {
+                                        format!("🎬 {}", desc)
+                                    };
+                                    if let Err(e) = send_telegram_video(&cli, &tok, chat_id, mp4, &cap).await {
+                                        let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Не удалось отправить видео: {}", e)).await;
+                                    } else {
+                                        st_c.push_log("info", "[LLMHub-Video] Клип /clip отправлен в Telegram".to_string()).await;
                                     }
                                 }
-                            } else {
-                                let res = crate::nightmare::generate_selfie_ltx_video(&cfg_snap, &desc, false).await;
-                                let _ = stop_tx.send(());
-                                let _ = ka_task.await;
-                                match res {
-                                    Ok(mp4) => {
-                                        let cap = if desc.is_empty() {
-                                            "🎬 Лови живой клип (LTX-Video 2B NPU)".to_string()
-                                        } else {
-                                            format!("🎬 {}", desc)
-                                        };
-                                        if let Err(e) = send_telegram_video(&cli, &tok, chat_id, mp4, &cap).await {
-                                            let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Не удалось отправить видео: {}", e)).await;
-                                        } else {
-                                            st_c.push_log("info", "[LLMHub-Video] Клип /clip отправлен в Telegram".to_string()).await;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Не получилось сгенерировать клип: {}", e)).await;
-                                        st_c.push_log("error", format!("[LLMHub-Video] Ошибка /clip: {}", e)).await;
-                                    }
+                                Err(e) => {
+                                    let _ = send_telegram_text(&cli, &tok, chat_id, &format!("Не получилось сгенерировать клип: {}", e)).await;
+                                    st_c.push_log("error", format!("[LLMHub-Video] Ошибка /clip: {}", e)).await;
                                 }
                             }
                         });
-                        continue;
-                    }
-                    if trimmed == "/circle" || trimmed == "/video" {
-                        {
-                            let mut wcfg = state.config.write().await;
-                            wcfg.telegram_reply_mode = "circle".to_string();
-                            wcfg.telegram_voice_replies = false;
-                            let _ = wcfg.save();
-                        }
-                        let _ = send_telegram_text(&client, &token, chat_id, "🎥 Окей, теперь буду слать тебе живые кружочки! (/voice — голосовые, /text — текст)").await;
                         continue;
                     }
                     if trimmed == "/text" {
@@ -679,7 +637,7 @@ pub fn spawn_telegram_bot(state: Arc<AppState>) {
                             wcfg.telegram_reply_mode = "voice".to_string();
                             wcfg.telegram_voice_replies = true;
                             let _ = wcfg.save();
-                            "🎙 Окей, теперь отвечаю голосовыми! (/circle — кружочки, /text — текст)"
+                            "🎙 Окей, теперь отвечаю голосовыми! (/text — текст)"
                         };
                         let _ = send_telegram_text(&client, &token, chat_id, reply_msg).await;
                         continue;
@@ -5464,7 +5422,7 @@ async fn synthesize_voice_ogg(
     let raw_pcm24k = synthesize_voice_pcm24k(cfg, text).await?;
     use chrono::Timelike;
     let hr = chrono::Local::now().hour();
-    let pcm24k = crate::lipsync::mix_room_ambient_pcm24k(&raw_pcm24k, weather_cond, vibe, hr);
+    let pcm24k = crate::audio::mix_room_ambient_pcm24k(&raw_pcm24k, weather_cond, vibe, hr);
 
     // On Android (no ffmpeg binary), encode 24kHz PCM -> 48kHz OGG/Opus via native MediaCodec+MediaMuxer on :8770/v1/audio/encode_ogg
     #[cfg(target_os = "android")]
@@ -5562,9 +5520,7 @@ async fn deliver_telegram_reply(
     reply: &str,
 ) {
     let cfg = state.config.read().await.clone();
-    let mode = if cfg.telegram_reply_mode == "circle" {
-        "circle"
-    } else if cfg.telegram_reply_mode == "voice" || cfg.telegram_voice_replies {
+    let mode = if cfg.telegram_reply_mode == "voice" || cfg.telegram_voice_replies {
         "voice"
     } else {
         "text"
@@ -5573,35 +5529,7 @@ async fn deliver_telegram_reply(
     let vibe = state.relationship.read().await.vibe.clone();
     let weather_cond = state.weather.read().await.cond.clone();
 
-    if mode == "circle" {
-        let _ = send_chat_action(client, token, chat_id, "upload_video_note").await;
-        // Keep Telegram "recording/uploading video note" indicator alive while phone renders photo + LivePortrait
-        let ka_cli = client.clone();
-        let ka_tok = token.to_string();
-        let keepalive = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-                let _ = send_chat_action(&ka_cli, &ka_tok, chat_id, "upload_video_note").await;
-            }
-        });
-        let res = synthesize_circle_mp4(&cfg, reply, &vibe, &weather_cond).await;
-        keepalive.abort();
-        match res {
-            Ok(mp4) => {
-                if send_telegram_video_note(client, token, chat_id, mp4).await.is_ok() {
-                    return;
-                }
-            }
-            Err(e) => warn!("TG circle video_note failed ({}), falling back to voice/text", e),
-        }
-        // Fallback to voice note if circle encoding failed
-        if let Ok(ogg) = synthesize_voice_ogg(&cfg, reply, &weather_cond, &vibe).await {
-            if send_telegram_voice(client, token, chat_id, ogg).await.is_ok() {
-                return;
-            }
-        }
-        let _ = send_telegram_text(client, token, chat_id, reply).await;
-    } else if mode == "voice" {
+    if mode == "voice" {
         let _ = send_chat_action(client, token, chat_id, "record_voice").await;
         match synthesize_voice_ogg(&cfg, reply, &weather_cond, &vibe).await {
             Ok(ogg) => {
@@ -5647,434 +5575,6 @@ pub async fn send_telegram_video(
     Ok(())
 }
 
-async fn send_telegram_video_note(
-    client: &reqwest::Client,
-    token: &str,
-    chat_id: i64,
-    mp4_bytes: Vec<u8>,
-) -> Result<(), String> {
-    let url = format!("https://api.telegram.org/bot{}/sendVideoNote", token);
-    let part = reqwest::multipart::Part::bytes(mp4_bytes)
-        .file_name("sophia_circle.mp4")
-        .mime_str("video/mp4")
-        .map_err(|e| e.to_string())?;
-    let form = reqwest::multipart::Form::new()
-        .text("chat_id", chat_id.to_string())
-        .text("length", "384")
-        .part("video_note", part);
-    let resp = client.post(&url).multipart(form).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("sendVideoNote HTTP {}: {}", status, body));
-    }
-    Ok(())
-}
-
-/// Synthesize a 384x384 circular Telegram video note (MP4 H.264 + AAC) with:
-/// 1) Custom `circle.mp4` loop next to cybergirl-hub.exe (if present), OR
-/// 2) Custom `circle.jpg` portrait next to cybergirl-hub.exe (if present), OR
-/// 3) Built-in pure-Rust 20 FPS spectral phoneme anime lip-sync + natural blinking + live weather/cyberpunk room!
-async fn synthesize_circle_mp4(
-    cfg: &crate::config::AppConfig,
-    text: &str,
-    vibe: &str,
-    weather_cond: &str,
-) -> Result<Vec<u8>, String> {
-    // Priority -1: Unique per-reply Nightmare selfie + Gemini TTS -> FaceFusion Mobile EDTalk lip-sync (:8760)
-    // Supports 2 modes:
-    //  - "unique_selfie": fresh unique 512x512 Nightmare selfie (16 scenes) + gentle breathing -> EDTalk lip-sync (weight=0)
-    //  - "driver_swap": C:\mcp\circle_driver.mp4 (or random from circle_drivers\) + Gemini audio + Nightmare face swap (weight=0.85) + EDTalk lip-sync
-    if cfg.facefusion_lipsync_circles && !cfg.facefusion_api_url.trim().is_empty() && !cfg.nightmare_api_url.trim().is_empty() {
-        let hour = chrono::Timelike::hour(&chrono::Local::now());
-        let (selfie_res, ogg_res) = tokio::join!(
-            crate::nightmare::generate_unique_circle_selfie(cfg, hour, vibe),
-            synthesize_voice_ogg(cfg, text, weather_cond, vibe)
-        );
-        match (selfie_res, ogg_res) {
-            (Ok(selfie_bytes), Ok(ogg)) => {
-                let uid = uuid::Uuid::new_v4();
-                let tmp_dir = std::env::temp_dir();
-                let aud_path = tmp_dir.join(format!("cg_ff_aud_{}.ogg", uid));
-                let base_mp4_path = tmp_dir.join(format!("cg_ff_base_{}.mp4", uid));
-
-                if tokio::fs::write(&aud_path, &ogg).await.is_ok() {
-                    let mode = cfg.facefusion_circle_mode.trim().to_ascii_lowercase();
-
-                    // Modes "unique_selfie" (pure EDTalk talking-photo, no driver warp, no /swap_video MediaCodec hang)
-                    // and "animate_driver" (portrait + driver video + EDTalk) both run through PortraitVideo /animate.
-                    if mode == "animate_driver" || mode == "unique_selfie" || mode.is_empty() {
-                        let m4a_path = tmp_dir.join(format!("cg_ff_aud_{}.m4a", uid));
-                        let drv_trimmed_path = tmp_dir.join(format!("cg_ff_drv_{}.mp4", uid));
-                        let anim_raw_path = tmp_dir.join(format!("cg_ff_anim_{}.mp4", uid));
-                        let anim_norm_path = tmp_dir.join(format!("cg_ff_norm_{}.mp4", uid));
-
-                        // Convert Gemini OGG -> AAC M4A for 100% reliable Android MediaExtractor decoding
-                        let aud_conv = tokio::process::Command::new(&cfg.ffmpeg_path)
-                            .args([
-                                "-y", "-v", "error",
-                                "-i", &aud_path.to_string_lossy(),
-                                "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "1",
-                                &m4a_path.to_string_lossy(),
-                            ])
-                            .output()
-                            .await;
-                        let voice_bytes = if aud_conv.as_ref().map(|o| o.status.success()).unwrap_or(false) {
-                            std::fs::read(&m4a_path).unwrap_or_else(|_| ogg.clone())
-                        } else {
-                            ogg.clone()
-                        };
-
-                        // animate_driver uses procedural LivePortrait (live_motion=1: locked scale/translation, natural blinks & head motion, zero driver inflation).
-                        // unique_selfie uses pure mouth-only EDTalk (live_motion=0, fastest).
-                        let use_live_motion = mode == "animate_driver";
-                        let mut anim_res = crate::nightmare::animate_circle_via_facefusion(
-                            cfg,
-                            &selfie_bytes,
-                            &voice_bytes,
-                            None,
-                            use_live_motion,
-                        )
-                        .await;
-                        if let Err(ref e) = anim_res {
-                            if e.contains("HTTP 403") {
-                                warn!("[FaceFusion] /animate 403 on portrait, re-rolling 1 fresh photo via Nightmare");
-                                if let Ok(retry_photo) = crate::nightmare::generate_unique_circle_selfie(cfg, hour, vibe).await {
-                                    anim_res = crate::nightmare::animate_circle_via_facefusion(
-                                        cfg,
-                                        &retry_photo,
-                                        &voice_bytes,
-                                        None,
-                                        use_live_motion,
-                                    )
-                                    .await;
-                                }
-                            }
-                        }
-                        match anim_res
-                        {
-                            Ok(raw_anim_mp4) => {
-                                // Normalize to 384x384 square H.264/AAC for Telegram round video note
-                                let final_mp4 = if tokio::fs::write(&anim_raw_path, &raw_anim_mp4).await.is_ok() {
-                                    let norm = tokio::process::Command::new(&cfg.ffmpeg_path)
-                                        .args([
-                                            "-y", "-v", "error",
-                                            "-i", &anim_raw_path.to_string_lossy(),
-                                            "-vf", "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,format=yuv420p",
-                                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                                            "-c:a", "aac", "-b:a", "96k",
-                                            "-movflags", "+faststart",
-                                            &anim_norm_path.to_string_lossy(),
-                                        ])
-                                        .output()
-                                        .await;
-                                    if norm.as_ref().map(|o| o.status.success()).unwrap_or(false) {
-                                        std::fs::read(&anim_norm_path).unwrap_or(raw_anim_mp4)
-                                    } else {
-                                        raw_anim_mp4
-                                    }
-                                } else {
-                                    raw_anim_mp4
-                                };
-                                let _ = std::fs::remove_file(&aud_path);
-                                let _ = std::fs::remove_file(&m4a_path);
-                                let _ = std::fs::remove_file(&drv_trimmed_path);
-                                let _ = std::fs::remove_file(&anim_raw_path);
-                                let _ = std::fs::remove_file(&anim_norm_path);
-                                return Ok(final_mp4);
-                            }
-                            Err(e) => {
-                                warn!("[FaceFusion] /animate ({}) failed ({}), returning base circle", mode, e);
-                                let _ = std::fs::remove_file(&m4a_path);
-                                let _ = std::fs::remove_file(&drv_trimmed_path);
-                                // Build clean static/zoompan base circle directly without hitting hanging /swap_video
-                                let img_path = tmp_dir.join(format!("cg_ff_fb_img_{}.png", uid));
-                                if tokio::fs::write(&img_path, &selfie_bytes).await.is_ok() {
-                                    let vf = "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,fps=24,format=yuv420p";
-                                    let fb = tokio::process::Command::new(&cfg.ffmpeg_path)
-                                        .args([
-                                            "-y", "-v", "error",
-                                            "-loop", "1", "-framerate", "24", "-i", &img_path.to_string_lossy(),
-                                            "-i", &aud_path.to_string_lossy(),
-                                            "-vf", vf,
-                                            "-map", "0:v:0", "-map", "1:a:0",
-                                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                                            "-c:a", "aac", "-b:a", "96k",
-                                            "-shortest", "-movflags", "+faststart",
-                                            &base_mp4_path.to_string_lossy(),
-                                        ])
-                                        .output()
-                                        .await;
-                                    let _ = std::fs::remove_file(&img_path);
-                                    let _ = std::fs::remove_file(&aud_path);
-                                    if fb.as_ref().map(|o| o.status.success()).unwrap_or(false) {
-                                        if let Ok(b) = std::fs::read(&base_mp4_path) {
-                                            let _ = std::fs::remove_file(&base_mp4_path);
-                                            return Ok(b);
-                                        }
-                                    }
-                                    let _ = std::fs::remove_file(&base_mp4_path);
-                                }
-                            }
-                        }
-                    }
-
-                    let use_driver = mode == "driver_swap";
-                    let driver_vid = if use_driver {
-                        crate::nightmare::pick_circle_driver_video()
-                    } else {
-                        None
-                    };
-                    let mut base_ready = false;
-                    let mut swap_weight: f32 = 0.0;
-
-                    if let Some(drv_path) = driver_vid {
-                        // Loop driver video (breathing + blinking + subtle head motion) to match Gemini TTS length
-                        let vf = "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,fps=24,format=yuv420p";
-                        let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-                            .args([
-                                "-y", "-v", "error",
-                                "-stream_loop", "-1", "-i", &drv_path.to_string_lossy(),
-                                "-i", &aud_path.to_string_lossy(),
-                                "-vf", vf,
-                                "-map", "0:v:0",
-                                "-map", "1:a:0",
-                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                                "-c:a", "aac", "-b:a", "96k",
-                                "-shortest", "-movflags", "+faststart",
-                                &base_mp4_path.to_string_lossy(),
-                            ])
-                            .output()
-                            .await;
-                        if let Ok(o) = out {
-                            if o.status.success() {
-                                base_ready = true;
-                                swap_weight = 0.85;
-                            }
-                        }
-                    }
-
-                    // Unique per-reply selfie + gentle breathing zoompan (default, or fallback if circle_driver.mp4 missing)
-                    if !base_ready {
-                        let img_path = tmp_dir.join(format!("cg_ff_img_{}.png", uid));
-                        if tokio::fs::write(&img_path, &selfie_bytes).await.is_ok() {
-                            let vf = "scale=416:416:force_original_aspect_ratio=increase,crop=416:416,zoompan=z='1.0+0.025*sin(on/28)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=384x384:fps=24,format=yuv420p";
-                            let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-                                .args([
-                                    "-y", "-v", "error",
-                                    "-loop", "1", "-framerate", "24", "-i", &img_path.to_string_lossy(),
-                                    "-i", &aud_path.to_string_lossy(),
-                                    "-vf", vf,
-                                    "-map", "0:v:0",
-                                    "-map", "1:a:0",
-                                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                                    "-c:a", "aac", "-b:a", "96k",
-                                    "-shortest", "-movflags", "+faststart",
-                                    &base_mp4_path.to_string_lossy(),
-                                ])
-                                .output()
-                                .await;
-                            let _ = std::fs::remove_file(&img_path);
-                            if let Ok(o) = out {
-                                base_ready = o.status.success();
-                                swap_weight = 0.0;
-                            }
-                        }
-                    }
-
-                    if base_ready {
-                        if let Ok(mut base_mp4) = std::fs::read(&base_mp4_path) {
-                            let _ = std::fs::remove_file(&base_mp4_path);
-                            let mut sync_res = crate::nightmare::lipsync_circle_via_facefusion(cfg, &selfie_bytes, &base_mp4, swap_weight).await;
-                            if let Err(ref e) = sync_res {
-                                if e.contains("HTTP 403") {
-                                    warn!("[FaceFusion] 403 on portrait/video, re-rolling 1 fresh photo via Nightmare");
-                                    if let Ok(retry_photo) = crate::nightmare::generate_unique_circle_selfie(cfg, hour, vibe).await {
-                                        if swap_weight == 0.0 {
-                                            let retry_img_path = tmp_dir.join(format!("cg_ff_retry_img_{}.png", uid));
-                                            if tokio::fs::write(&retry_img_path, &retry_photo).await.is_ok() {
-                                                let vf = "scale=416:416:force_original_aspect_ratio=increase,crop=416:416,zoompan=z='1.0+0.025*sin(on/28)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=384x384:fps=24,format=yuv420p";
-                                                let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-                                                    .args([
-                                                        "-y", "-v", "error",
-                                                        "-loop", "1", "-framerate", "24", "-i", &retry_img_path.to_string_lossy(),
-                                                        "-i", &aud_path.to_string_lossy(),
-                                                        "-vf", vf,
-                                                        "-map", "0:v:0",
-                                                        "-map", "1:a:0",
-                                                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                                                        "-c:a", "aac", "-b:a", "96k",
-                                                        "-shortest", "-movflags", "+faststart",
-                                                        &base_mp4_path.to_string_lossy(),
-                                                    ])
-                                                    .output()
-                                                    .await;
-                                                let _ = std::fs::remove_file(&retry_img_path);
-                                                if out.as_ref().map(|o| o.status.success()).unwrap_or(false) {
-                                                    if let Ok(new_base) = std::fs::read(&base_mp4_path) {
-                                                        base_mp4 = new_base;
-                                                    }
-                                                    let _ = std::fs::remove_file(&base_mp4_path);
-                                                }
-                                            }
-                                        }
-                                        sync_res = crate::nightmare::lipsync_circle_via_facefusion(cfg, &retry_photo, &base_mp4, swap_weight).await;
-                                    }
-                                }
-                            }
-                            let _ = std::fs::remove_file(&aud_path);
-                            match sync_res {
-                                Ok(synced_mp4) => return Ok(synced_mp4),
-                                Err(e) => {
-                                    warn!("[FaceFusion] EDTalk lip-sync failed ({}), returning base circle", e);
-                                    return Ok(base_mp4);
-                                }
-                            }
-                        }
-                    }
-                    let _ = std::fs::remove_file(&aud_path);
-                    let _ = std::fs::remove_file(&base_mp4_path);
-                }
-            }
-            (Err(e), _) => {
-                warn!("[FaceFusion] Unique selfie generation failed ({}), falling back", e);
-            }
-            (_, Err(e)) => {
-                return Err(e);
-            }
-        }
-    }
-
-    // Priority 0: Live per-reply photo -> Nightmare Mobile `saved:circle` (LivePortrait on Android NPU)
-    if cfg.nightmare_live_circle_enabled && !cfg.nightmare_api_url.trim().is_empty() {
-        let hour = chrono::Timelike::hour(&chrono::Local::now());
-        let (vid_res, ogg_res) = tokio::join!(
-            crate::nightmare::generate_live_circle_video(cfg, hour, vibe),
-            synthesize_voice_ogg(cfg, text, weather_cond, vibe)
-        );
-        match (vid_res, ogg_res) {
-            (Ok(raw_mp4), Ok(ogg)) => {
-                let uid = uuid::Uuid::new_v4();
-                let tmp_dir = std::env::temp_dir();
-                let src_vid = tmp_dir.join(format!("cg_nm_src_{}.mp4", uid));
-                let aud_path = tmp_dir.join(format!("cg_nm_aud_{}.ogg", uid));
-                let out_path = tmp_dir.join(format!("cg_nm_out_{}.mp4", uid));
-                if tokio::fs::write(&src_vid, &raw_mp4).await.is_ok() && tokio::fs::write(&aud_path, &ogg).await.is_ok() {
-                    let vf = "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,fps=24,format=yuv420p";
-                    let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-                        .args([
-                            "-y", "-v", "error",
-                            "-stream_loop", "-1", "-i", &src_vid.to_string_lossy(),
-                            "-i", &aud_path.to_string_lossy(),
-                            "-vf", vf,
-                            "-map", "0:v:0",
-                            "-map", "1:a:0",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
-                            "-c:a", "aac", "-b:a", "96k",
-                            "-shortest", "-movflags", "+faststart",
-                            &out_path.to_string_lossy(),
-                        ])
-                        .output()
-                        .await;
-                    let _ = std::fs::remove_file(&src_vid);
-                    let _ = std::fs::remove_file(&aud_path);
-                    if let Ok(o) = out {
-                        if o.status.success() {
-                            if let Ok(final_mp4) = std::fs::read(&out_path) {
-                                let _ = std::fs::remove_file(&out_path);
-                                return Ok(final_mp4);
-                            }
-                        }
-                    }
-                    let _ = std::fs::remove_file(&out_path);
-                }
-            }
-            (Err(e), _) => {
-                warn!("[Nightmare] Live circle failed ({}), falling back to local circles/", e);
-            }
-            (_, Err(e)) => {
-                return Err(e);
-            }
-        }
-    }
-
-    let exe_dir = Some(crate::config::data_dir());
-
-    // Priority 1: custom looping circle.mp4 next to exe
-    if let Some(mp4_loop) = exe_dir.as_ref().map(|d| d.join("circle.mp4")).filter(|p| p.exists()) {
-        let ogg = synthesize_voice_ogg(cfg, text, weather_cond, vibe).await?;
-        let uid = uuid::Uuid::new_v4();
-        let tmp_dir = std::env::temp_dir();
-        let aud_path = tmp_dir.join(format!("cg_aud_{}.ogg", uid));
-        let out_path = tmp_dir.join(format!("cg_cir_{}.mp4", uid));
-        tokio::fs::write(&aud_path, &ogg).await.map_err(|e| e.to_string())?;
-        let vf = "scale=384:384:force_original_aspect_ratio=increase,crop=384:384,format=yuv420p";
-        let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-            .args([
-                "-y", "-v", "error",
-                "-stream_loop", "-1", "-i", &mp4_loop.to_string_lossy(),
-                "-i", &aud_path.to_string_lossy(),
-                "-vf", vf,
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
-                "-c:a", "aac", "-b:a", "80k", "-ar", "44100", "-ac", "1",
-                "-shortest", "-movflags", "+faststart",
-                &out_path.to_string_lossy(),
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("ffmpeg custom circle.mp4 spawn: {}", e))?;
-        let _ = std::fs::remove_file(&aud_path);
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&out_path);
-            return Err(format!("ffmpeg custom circle.mp4 failed: {}", String::from_utf8_lossy(&out.stderr)));
-        }
-        let bytes = std::fs::read(&out_path).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&out_path);
-        return Ok(bytes);
-    }
-
-    // Priority 2: custom circle.jpg next to exe (gentle breathing zoom)
-    if let Some(custom_jpg) = exe_dir.as_ref().map(|d| d.join("circle.jpg")).and_then(|p| std::fs::read(p).ok()) {
-        let ogg = synthesize_voice_ogg(cfg, text, weather_cond, vibe).await?;
-        let uid = uuid::Uuid::new_v4();
-        let tmp_dir = std::env::temp_dir();
-        let img_path = tmp_dir.join(format!("cg_ava_{}.jpg", uid));
-        let aud_path = tmp_dir.join(format!("cg_aud_{}.ogg", uid));
-        let mp4_path = tmp_dir.join(format!("cg_cir_{}.mp4", uid));
-        tokio::fs::write(&img_path, &custom_jpg).await.map_err(|e| e.to_string())?;
-        tokio::fs::write(&aud_path, &ogg).await.map_err(|e| e.to_string())?;
-        let vf = "scale=430:430,crop=384:384:23+10*sin(t*1.4):23+8*cos(t*1.1),format=yuv420p";
-        let out = tokio::process::Command::new(&cfg.ffmpeg_path)
-            .args([
-                "-y", "-v", "error",
-                "-loop", "1", "-framerate", "20", "-i", &img_path.to_string_lossy(),
-                "-i", &aud_path.to_string_lossy(),
-                "-vf", vf,
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
-                "-c:a", "aac", "-b:a", "64k", "-ar", "44100", "-ac", "1",
-                "-shortest", "-movflags", "+faststart",
-                &mp4_path.to_string_lossy(),
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("ffmpeg circle.jpg spawn: {}", e))?;
-        let _ = std::fs::remove_file(&img_path);
-        let _ = std::fs::remove_file(&aud_path);
-        if !out.status.success() {
-            let _ = std::fs::remove_file(&mp4_path);
-            return Err(format!("ffmpeg circle.jpg failed: {}", String::from_utf8_lossy(&out.stderr)));
-        }
-        let mp4_bytes = std::fs::read(&mp4_path).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&mp4_path);
-        return Ok(mp4_bytes);
-    }
-
-    // Default (v51): Pure-Rust 20 FPS spectral phoneme anime lip-sync + blinking + live environment!
-    let pcm24k = synthesize_voice_pcm24k(cfg, text).await?;
-    crate::lipsync::render_phoneme_circle_mp4(&cfg.ffmpeg_path, &pcm24k, text, weather_cond, vibe).await
-}
-
-/// Spontaneous first-message loop: Sophia randomly reaches out in Telegram like a real girlfriend!
 fn spawn_spontaneous_telegram_loop(state: Arc<AppState>) {
     tokio::spawn(async move {
         // Wait 2.5 to 5 hours between spontaneous pings (natural, never spammy)

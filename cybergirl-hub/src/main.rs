@@ -7,8 +7,6 @@ mod life_journal;
 mod watch_together;
 mod dj_visualizer;
 mod gemini;
-mod lipsync;
-mod lipsync_assets;
 mod music;
 mod nightmare;
 mod pc_tools;
@@ -241,38 +239,10 @@ async fn main() {
             .spawn();
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        match launch_sophia_pet_exe() {
-            Ok(msg) => info!("Desktop Pet auto-launch: {}", msg),
-            Err(e) => info!("Desktop Pet auto-launch skipped: {}", e),
-        }
-    }
-
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await
     .expect("Server error");
-}
-
-
-pub fn launch_sophia_pet_exe() -> Result<String, String> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("sophia-pet.exe"));
-        }
-    }
-    candidates.push(std::path::PathBuf::from("sophia-pet.exe"));
-    for cand in candidates {
-        if cand.exists() {
-            match std::process::Command::new(&cand).spawn() {
-                Ok(_) => return Ok(format!("Запущен {}", cand.display())),
-                Err(e) => return Err(format!("Ошибка запуска {}: {}", cand.display(), e)),
-            }
-        }
-    }
-    Err("sophia-pet.exe не найден рядом с cybergirl-hub.exe".to_string())
 }

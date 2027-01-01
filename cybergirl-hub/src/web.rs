@@ -25,7 +25,6 @@ use crate::gemini::{run_gemini_session, GeminiInbound};
 use crate::state::{AppState, DeviceInfo};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
-const CALL_HTML: &str = include_str!("call.html");
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -93,20 +92,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/stt/health", get(api_stt_health))
         .route("/api/nightmare/test", get(api_nightmare_test))
         .route("/api/llmhub_video/test", get(api_llmhub_video_test))
-        .route("/api/llmhub_video/pet_clip", post(api_llmhub_pet_clip))
-        .route("/api/facefusion/test", get(api_facefusion_test))
         .route("/api/channel/test", post(api_test_channel))
-        .route("/call", get(call_page))
-        .route("/api/avatar/meta", get(api_avatar_meta))
         .route("/api/avatar/base.jpg", get(api_avatar_base))
-        .route("/api/avatar/patch/:name", get(api_avatar_patch))
-        .route("/api/pet/interact", post(api_pet_interact))
-        .route("/api/pet/launch", post(api_pet_launch))
         .route("/api/threat/latest", get(api_threat_latest))
-        .route("/api/pet/live", get(api_pet_live))
         .route("/api/threat/test", post(api_threat_test))
-        .route("/api/call/chat", post(api_call_chat))
-        .route("/api/call/audio", post(api_call_audio).layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/life_journal", get(api_get_life_journal))
         .route("/api/life_journal/beat", post(api_trigger_life_beat))
         .route("/api/living_core", get(api_get_living_core))
@@ -1177,205 +1166,13 @@ async fn api_tg_spontaneous(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 // ==================== v53 Living Companion Suite (/pet, /call, Watch-Together, Life Journal) ====================
 
-async fn call_page() -> Html<&'static str> {
-    Html(CALL_HTML)
-}
-
-async fn api_avatar_meta() -> Json<Value> {
-    use crate::lipsync_assets::*;
-    Json(json!({
-        "canvas_size": CANVAS_SIZE,
-        "mouth_x": MOUTH_X, "mouth_y": MOUTH_Y, "mouth_w": MOUTH_W, "mouth_h": MOUTH_H,
-        "eye_x": EYE_X, "eye_y": EYE_Y, "eye_w": EYE_W, "eye_h": EYE_H,
-    }))
-}
+const SOPHIA_AVATAR_JPG: &[u8] = include_bytes!("avatars/sophia_klein_ref.jpg");
 
 async fn api_avatar_base() -> impl IntoResponse {
     (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "public, max-age=86400")],
-        crate::lipsync_assets::BASE_JPG,
+        [(axum::http::header::CONTENT_TYPE, "image/jpeg"), (axum::http::header::CACHE_CONTROL, "public, max-age=86400")],
+        SOPHIA_AVATAR_JPG,
     )
-}
-
-async fn api_avatar_patch(Path(name): Path<String>) -> impl IntoResponse {
-    use crate::lipsync_assets::*;
-    let data: Option<&'static [u8]> = match name.as_str() {
-        "a" => Some(VISEME_A),
-        "o" => Some(VISEME_O),
-        "e" => Some(VISEME_E),
-        "s" => Some(VISEME_S),
-        "blink" => Some(EYE_BLINK),
-        "happy" => Some(EYE_HAPPY),
-        "surprised" => Some(EYE_SURPRISED),
-        "glance" => Some(EYE_GLANCE),
-        _ => None,
-    };
-    match data {
-        Some(bytes) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "public, max-age=86400")],
-            bytes,
-        ).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct PetInteractReq {
-    #[allow(dead_code)]
-    action: Option<String>,
-}
-
-async fn api_pet_interact(
-    State(state): State<Arc<AppState>>,
-    Json(_req): Json<PetInteractReq>,
-) -> Json<Value> {
-    let phrases = [
-        "хихи, щекотно же! ✨",
-        "мурр… вот так я люблю ❤️",
-        "эй, аккуратнее с моей причёской! 😉",
-        "ой, ты меня балуешь сегодня ~",
-        "ты чего такой ласковый? мне нравится ❤️",
-    ];
-    let idx = (chrono::Utc::now().timestamp_subsec_nanos() as usize) % phrases.len();
-    let reply = phrases[idx];
-    let affection = {
-        let mut rel = state.relationship.write().await;
-        rel.affection = (rel.affection + 1).clamp(15, 100);
-        rel.save();
-        rel.affection
-    };
-    let _ = state.device_cmd_tx.send(json!({ "type": "emotion", "emotion": "loving" }).to_string());
-    Json(json!({ "ok": true, "affection": affection, "reply": reply }))
-}
-
-#[derive(Deserialize)]
-struct CallChatReq {
-    text: String,
-    #[serde(default)]
-    with_audio: bool,
-}
-
-async fn api_call_chat(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<CallChatReq>,
-) -> Json<Value> {
-    let user_text = req.text.trim();
-    if user_text.is_empty() {
-        return Json(json!({ "ok": false, "error": "empty text" }));
-    }
-    let cfg = state.config.read().await.clone();
-
-    let mood_now = {
-        let mut rel = state.relationship.write().await;
-        rel.on_user_message(user_text, false);
-        {
-            let mut lc = state.living_core.write().await;
-            let mut kg = state.knowledge_graph.write().await;
-            lc.on_user_message(user_text, false, &mut kg);
-        }
-        rel.mood.clone()
-    };
-    {
-        let mut eps = state.episodes.write().await;
-        eps.maybe_capture_heuristic(user_text, false, &mood_now, "call");
-    }
-
-    let unified_mem = crate::conversation::build_unified_memory_context(&state, user_text, 900).await;
-    let (_, living_block) = state.living_mood_summary().await;
-    let sys = format!(
-        "Ты — София, живая, тёплая и остроумная 18-летняя киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Вы сейчас общаетесь на рабочем столе ПК / в видеозвонке. Помни факты из памяти и прошлых диалогов. Отвечай коротко (1-3 живые фразы), естественно, с лёгким флиртом и юмором, без списков и без «чем помочь».{}{}",
-        living_block,
-        if unified_mem.is_empty() { String::new() } else { format!("
-{}", unified_mem) }
-    );
-
-    let hist_text: String = {
-        let hist = state.chat_history.read().await;
-        hist.turns
-            .iter()
-            .rev()
-            .take(6)
-            .rev()
-            .map(|t| format!("{}: {}", if t.role == "user" { "Саша" } else { "София" }, t.text))
-            .collect::<Vec<_>>()
-            .join("
-")
-    };
-    let user_prompt = if hist_text.is_empty() {
-        user_text.to_string()
-    } else {
-        format!("Недавний разговор:
-{}
-Саша: {}", hist_text, user_text)
-    };
-    let reply = crate::llm_router::chat_local_text(
-        &state,
-        crate::llm_router::LlmPriority::Interactive,
-        "browser_call",
-        false,
-        &sys,
-        &user_prompt,
-        200,
-        0.85,
-        30,
-    )
-    .await
-    .unwrap_or_else(|_| "Локальная Gemma чуть задумалась — скажи ещё разок?".to_string());
-
-    {
-        let mut hist = state.chat_history.write().await;
-        hist.add_turn("user", user_text.to_string());
-        hist.add_turn("assistant", reply.clone());
-    }
-    {
-        let st_mem = state.clone();
-        let transcript = vec![
-            format!("Пользователь: {}", user_text),
-            format!("София: {}", reply),
-        ];
-        tokio::spawn(async move {
-            crate::memory_auto::extract_and_save_memories(st_mem, transcript).await;
-        });
-    }
-    state.push_log("user", format!("Call/Pet: {}", user_text)).await;
-    state.push_log("ai", format!("Call/Pet: {}", reply)).await;
-
-    let low = reply.to_lowercase();
-    let emotion = if low.contains("хах") || low.contains("мил") || low.contains("любл") || low.contains("❤️") || low.contains("😄") {
-        "happy"
-    } else if low.contains("ого") || low.contains("вау") || low.contains("?!") {
-        "surprised"
-    } else if low.contains("хм") || low.contains("дума") {
-        "thinking"
-    } else {
-        "neutral"
-    };
-
-    let audio_wav_b64 = if req.with_audio {
-        use base64::Engine;
-        use chrono::Timelike;
-        let w_cond = state.weather.read().await.cond.clone();
-        let vibe = state.relationship.read().await.vibe.clone();
-        match crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
-            Ok(pcm) => {
-                let amb = crate::lipsync::mix_room_ambient_pcm24k(&pcm, &w_cond, &vibe, chrono::Local::now().hour());
-                let wav = crate::lipsync::build_wav_24k_pub(&amb);
-                Some(base64::engine::general_purpose::STANDARD.encode(wav))
-            }
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-
-    Json(json!({
-        "ok": true,
-        "reply": reply,
-        "emotion": emotion,
-        "audio_wav_b64": audio_wav_b64,
-    }))
 }
 
 async fn api_get_life_journal(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -1432,100 +1229,6 @@ async fn api_watch_together(
         "ok": true,
         "enabled": state.watch_together_enabled.load(Ordering::Relaxed),
         "interval_sec": state.watch_together_interval_sec.load(Ordering::Relaxed),
-    }))
-}
-
-
-async fn api_pet_launch() -> Json<Value> {
-    match crate::launch_sophia_pet_exe() {
-        Ok(msg) => Json(json!({ "ok": true, "message": msg })),
-        Err(err) => Json(json!({ "ok": false, "error": err })),
-    }
-}
-
-#[derive(Deserialize)]
-struct CallAudioReq {
-    audio_b64: String,
-    #[serde(default)]
-    mime_type: String,
-    #[serde(default)]
-    with_audio: bool,
-}
-
-async fn api_call_audio(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<CallAudioReq>,
-) -> Json<Value> {
-    let b64 = req.audio_b64.trim();
-    if b64.is_empty() {
-        return Json(json!({ "ok": false, "error": "Пустое аудио" }));
-    }
-    let cfg = state.config.read().await.clone();
-
-    let raw_mime = req.mime_type.split(';').next().unwrap_or("audio/webm").trim();
-    let mime = if raw_mime.starts_with("audio/") { raw_mime } else { "audio/webm" };
-
-    let (_, living_block) = state.living_mood_summary().await;
-    let rel_block = state.relationship.read().await.as_prompt_block();
-    let ep_block = state.episodes.read().await.as_prompt_block();
-    let journal_block = state.life_journal.read().await.as_prompt_block();
-    let sys = format!(
-        "Ты — София, живая, тёплая и остроумная 18-летняя киберпанк-девушка. ВСЕГДА говори строго в ЖЕНСКОМ роде (поняла, сделала, рада). Вы сейчас на живом видеозвонке — пользователь только что сказал тебе голосовое сообщение. Отвечай коротко (1-3 живые фразы), естественно, с лёгким флиртом и юмором, без списков и без «чем помочь».{}{}{}{}",
-        living_block, rel_block, ep_block, journal_block
-    );
-
-    let _ = (&mime, &b64);
-    let reply = crate::llm_router::chat_local_text(
-        &state,
-        crate::llm_router::LlmPriority::Interactive,
-        "browser_call_voice",
-        false,
-        &sys,
-        "Пользователь прислал голосовое сообщение. Ответь коротко и тепло, что в 100% локальном режиме лучше писать текстом или говорить через GigaAM-микрофон.",
-        140,
-        0.7,
-        25,
-    )
-    .await
-    .unwrap_or_else(|_| "Я в 100% локальном режиме — напиши текстом или скажи через локальный микрофон!".to_string());
-
-    state.push_log("user", "Call Voice (Android/Web)".to_string()).await;
-    state.push_log("ai", format!("Call: {}", reply)).await;
-
-    let low = reply.to_lowercase();
-    let emotion = if low.contains("хах") || low.contains("мил") || low.contains("любл") || low.contains("❤️") || low.contains("😄") {
-        "happy"
-    } else if low.contains("ого") || low.contains("вау") || low.contains("?!") {
-        "surprised"
-    } else if low.contains("хм") || low.contains("дума") {
-        "thinking"
-    } else {
-        "neutral"
-    };
-
-    let audio_wav_b64 = if req.with_audio {
-        use base64::Engine;
-        use chrono::Timelike;
-        let w_cond = state.weather.read().await.cond.clone();
-        let vibe = state.relationship.read().await.vibe.clone();
-        match crate::telegram::synthesize_voice_pcm24k_pub(&cfg, &reply).await {
-            Ok(pcm) => {
-                let amb = crate::lipsync::mix_room_ambient_pcm24k(&pcm, &w_cond, &vibe, chrono::Local::now().hour());
-                let wav = crate::lipsync::build_wav_24k_pub(&amb);
-                Some(base64::engine::general_purpose::STANDARD.encode(wav))
-            }
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-
-    Json(json!({
-        "ok": true,
-        "reply": reply,
-        "emotion": emotion,
-        "audio_wav_b64": audio_wav_b64,
-        "vibe": state.relationship.read().await.vibe
     }))
 }
 
@@ -1591,82 +1294,6 @@ async fn api_threat_test(
         .emit_threat_visual_ex(kind, label, &summary, req.count.unwrap_or(2), &sev, &zone)
         .await;
     Json(json!({ "ok": true, "event": ev }))
-}
-
-async fn api_pet_live(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let speaking = state.is_voice_speaking_now();
-    let emotion = state
-        .live_emotion
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| "neutral".to_string());
-    let emotion_seq = state.live_emotion_seq.load(std::sync::atomic::Ordering::Relaxed);
-    let reply = state
-        .live_reply_text
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let reply_seq = state.live_reply_seq.load(std::sync::atomic::Ordering::Relaxed);
-    let alert = state.alert_status.read().await.clone();
-    let weather = state.weather.read().await.clone();
-    let eff_cond = if weather.mode == "auto" {
-        weather.cond.clone()
-    } else {
-        weather.mode.clone()
-    };
-    let w_low = eff_cond.to_lowercase();
-    let weather_rain = w_low.contains("rain") || w_low.contains("storm") || w_low.contains("snow") || w_low.contains("drizzle");
-    let weather_cold = !weather.updated_at.is_empty() && weather.temp_c <= 5;
-    let pm = state.phone_music.read().await.clone();
-    let now_u = chrono::Utc::now().timestamp();
-    let phone_music_playing = pm.playing && (now_u - pm.updated_unix).abs() <= 7;
-    Json(json!({
-        "speaking": speaking,
-        "emotion": emotion,
-        "emotion_seq": emotion_seq,
-        "reply_seq": reply_seq,
-        "reply": reply,
-        "alert_active": alert.active,
-        "alert_region": alert.region,
-        "weather_cond": eff_cond,
-        "weather_temp": weather.temp_c,
-        "weather_rain": weather_rain,
-        "weather_cold": weather_cold,
-        "phone_music_playing": phone_music_playing,
-        "phone_music_vibe": pm.vibe,
-        "phone_music_bpm": pm.bpm,
-        "phone_music_energy": pm.energy,
-        "weather_city": weather.city,
-        "watch_together_enabled": state.watch_together_enabled.load(Ordering::Relaxed)
-    }))
-}
-
-async fn api_llmhub_pet_clip(
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<Value>,
-) -> Json<Value> {
-    let slot = body.get("slot").and_then(|v| v.as_str()).unwrap_or("idle").trim().to_string();
-    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let cfg = state.config.read().await.clone();
-    match crate::nightmare::generate_pet_clip(&cfg, &slot, &action).await {
-        Ok((path, _)) => {
-            let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            state.push_log("info", format!("[LLMHub-Video] Сохранён клип пета (Web UI): {}", path.display())).await;
-            Json(json!({ "ok": true, "file": file, "path": path.display().to_string(), "slot": slot }))
-        }
-        Err(e) => {
-            state.push_log("error", format!("[LLMHub-Video] Ошибка клипа пета ({}): {}", slot, e)).await;
-            Json(json!({ "ok": false, "error": e }))
-        }
-    }
-}
-
-async fn api_facefusion_test(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let cfg = state.config.read().await.clone();
-    match crate::nightmare::check_facefusion_health(&cfg).await {
-        Ok(v) => Json(v),
-        Err(e) => Json(json!({ "ok": false, "error": e })),
-    }
 }
 
 async fn api_llmhub_video_test(State(state): State<Arc<AppState>>) -> Json<Value> {

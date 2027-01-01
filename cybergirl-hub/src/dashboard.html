@@ -339,9 +339,8 @@
       <select id="tgReplyMode" onchange="saveConfig()">
         <option value="text">Текст</option>
         <option value="voice">Голосовые сообщения (sendVoice)</option>
-        <option value="circle">Живые видео-кружочки (sendVideoNote)</option>
       </select>
-      <label style="margin-top:8px;">Синтез голоса (TTS для голосовых, кружков и /call)</label>
+      <label style="margin-top:8px;">Синтез голоса (TTS для голосовых и локального чата)</label>
       <select id="ttsProvider" onchange="toggleTtsProvider(); saveConfig()">
         <option value="silero" selected>Supertonic 3 (Sophia + ru_dict.txt) / Silero v5 ONNX локально</option>
       </select>
@@ -381,8 +380,6 @@
         <span id="relBadge" style="font-size:12px;color:var(--pink);">❤️ Близость: --</span>
       </div>
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <a href="/call" target="_blank" style="text-decoration:none;background:linear-gradient(135deg,#00b4d8,#ff3cac);color:#fff;padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:600;">📞 Видеозвонок (/call)</a>
-        <button type="button" onclick="launchDesktopPet()" style="background:#1e264a;border:1px solid rgba(0,240,255,0.35);color:#dff8ff;padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:600;cursor:pointer;">🧚 Запустить Desktop Pet</button>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cde7ff;cursor:pointer;">
           <input type="checkbox" id="watchTogEn" onchange="toggleWatchTogether()"> 👀 Смотрим и кодим (E4B)
         </label>
@@ -475,35 +472,7 @@
           <label style="font-size:11.5px;color:#9eb3d6;">Негативный промпт (Negative prompt):</label>
           <textarea id="nightmareNegPrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
         </div>
-        <div class="row" style="align-items:center;margin-top:6px;">
-          <label class="chk" style="margin:0;"><input id="nightmareLiveCircle" type="checkbox" onchange="saveConfig()"><span>🎥 Живой кружок на каждый ответ (фото → LivePortrait)</span></label>
-          <input id="nightmareCircleFlow" placeholder="saved:circle" style="width:135px;" title="Имя сохранённого флоу в Nightmare Mobile" />
-        </div>
         <div id="nightmareStatus" style="font-size:11.5px;color:#9eb3d6;margin-top:4px;">Команды в Telegram: /selfie [описание], /img &lt;промпт&gt; (или просто попроси Софию)</div>
-      </div>
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
-        <div style="font-size:13px;font-weight:600;color:var(--cyan);margin-bottom:6px;">🗣️ FaceFusion Mobile API (EDTalk липсинк на порту 8760)</div>
-        <div class="row">
-          <input id="facefusionUrl" placeholder="http://192.168.1.174:8760" style="flex:1.5;" />
-          <button type="button" class="sec" onclick="testFaceFusionApi()">Проверить FaceFusion API</button>
-        </div>
-        <div class="row" style="align-items:center;margin-top:6px;">
-          <label class="chk" style="margin:0;"><input id="facefusionCircles" type="checkbox" onchange="saveConfig()"><span>🗣️ Живые кружочки (Nightmare + Gemini TTS → FaceFusion EDTalk)</span></label>
-          <select id="facefusionMode" onchange="saveConfig()" style="width:270px;">
-            <option value="animate_driver">Уникальное фото + circle_driver.mp4 + EDTalk (/animate)</option>
-            <option value="unique_selfie">Уникальное фото Nightmare → EDTalk (/swap_video)</option>
-            <option value="driver_swap">Видео circle_driver.mp4 + лицо Nightmare + EDTalk</option>
-          </select>
-        </div>
-        <div style="margin-top:6px;">
-          <label style="font-size:11.5px;color:#9eb3d6;">Отдельный промпт для кружочков (не влияет на /selfie):</label>
-          <textarea id="nightmareCirclePrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
-        </div>
-        <div style="margin-top:6px;">
-          <label style="font-size:11.5px;color:#9eb3d6;">Негативный промпт для кружочков:</label>
-          <textarea id="nightmareCircleNegPrompt" rows="2" style="width:100%;margin-top:3px;font-size:12px;"></textarea>
-        </div>
-        <div id="facefusionStatus" style="font-size:11.5px;color:#9eb3d6;margin-top:4px;">Режим /animate: уникальное фото из Nightmare + моргание/движения из circle_driver.mp4 + EDTalk липсинк</div>
       </div>
       <div class="row">
         <button onclick="saveConfig()">Сохранить Telegram</button>
@@ -824,8 +793,6 @@ async function loadConfig() {
   document.getElementById('nightmareCfg').value = activePreset.cfg;
   document.getElementById('nightmareSelfiePrompt').value = cfgCache.nightmare_selfie_prompt || '';
   document.getElementById('nightmareNegPrompt').value = cfgCache.nightmare_negative_prompt || '';
-  document.getElementById('nightmareLiveCircle').checked = cfgCache.nightmare_live_circle_enabled !== false;
-  document.getElementById('nightmareCircleFlow').value = cfgCache.nightmare_circle_flow || 'saved:circle';
   document.getElementById('nightmareSelfieKleinEnabled').checked = cfgCache.nightmare_selfie_klein_enabled !== false;
   document.getElementById('nightmareSelfieKleinUpscale').checked = cfgCache.nightmare_selfie_klein_upscale !== false;
   document.getElementById('nightmareUpscaler').value = cfgCache.nightmare_upscaler || 'upscaler_realistic';
@@ -834,9 +801,6 @@ async function loadConfig() {
   document.getElementById('nightmareSelfieKleinSize').value = String(cfgCache.nightmare_selfie_klein_size || 512);
   document.getElementById('nightmareSelfieKleinSteps').value = cfgCache.nightmare_selfie_klein_steps || 4;
   document.getElementById('nightmareSelfieRefPath').value = cfgCache.nightmare_selfie_ref_path || '';
-  document.getElementById('facefusionUrl').value = cfgCache.facefusion_api_url || '';
-  document.getElementById('facefusionCircles').checked = !!cfgCache.facefusion_lipsync_circles;
-  document.getElementById('facefusionMode').value = cfgCache.facefusion_circle_mode || 'animate_driver';
   const taid = document.getElementById('tuyaAccessId'); if (taid) taid.value = cfgCache.tuya_access_id || '';
   const tsec = document.getElementById('tuyaAccessSecret'); if (tsec) tsec.value = cfgCache.tuya_access_secret || '';
   const treg = document.getElementById('tuyaRegion'); if (treg) treg.value = cfgCache.tuya_region || 'eu';
@@ -857,8 +821,6 @@ async function loadConfig() {
   const mtId = document.getElementById('tgMtApiId'); if (mtId) mtId.value = cfgCache.tg_mtproto_api_id || '';
   const mtHash = document.getElementById('tgMtApiHash'); if (mtHash) mtHash.value = cfgCache.tg_mtproto_api_hash || '';
   refreshTgMtStatus();
-  document.getElementById('nightmareCirclePrompt').value = cfgCache.nightmare_circle_prompt || '';
-  document.getElementById('nightmareCircleNegPrompt').value = cfgCache.nightmare_circle_negative_prompt || '';
   document.getElementById('autoMemEn').checked = cfgCache.auto_memory_enabled !== false;
   if (document.getElementById('autoMemModel')) document.getElementById('autoMemModel').value = 'local';
   document.getElementById('proMorningEn').checked = cfgCache.proactive_morning_enabled !== false;
@@ -931,8 +893,6 @@ async function saveConfig() {
   window._lastNightmareModel = curNm;
   cfgCache.nightmare_selfie_prompt = document.getElementById('nightmareSelfiePrompt').value.trim();
   cfgCache.nightmare_negative_prompt = document.getElementById('nightmareNegPrompt').value.trim();
-  cfgCache.nightmare_live_circle_enabled = document.getElementById('nightmareLiveCircle').checked;
-  cfgCache.nightmare_circle_flow = document.getElementById('nightmareCircleFlow').value.trim() || 'saved:circle';
   cfgCache.nightmare_selfie_klein_enabled = document.getElementById('nightmareSelfieKleinEnabled').checked;
   cfgCache.nightmare_selfie_klein_upscale = document.getElementById('nightmareSelfieKleinUpscale').checked;
   cfgCache.nightmare_upscaler = document.getElementById('nightmareUpscaler').value || 'upscaler_realistic';
@@ -941,9 +901,6 @@ async function saveConfig() {
   cfgCache.nightmare_selfie_klein_size = parseInt(document.getElementById('nightmareSelfieKleinSize').value, 10) || 512;
   cfgCache.nightmare_selfie_klein_steps = parseInt(document.getElementById('nightmareSelfieKleinSteps').value, 10) || 4;
   cfgCache.nightmare_selfie_ref_path = document.getElementById('nightmareSelfieRefPath').value.trim();
-  cfgCache.facefusion_api_url = document.getElementById('facefusionUrl').value.trim();
-  cfgCache.facefusion_lipsync_circles = document.getElementById('facefusionCircles').checked;
-  cfgCache.facefusion_circle_mode = document.getElementById('facefusionMode').value || 'animate_driver';
   cfgCache.tuya_access_id = (document.getElementById('tuyaAccessId')?.value || '').trim();
   cfgCache.tuya_access_secret = (document.getElementById('tuyaAccessSecret')?.value || '').trim();
   cfgCache.tuya_region = document.getElementById('tuyaRegion')?.value || 'eu';
@@ -963,8 +920,6 @@ async function saveConfig() {
   cfgCache.userside_notepad_sync = !!document.getElementById('usNotepadSync')?.checked;
   cfgCache.tg_mtproto_api_id = parseInt(document.getElementById('tgMtApiId')?.value || '0', 10) || 0;
   cfgCache.tg_mtproto_api_hash = (document.getElementById('tgMtApiHash')?.value || '').trim();
-  cfgCache.nightmare_circle_prompt = document.getElementById('nightmareCirclePrompt').value.trim();
-  cfgCache.nightmare_circle_negative_prompt = document.getElementById('nightmareCircleNegPrompt').value.trim();
   cfgCache.auto_memory_enabled = document.getElementById('autoMemEn').checked;
   cfgCache.auto_memory_model = 'local';
   cfgCache.proactive_morning_enabled = document.getElementById('proMorningEn').checked;
@@ -1360,60 +1315,6 @@ async function testLlmHubVideoApi() {
       box.style.color = 'var(--green)';
       const mods = (j.downloaded_models && j.downloaded_models.length) ? (' | Модели: ' + j.downloaded_models.join(', ')) : '';
       box.textContent = '✅ LLM Hub Video API на связи! Статус: ' + (j.status || 'idle') + mods;
-    } else {
-      box.style.color = 'var(--pink)';
-      box.textContent = '❌ ' + (j.error || 'Нет ответа');
-    }
-  } catch (e) {
-    box.style.color = 'var(--pink)';
-    box.textContent = '❌ Ошибка запроса: ' + e;
-  }
-}
-
-async function generatePetClip() {
-  await saveConfig();
-  const slot = document.getElementById('petClipSlot').value;
-  const action = document.getElementById('petClipAction').value.trim();
-  const btn = document.getElementById('petClipBtn');
-  const box = document.getElementById('petClipStatus');
-  btn.disabled = true;
-  box.style.color = '#9eb3d6';
-  box.textContent = '⏳ Генерирую клип (' + slot + ') на NPU телефона (~40 сек)...';
-  try {
-    const r = await fetch('/api/llmhub_video/pet_clip', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slot, action })
-    });
-    const j = await r.json();
-    if (j.ok) {
-      box.style.color = 'var(--green)';
-      box.textContent = '✅ Готово! Сохранён в C:\\mcp\\clips\\' + j.file;
-    } else {
-      box.style.color = 'var(--pink)';
-      box.textContent = '❌ ' + (j.error || 'Ошибка генерации');
-    }
-  } catch (e) {
-    box.style.color = 'var(--pink)';
-    box.textContent = '❌ Ошибка запроса: ' + e;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function testFaceFusionApi() {
-  await saveConfig();
-  const box = document.getElementById('facefusionStatus');
-  box.style.color = '#9eb3d6';
-  box.textContent = 'Проверяю FaceFusion Mobile API...';
-  try {
-    const r = await fetch('/api/facefusion/test');
-    const j = await r.json();
-    if (j.ok) {
-      box.style.color = 'var(--green)';
-      const tier = j.tier ? (' | NPU: ' + j.tier) : '';
-      const miss = (j.missing && j.missing.length) ? (' | Нет моделей: ' + j.missing.join(', ')) : ' | Все модели готовы';
-      box.textContent = '✅ FaceFusion API на связи!' + tier + miss;
     } else {
       box.style.color = 'var(--pink)';
       box.textContent = '❌ ' + (j.error || 'Нет ответа');
@@ -1918,15 +1819,6 @@ async function testSkyLevel(sev) {
   const kind = sev === 'clear' ? 'clear' : (sev === 'warning' ? 'recon' : 'shahed_jet');
   await fetch('/api/threat/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ kind, severity: sev, count: 2 }) });
   pollStatus();
-}
-async function launchDesktopPet() {
-  try {
-    const r = await fetch('/api/pet/launch', { method: 'POST' });
-    const d = await r.json();
-    alert(d.ok ? ('✅ ' + d.message) : ('⚠️ ' + (d.error || 'Не удалось запустить sophia-pet.exe')));
-  } catch {
-    alert('Ошибка связи с хабом');
-  }
 }
 async function triggerWatchNow() {
   const r = await fetch('/api/watch_together', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ trigger_now: true }) });

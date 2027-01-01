@@ -1278,9 +1278,6 @@ pub async fn execute_module(state: Arc<AppState>, module_id: u32, trigger_input:
             }
             ModuleStep::SetEmotion { emotion } => {
                 state.send_device_json(&json!({ "type": "emotion", "emotion": emotion }));
-                let _ = state
-                    .pet_tx
-                    .send(json!({ "type": "living_core", "emotion": emotion }).to_string());
             }
             ModuleStep::AddKnowledge { subject, predicate, object } => {
                 let subj = subject.replace("{{context}}", &ctx_buf).replace("{{input}}", trigger_input);
