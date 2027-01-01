@@ -2004,7 +2004,17 @@ class LanApiServer(
             .build()
         )
         if (streamUrl != null) {
-          setDataSource(streamUrl)
+          val ua = when {
+            streamUrl.contains("c=ANDROID_VR") ->
+              "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip"
+            streamUrl.contains("c=IOS") ->
+              "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            streamUrl.contains("c=ANDROID") ->
+              "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+            else ->
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+          }
+          setDataSource(ctx, android.net.Uri.parse(streamUrl), mapOf("User-Agent" to ua))
         } else {
           setDataSource(musicFile.absolutePath)
         }

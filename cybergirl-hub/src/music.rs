@@ -314,6 +314,18 @@ fn music_cache_path(key: &str) -> std::path::PathBuf {
 
 /// Downloads a YouTube audio stream at full speed in 2 MB Range chunks into %TEMP%/cybergirl_music_cache
 /// so ffplay plays 100% locally from disk with ZERO TLS 10054 drops and instant pause/resume!
+fn pick_googlevideo_ua(url: &str) -> &'static str {
+    if url.contains("c=ANDROID_VR") {
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip"
+    } else if url.contains("c=IOS") {
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    } else if url.contains("c=ANDROID") {
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+    } else {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+    }
+}
+
 async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<std::path::PathBuf> {
     if stream_url.is_empty() || stream_url.contains(".m3u8") || stream_url.contains("manifest") {
         warn!("Music cache skip: empty or HLS/manifest stream URL");
@@ -328,10 +340,19 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
     }
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(14))
         .build()
         .ok()?;
+
+    // v2.14.3: YouTube googlevideo.com binds stream URLs to the InnerTube client User-Agent (c=ANDROID_VR/IOS/ANDROID).
+    let primary_ua = pick_googlevideo_ua(stream_url);
+    let ua_candidates: [&str; 4] = [
+        primary_ua,
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip",
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+    ];
+    let mut active_ua: &str = primary_ua;
 
     // Fast Range-chunked download (2 MB chunks never hit YouTube's long-socket 10054 reset!)
     const CHUNK: u64 = 2 * 1024 * 1024;
@@ -346,13 +367,26 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
             _ => offset + CHUNK - 1,
         };
         let mut chunk_ok = false;
-        for _retry in 0..3 {
+        let max_tries = if offset == 0 { ua_candidates.len() } else { 3 };
+        for attempt in 0..max_tries {
+            if offset == 0 {
+                active_ua = ua_candidates[attempt];
+            }
             let range_hdr = format!("bytes={}-{}", offset, end);
-            let resp = match client.get(stream_url).header("Range", &range_hdr).send().await {
+            let resp = match client
+                .get(stream_url)
+                .header(reqwest::header::USER_AGENT, active_ua)
+                .header("Range", &range_hdr)
+                .send()
+                .await
+            {
                 Ok(r) => r,
                 Err(_) => continue,
             };
             let st = resp.status();
+            if st.as_u16() == 403 && offset == 0 && attempt + 1 < max_tries {
+                continue;
+            }
             if !st.is_success() && st.as_u16() != 206 {
                 warn!("Music cache download HTTP {} (offset={})", st, offset);
                 return None;
@@ -2286,5 +2320,12 @@ mod music_v2133_tests {
             Some("-TQ4xnkICp0".to_string())
         );
         assert_eq!(extract_youtube_id("atlantida project лучшие песни"), None);
+    }
+
+    #[test]
+    fn pick_googlevideo_ua_matches_innertube_client_param() {
+        assert!(pick_googlevideo_ua("https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&id=1").contains("vr.oculus"));
+        assert!(pick_googlevideo_ua("https://rr1.googlevideo.com/videoplayback?c=IOS&id=1").contains("ios.youtube"));
+        assert!(pick_googlevideo_ua("https://rr1.googlevideo.com/videoplayback?c=ANDROID&id=1").contains("android.youtube"));
     }
 }
