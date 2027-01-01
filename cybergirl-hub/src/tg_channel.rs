@@ -931,7 +931,7 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
         "курс запоріжжя", "до запоріжжя", "над запоріжжям", "по запоріжжю",
         "в запоріжжі", "у запоріжжі", "на запорожье", "в сторону запорожья",
         "по запорожью", "над запорожьем", "над городом", "над містом", "в місто", "на місто",
-        "матвіївк", "богатирівк", "лисогірк", "біленьк", "розумівк",
+        "матвіївк", "богатирівк", "лисогірк", "біленьк", "розумівк", "леваневськ", "леваневск",
         "баліст", "баллист", "іскандер", "искандер", "кинджал", "кинжал",
         "укритт", "укрыт", "приліт", "прилет", "прилёт", "вибух у запоріжж", "взрыв в запорож",
     ];
@@ -1392,16 +1392,16 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
             None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
         }
     };
-    // v2.9.4: Pre-translate Ukrainian toponyms/terms to clean Russian in Rust BEFORE Gemma
-    // so the 4B model spends zero tokens/capacity guessing village names or translating.
+    // v2.16.0: Keep authentic Ukrainian toponyms/text (Supertonic 3 speaks native <uk> in Sophia's voice),
+    // only cleaning channel slang and HTML entities before Gemma.
     let cur = truncate_chars(
-        &normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)),
+        &normalize_threat_text_uk_tts(&sanitize_channel_text(&thread.current_body)),
         260,
     );
     let mut ctx_parts: Vec<String> = thread
         .ancestor_text
         .split(" | ")
-        .map(|s| normalize_threat_text_ru_tts(&sanitize_channel_text(s)))
+        .map(|s| normalize_threat_text_uk_tts(&sanitize_channel_text(s)))
         .filter(|s| !s.is_empty())
         .collect();
     if ctx_parts.len() > 2 {
@@ -1415,10 +1415,10 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
         .collect::<Vec<_>>()
         .join(" -> ");
 
-    // Compact static prefix (~105 tokens) — translation is already done deterministically in Rust.
+    // Compact static prefix in Ukrainian — preserves exact local village & district names without translation distortion.
     let static_prefix = format!(
-        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"ТОЛЬКО город или район\",\"summary\":\"1 короткая фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. В zone пиши ТОЛЬКО географию (НЕ пиши КАБ/БПЛА/ракета в zone и не пиши «направлена на КАБ»). ОБЯЗАТЕЛЬНО переведи сленг на чистый русский без слов «Оченята»/«Сучка».",
-        truncate_chars(&normalize_threat_text_ru_tts(region), 70)
+        "Фільтр ППО ({}).\nТІЛЬКИ JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"ТІЛЬКИ місто або район українською\",\"summary\":\"1 коротка фраза українською для голосу\"}}.\ncritical=м.Запоріжжя/райони/КАБ/балістика на місто; warning=область/транзит/розвідник; clear=відбій/чисто/мінус; notify=false=реклама/інші області. У zone пиши ТІЛЬКИ географію (НЕ пиши КАБ/БПЛА/ракета у zone). Зберігай точні українські назви сіл і районів (Розумівка, Леваневського тощо) без слів «Оченята»/«Сучка».",
+        truncate_chars(region, 70)
     );
     if ctx_compact.is_empty() {
         format!("{}\n{}\nПост: {}", static_prefix, weapon_line, cur)
@@ -1631,7 +1631,7 @@ async fn classify_threat_post(
             let (summary, threat_kind, threat_label) =
                 enforce_summary_weapon_lock(&summary_raw, &final_sev, thread);
 
-            let summary = normalize_threat_text_ru_tts(&decode_entities(&summary))
+            let summary = normalize_threat_text_uk_tts(&decode_entities(&summary))
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -1835,6 +1835,42 @@ fn builtin_zaporizhzhia_toponyms() -> &'static Vec<(String, String)> {
     })
 }
 
+/// Cleans Ukrainian Sky-Watch channel text for native Ukrainian (<uk>) Supertonic 3 TTS:
+/// decodes HTML entities, removes channel slang («Оченята», «Сучка» -> «Су-34»),
+/// normalizes «Старе Південне» -> «селище Південне», and preserves authentic Ukrainian toponyms.
+pub fn normalize_threat_text_uk_tts(input: &str) -> String {
+    let mut s = decode_entities(input).replace('’', "'").replace('ʼ', "'");
+    const UK_PAIRS: &[(&str, &str)] = &[
+        ("Оченята,", ""),
+        ("оченята,", ""),
+        ("Оченята!", ""),
+        ("оченята!", ""),
+        ("Оченята", ""),
+        ("оченята", ""),
+        ("ще одна СУчка", "ще один Су-34"),
+        ("ще одна сучка", "ще один Су-34"),
+        ("Ще одна Сучка", "Ще один Су-34"),
+        ("Ще одна сучка", "Ще один Су-34"),
+        ("СУчка", "Су-34"),
+        ("Сучка", "Су-34"),
+        ("сучка", "Су-34"),
+        ("сучки", "Су-34"),
+        ("Старе Південне", "селище Південне"),
+        ("Старого Південного", "селища Південне"),
+        ("Старому Південному", "селищу Південне"),
+        ("Старому Південнім", "селищі Південне"),
+        ("Старое Южное", "селище Південне"),
+        ("FPV", "еф-пі-ві"),
+        ("fpv", "еф-пі-ві"),
+    ];
+    for (src, dst) in UK_PAIRS {
+        if s.contains(src) {
+            s = s.replace(src, dst);
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn normalize_threat_text_ru_tts(input: &str) -> String {
     let mut s = input.replace('’', "'").replace('ʼ', "'");
     // 1. User hot-reloaded overrides (/sdcard/SophiaHub/toponyms_ru.json) — highest priority
@@ -1866,6 +1902,25 @@ pub fn normalize_threat_text_ru_tts(input: &str) -> String {
         ("Піски", "Пески"),
         ("Пісків", "Песков"),
         ("Балабине", "Балабино"),
+        ("Розумівка", "Розумовка"),
+        ("Розумівки", "Розумовки"),
+        ("Розумівці", "Розумовке"),
+        ("Розумівку", "Розумовку"),
+        ("Розумивка", "Розумовка"),
+        ("Розумивки", "Розумовки"),
+        ("Рощумівка", "Розумовка"),
+        ("Рощумівки", "Розумовки"),
+        ("Рощумивка", "Розумовка"),
+        ("Рощумивки", "Розумовки"),
+        ("Рощумивке", "Розумовке"),
+        ("Леваневського", "Леваневского"),
+        ("Леваневському", "Леваневскому"),
+        ("Леваневський", "Леваневский"),
+        ("Леваневське", "Леваневское"),
+        ("Леванского", "Леваневского"),
+        ("Леванскому", "Леваневскому"),
+        ("Леванский", "Леваневский"),
+        ("Леванское", "Леваневское"),
         ("Дослідну", "Опытную"),
         ("Дослідна", "Опытная"),
         ("Космічний", "Космический"),
@@ -2090,11 +2145,10 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                     "только что дали отбой тревоги — выдохнула с облегчением, надеюсь у Саши всё спокойно",
                     30 * 60,
                 );
-                let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
+                let uk_summary = normalize_threat_text_uk_tts(&threat.summary);
                 let prompt = format!(
-                    "[ОТБОЙ ТРЕВОГИ]: {}\n\
-                     Скажи строго на чистом русском языке (без единого украинского или английского слова) спокойно и с облегчением 1 короткую фразу на «ты», что небо чисто и можно выдохнуть. Говори сразу от себя, БЕЗ вводных вроде «мне диспетчер сказал», «по словам диспетчера», «дежурный передал» или упоминания канала. Не вызывай никаких инструментов.",
-                    ru_summary
+                    "[ОТБОЙ ТРЕВОГИ]: {}",
+                    uk_summary
                 );
                 let _ = state.proactive_tx.send(prompt);
             }
@@ -2161,13 +2215,12 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 info!("Sky-Watch: suppressed duplicate critical voice within 75s ({} / {})", threat.zone, threat.threat_kind);
                 return;
             }
-            let ru_zone = normalize_threat_text_ru_tts(&threat.zone);
-            let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
-            let ru_label = normalize_threat_text_ru_tts(&threat.threat_label);
+            let uk_zone = normalize_threat_text_uk_tts(&threat.zone);
+            let uk_summary = normalize_threat_text_uk_tts(&threat.summary);
+            let uk_label = normalize_threat_text_uk_tts(&threat.threat_label);
             let prompt = format!(
-                "[СРОЧНО • ВОЗДУШНАЯ УГРОЗА • {} • Тип цели: {}]: {}\n\
-                 Скажи об этом вслух строго на чистом русском языке — БЕЗ единого украинского или английского слова (все районы, термины и аббревиатуры только по-русски, например «эф-пи-ви» вместо FPV), коротко, чётко и по-свойски, на «ты», без официоза (1-2 живых предложения). ОБЯЗАТЕЛЬНО назови точный тип цели («{}»). Говори сразу от себя и к сути — НИКОГДА не начинай со слов «мне диспетчер сказал», «по словам диспетчера», «дежурный передал» и не упоминай канал. НЕ повторяй слова дважды и НЕ вызывай никакие инструменты.",
-                ru_zone, ru_label, ru_summary, ru_label
+                "[СРОЧНО • ВОЗДУШНАЯ УГРОЗА • {} • {}]: {}",
+                uk_zone, uk_label, uk_summary
             );
             let _ = state.proactive_tx.send(prompt);
         }

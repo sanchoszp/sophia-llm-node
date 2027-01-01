@@ -1029,14 +1029,15 @@ pub async fn run_local_voice_session(
                                     .map(|(_, r)| r.trim())
                                     .unwrap_or(first_line);
                                 let spoken = if is_sky_clear {
-                                    format!("Саша, отбой! {}.", summary.trim_end_matches('.'))
+                                    format!("Саша, відбій! {}.", summary.trim_end_matches('.'))
                                 } else {
-                                    format!("Саша, осторожнее! {}.", summary.trim_end_matches('.'))
+                                    format!("Саша, обережно! {}.", summary.trim_end_matches('.'))
                                 };
                                 state.push_log("ai", &spoken).await;
                                 let spk = if cfg_now.silero_speaker.trim().is_empty() { "xenia".to_string() } else { cfg_now.silero_speaker.trim().to_string() };
                                 let spoken_c = spoken.clone();
-                                if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k(&spoken_c, &spk)).await {
+                                // Sky-Watch air-raid alerts speak native Ukrainian (<uk>) in Sophia's trained voice; all other speech stays Russian.
+                                if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k_lang(&spoken_c, &spk, Some("uk"))).await {
                                     let _ = stream_pcm24k_to_device(&state, pcm24k, true).await;
                                     mic_mute_until = std::time::Instant::now() + std::time::Duration::from_millis(700);
                                 }

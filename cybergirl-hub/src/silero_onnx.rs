@@ -876,8 +876,12 @@ impl SileroEngine {
 
 /// Synthesize Russian text into 24 kHz mono 16-bit signed LE PCM bytes (for Telegram OGG/Opus & EDTalk).
 pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
+    synthesize_pcm24k_lang(text, speaker, None)
+}
+
+pub fn synthesize_pcm24k_lang(text: &str, speaker: &str, lang_override: Option<&str>) -> Result<Vec<u8>, String> {
     if crate::supertonic_onnx::is_available() {
-        match crate::supertonic_onnx::synthesize_pcm24k(text, speaker) {
+        match crate::supertonic_onnx::synthesize_pcm24k_lang(text, speaker, lang_override) {
             Ok(pcm) => return Ok(pcm),
             Err(e) => {
                 warn!("[Supertonic 3 ONNX] synthesis failed ({}), falling back to Silero v5", e);

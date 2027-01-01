@@ -1998,6 +1998,11 @@ impl SupertonicEngine {
 
 /// Synthesize Russian / Ukrainian / English text with Supertonic 3 ONNX into 24 kHz 16-bit mono PCM.
 pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
+    synthesize_pcm24k_lang(text, speaker, None)
+}
+
+/// Same as `synthesize_pcm24k`, with an optional explicit Supertonic 3 language tag override (e.g. `Some("uk")`).
+pub fn synthesize_pcm24k_lang(text: &str, speaker: &str, lang_override: Option<&str>) -> Result<Vec<u8>, String> {
     let eng = get_engine()?;
     let defs = current_defaults();
     let voice_req = if is_legacy_silero_speaker(speaker) {
@@ -2022,7 +2027,7 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     if cleaned.is_empty() {
         return Err("Пустой текст для синтеза Supertonic 3".to_string());
     }
-    let lang = detect_language(&cleaned);
+    let lang = lang_override.unwrap_or_else(|| detect_language(&cleaned));
     let tts_ready = if lang == "ru" {
         let with_tech = normalize_ru_tech_terms(&cleaned);
         let with_nums = expand_ru_numbers(&with_tech)
