@@ -42,7 +42,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/memory_db/add", post(api_memory_db_add))
         .route("/api/memory_db/:id", delete(api_memory_db_delete))
         .route("/api/memory_db/compact", post(api_memory_db_compact))
+        .route("/api/memory_db/consolidate", post(api_memory_db_consolidate))
         .route("/api/backup/export", post(api_backup_export))
+        .route("/api/backup/import", post(api_backup_import))
         .route("/api/backup/download/:filename", get(api_backup_download))
         .route("/api/music/play", post(api_music_play))
         .route("/api/music/stop", post(api_music_stop))
@@ -3263,5 +3265,136 @@ async fn api_backup_download(Path(filename): Path<String>) -> impl axum::respons
             bytes,
         ),
         Err(_) => (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], Vec::new()),
+    }
+}
+
+async fn api_memory_db_consolidate(State(state): State<Arc<AppState>>) -> Json<Value> {
+    match crate::memory_db::run_sleep_consolidation(&state, true).await {
+        Ok((archived, created)) => Json(json!({
+            "ok": true,
+            "archived_episodes": archived,
+            "created_facts": created,
+            "stats": state.memory_db.stats_json()
+        })),
+        Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+/// Pure-Rust STORE-method ZIP reader matching `write_store_zip`, with CRC32 verification.
+fn read_store_zip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    while pos + 30 <= bytes.len() {
+        let sig = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+        if sig == 0x0201_4b50 || sig == 0x0605_4b50 {
+            break;
+        }
+        if sig != 0x0403_4b50 {
+            return Err("Некорректный формат ZIP-архива".to_string());
+        }
+        let method = u16::from_le_bytes([bytes[pos + 8], bytes[pos + 9]]);
+        if method != 0 {
+            return Err("Поддерживаются архивы, созданные кнопкой «Бэкап» Софии (метод STORE)".to_string());
+        }
+        let expected_crc = u32::from_le_bytes([bytes[pos + 14], bytes[pos + 15], bytes[pos + 16], bytes[pos + 17]]);
+        let comp_size = u32::from_le_bytes([bytes[pos + 18], bytes[pos + 19], bytes[pos + 20], bytes[pos + 21]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[pos + 26], bytes[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let data_start = pos + 30 + name_len + extra_len;
+        let data_end = data_start.saturating_add(comp_size);
+        if data_end > bytes.len() {
+            return Err("ZIP-архив повреждён или обрезан".to_string());
+        }
+        let name = String::from_utf8_lossy(&bytes[pos + 30..pos + 30 + name_len]).to_string();
+        let data = bytes[data_start..data_end].to_vec();
+        if crc32_ieee(&data) != expected_crc {
+            return Err(format!("Ошибка контрольной суммы CRC32 для файла {}", name));
+        }
+        out.push((name, data));
+        pos = data_end;
+    }
+    if out.is_empty() {
+        return Err("Архив пуст".to_string());
+    }
+    Ok(out)
+}
+
+async fn api_backup_import(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> Json<Value> {
+    if body.is_empty() || body.len() > 32 * 1024 * 1024 {
+        return Json(json!({ "ok": false, "error": "Пустой или слишком большой архив (лимит 32 МБ)" }));
+    }
+    let bytes = body.to_vec();
+    let st_bg = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let entries = read_store_zip(&bytes)?;
+        let allowed = [
+            "sophia_memory.db",
+            "config.json",
+            "living_core.json",
+            "relationship.json",
+            "knowledge_graph.json",
+            "episodes.json",
+            "life_journal.json",
+            "diary.json",
+            "memory.json",
+            "toponyms_ru.json",
+            "thought_stream.json",
+            "sleep_memrl.json",
+            "self_arch.json",
+        ];
+        st_bg.memory_db.compact_and_checkpoint();
+        let data_dir = crate::config::data_dir();
+        let _ = std::fs::create_dir_all(&data_dir);
+        let mut restored = Vec::new();
+        for (name, data) in entries {
+            let base = name.rsplit('/').next().unwrap_or(&name);
+            if !allowed.contains(&base) {
+                continue;
+            }
+            if base == "sophia_memory.db" {
+                let _ = std::fs::remove_file(data_dir.join("sophia_memory.db-wal"));
+                let _ = std::fs::remove_file(data_dir.join("sophia_memory.db-shm"));
+            }
+            std::fs::write(data_dir.join(base), &data).map_err(|e| format!("{}: {}", base, e))?;
+            restored.push(base.to_string());
+        }
+        if restored.is_empty() {
+            return Err("В архиве не найдено ни одного файла состояния Софии".to_string());
+        }
+        Ok(restored)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(restored)) => Json(json!({
+            "ok": true,
+            "restored_files": restored,
+            "note": "Восстановлено! Нажми «Hub ↻» в приложении, чтобы подхватить новую базу и конфиг."
+        })),
+        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
+        Err(e) => Json(json!({ "ok": false, "error": format!("join error: {}", e) })),
+    }
+}
+
+#[cfg(test)]
+mod backup_zip_tests {
+    use super::*;
+
+    #[test]
+    fn store_zip_export_import_roundtrip_verifies_crc32() {
+        let entries = vec![
+            ("config.json", br#"{"ok":true}"#.to_vec()),
+            ("toponyms_ru.json", r#"{"Мирне":"посёлок Мирный"}"#.as_bytes().to_vec()),
+        ];
+        let z = write_store_zip(&entries);
+        let parsed = read_store_zip(&z).expect("valid zip roundtrip");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "config.json");
+        assert_eq!(parsed[0].1, br#"{"ok":true}"#);
+        assert_eq!(parsed[1].0, "toponyms_ru.json");
+        assert_eq!(parsed[1].1, r#"{"Мирне":"посёлок Мирный"}"#.as_bytes());
     }
 }

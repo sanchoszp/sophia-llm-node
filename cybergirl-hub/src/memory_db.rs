@@ -45,6 +45,7 @@ impl MemoryDb {
         };
         db.init_schema();
         db.migrate_legacy_json_once();
+        db.seed_default_tastes_once();
         db
     }
 
@@ -480,6 +481,58 @@ impl MemoryDb {
         res.map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
+    /// Returns up to `limit` active raw `episode` rows ready for LLM sleep consolidation.
+    pub fn list_unconsolidated_episodes(&self, limit: usize) -> Vec<MemoryRecord> {
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let Ok(mut stmt) = c.prepare(
+            "SELECT id, kind, entity, content, tags, importance, q_value, access_count, created_at, updated_at, source
+             FROM memories
+             WHERE kind = 'episode' AND archived = 0
+             ORDER BY updated_at ASC
+             LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![limit as i64], |r| {
+            Ok(MemoryRecord {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                entity: r.get(2)?,
+                content: r.get(3)?,
+                tags: r.get(4)?,
+                importance: r.get(5)?,
+                q_value: r.get(6)?,
+                access_count: r.get(7)?,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
+                source: r.get(10)?,
+                score: 0.0,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    /// Marks consolidated raw episodes as archived (keeping high-importance >= 0.85 milestones).
+    pub fn mark_episodes_consolidated(&self, ids: &[i64]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let Ok(c) = self.conn.lock() else { return 0 };
+        let mut count = 0usize;
+        for &id in ids {
+            count += c
+                .execute(
+                    "UPDATE memories SET archived = 1 WHERE id = ?1 AND kind = 'episode' AND importance < 0.85",
+                    params![id],
+                )
+                .unwrap_or(0);
+        }
+        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        count
+    }
+
     /// Nightly / periodic maintenance: archives stale low-importance episode rows (>7 days,
     /// keeping the newest 150 episodes intact) and checkpoints/truncates the SQLite WAL file.
     pub fn compact_and_checkpoint(&self) -> (usize, usize) {
@@ -531,7 +584,184 @@ impl MemoryDb {
             "episodes": count(Some("episode")),
             "diary": count(Some("diary")),
             "principles": count(Some("principle")),
+            "open_loops": count(Some("open_loop")),
+            "lore": count(Some("lore")),
+            "tastes": count(Some("taste")),
         })
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) {
+        let Ok(c) = self.conn.lock() else { return };
+        let _ = c.execute(
+            "INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            params![key, value],
+        );
+    }
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        let Ok(c) = self.conn.lock() else { return None };
+        c.query_row("SELECT v FROM meta WHERE k = ?1", params![key], |r| r.get::<_, String>(0))
+            .ok()
+    }
+
+    /// Feature 1: Emotional Afterglow with TTL stored in SQLite meta table.
+    pub fn set_emotional_afterglow(&self, text: &str, ttl_secs: i64) {
+        let clean = text.trim();
+        if clean.is_empty() || ttl_secs <= 0 {
+            return;
+        }
+        let until = Utc::now().timestamp() + ttl_secs;
+        let payload = json!({ "text": clean, "until": until }).to_string();
+        self.set_meta("emotional_afterglow", &payload);
+    }
+
+    pub fn get_emotional_afterglow(&self) -> Option<String> {
+        let raw = self.get_meta("emotional_afterglow")?;
+        let v: Value = serde_json::from_str(&raw).ok()?;
+        let until = v.get("until").and_then(|x| x.as_i64()).unwrap_or(0);
+        if Utc::now().timestamp() >= until {
+            return None;
+        }
+        let txt = v.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if txt.is_empty() {
+            None
+        } else {
+            Some(txt.to_string())
+        }
+    }
+
+    /// Feature 2: Organic Open Loops (unfinished topics Sophia naturally remembers & follows up on).
+    pub fn add_open_loop(&self, topic: &str, source: &str) -> i64 {
+        let clean: String = topic.trim().chars().take(160).collect();
+        if clean.chars().count() < 12 {
+            return 0;
+        }
+        let id = self.upsert_memory("open_loop", "", &clean, "pending", 0.78, source);
+        // Keep active open loops bounded to 8 newest so the list stays fresh
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute(
+                "UPDATE memories SET archived = 1
+                 WHERE kind = 'open_loop' AND archived = 0
+                   AND id NOT IN (
+                       SELECT id FROM memories WHERE kind = 'open_loop' AND archived = 0
+                       ORDER BY updated_at DESC LIMIT 8
+                   )",
+                [],
+            );
+        }
+        id
+    }
+
+    /// Returns at most 1 active open loop whose creation age is in [min_age_secs, max_age_secs]
+    /// and which was not already nudged within `nudge_cooldown_secs`.
+    pub fn get_active_open_loop(
+        &self,
+        min_age_secs: i64,
+        max_age_secs: i64,
+        nudge_cooldown_secs: i64,
+    ) -> Option<MemoryRecord> {
+        let Ok(c) = self.conn.lock() else { return None };
+        let now = Utc::now().timestamp();
+        let created_max = now - min_age_secs;
+        let created_min = now - max_age_secs;
+        let nudge_cutoff = now - nudge_cooldown_secs;
+        c.query_row(
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
+             FROM memories
+             WHERE kind = 'open_loop' AND archived = 0
+               AND created_at <= ?1 AND created_at >= ?2
+               AND (access_count = 0 OR updated_at <= ?3)
+             ORDER BY created_at DESC
+             LIMIT 1",
+            params![created_max, created_min, nudge_cutoff],
+            |r| {
+                Ok(MemoryRecord {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    entity: r.get(2)?,
+                    content: r.get(3)?,
+                    tags: r.get(4)?,
+                    importance: r.get(5)?,
+                    q_value: r.get(6)?,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                    access_count: r.get(9)?,
+                    source: r.get(10)?,
+                    score: 0.0,
+                })
+            },
+        )
+        .ok()
+    }
+
+    /// Marks an open loop as nudged in prompt; archives it automatically after 3 nudges.
+    pub fn touch_open_loop_nudge(&self, id: i64) {
+        let Ok(c) = self.conn.lock() else { return };
+        let now = Utc::now().timestamp();
+        let _ = c.execute(
+            "UPDATE memories
+             SET access_count = access_count + 1,
+                 updated_at = ?1,
+                 archived = CASE WHEN access_count + 1 >= 3 THEN 1 ELSE archived END
+             WHERE id = ?2 AND kind = 'open_loop'",
+            params![now, id],
+        );
+    }
+
+    /// Closes active open loops that semantically overlap with Sasha's new message.
+    pub fn close_matching_open_loops(&self, user_text: &str) -> usize {
+        let clean = user_text.trim();
+        if clean.chars().count() < 6 {
+            return 0;
+        }
+        let active = self.list_recent(Some("open_loop"), 12);
+        if active.is_empty() {
+            return 0;
+        }
+        let q_tri = char_trigrams(clean);
+        let low = clean.to_lowercase();
+        let has_done_cue = [
+            "сделал", "готово", "починил", "разобрался", "получилось", "закончил",
+            "доделал", "купил", "сходил", "забрал", "прошло", "успел", "запустил",
+        ]
+        .iter()
+        .any(|k| low.contains(k));
+        let threshold = if has_done_cue { 0.18 } else { 0.30 };
+
+        let mut closed = 0usize;
+        for rec in active {
+            let sim = trigram_cosine(&q_tri, &char_trigrams(&rec.content));
+            if sim >= threshold && self.delete_by_id(rec.id) {
+                closed += 1;
+            }
+        }
+        closed
+    }
+
+    /// Feature 4: Seed authentic default personal tastes once (user-editable in Dashboard).
+    pub fn seed_default_tastes_once(&self) {
+        let has_any = {
+            let Ok(c) = self.conn.lock() else { return };
+            c.query_row(
+                "SELECT COUNT(*) FROM memories WHERE kind = 'taste'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+                > 0
+        };
+        if has_any {
+            return;
+        }
+        let defaults = [
+            ("music", "Люблю атмосферный синтвейв, трип-хоп и ночной лоу-фай, а попсу с натужным пафосом не перевариваю."),
+            ("coffee", "Обожаю крепкий чёрный кофе или флэт-уайт без сиропов — приторные кофейные десерты не моё."),
+            ("tech", "Ценю простые и надёжные локальные железки без лишнего облачного мусора и подписок."),
+            ("conversation", "Люблю живой честный разговор с юмором, а поддакивание и шаблонные комплименты терпеть не могу."),
+        ];
+        for (entity, text) in defaults {
+            self.upsert_memory("taste", entity, text, "personality", 0.85, "seed_taste");
+        }
     }
 }
 
@@ -610,6 +840,97 @@ fn trigram_cosine(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     inter / ((a.len() as f32).sqrt() * (b.len() as f32).sqrt())
 }
 
+/// Real Nightly Sleep Memory Consolidation:
+/// Distills raw daily `episode` rows into 2-4 durable `fact` rows via local Gemma E4B (`LlmRouter`),
+/// archives the consumed raw episodes, and runs SQLite WAL checkpoint.
+pub async fn run_sleep_consolidation(
+    state: &std::sync::Arc<crate::state::AppState>,
+    manual: bool,
+) -> Result<(usize, usize), String> {
+    let episodes = state.memory_db.list_unconsolidated_episodes(18);
+    let min_needed = if manual { 2 } else { 5 };
+    if episodes.len() < min_needed {
+        return Ok((0, 0));
+    }
+
+    let lines: Vec<String> = episodes
+        .iter()
+        .enumerate()
+        .map(|(i, e)| format!("{}. {}", i + 1, e.content))
+        .collect();
+    let prompt = format!(
+        "Ниже сырые эпизоды из недавнего общения с Сашей.\n\
+         Выдели 2-4 САМЫХ ВАЖНЫХ долговременных факта (проекты, привычки, техника, люди, предпочтения, планы).\n\
+         Игнорируй приветствия, мелкую болтовню и сиюминутные фразы.\n\
+         Верни СТРОГО JSON-массив: [{{\"entity\":\"короткий_ключ\",\"content\":\"чёткий факт по-русски\",\"importance\":0.85}}] или [] если ничего важного нет.\n\n\
+         Эпизоды:\n{}",
+        lines.join("\n")
+    );
+
+    let prio = if manual {
+        crate::llm_router::LlmPriority::CriticalAlert
+    } else {
+        crate::llm_router::LlmPriority::Background
+    };
+    let raw = crate::llm_router::chat_local_text(
+        state,
+        prio,
+        "sleep_consolidation",
+        true,
+        "Ты — модуль ночной консолидации памяти Софии. Отвечай строго валидным JSON-массивом без пояснений.",
+        &prompt,
+        280,
+        0.15,
+        60,
+    )
+    .await?;
+
+    let cleaned = crate::config::strip_bg_thinking_tags(&raw);
+    let cleaned = cleaned
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let slice = if let (Some(a), Some(b)) = (cleaned.find('['), cleaned.rfind(']')) {
+        if b >= a { &cleaned[a..=b] } else { cleaned }
+    } else {
+        cleaned
+    };
+
+    let mut created = 0usize;
+    if let Ok(arr) = serde_json::from_str::<Vec<Value>>(slice) {
+        for item in arr.into_iter().take(5) {
+            let content = item["content"].as_str().unwrap_or("").trim();
+            if content.chars().count() < 8 {
+                continue;
+            }
+            let entity = item["entity"].as_str().unwrap_or("").trim();
+            let imp = item["importance"].as_f64().unwrap_or(0.85) as f32;
+            let id = state.memory_db.upsert_memory(
+                "fact",
+                entity,
+                content,
+                "sleep_consolidated",
+                imp.clamp(0.65, 0.98),
+                "sleep_consolidation",
+            );
+            if id > 0 {
+                created += 1;
+            }
+        }
+    }
+
+    let ids: Vec<i64> = episodes.iter().map(|e| e.id).collect();
+    let archived = state.memory_db.mark_episodes_consolidated(&ids);
+    let _ = state.memory_db.compact_and_checkpoint();
+    info!(
+        "MemoryDb sleep consolidation: archived {} raw episodes -> {} durable facts",
+        archived, created
+    );
+    Ok((archived, created))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +955,65 @@ mod tests {
         let hits = db.search_hybrid("как там дела с колонке ESP32", 5, None);
         assert!(!hits.is_empty(), "hybrid search must match Russian inflected form");
         assert!(hits[0].content.contains("ESP32-P4"));
+    }
+
+    #[test]
+    fn emotional_afterglow_respects_ttl() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().expect("in-memory sqlite")),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        assert!(db.get_emotional_afterglow().is_none());
+        db.set_emotional_afterglow("отбой тревоги — выдохнула", 600);
+        assert_eq!(
+            db.get_emotional_afterglow().as_deref(),
+            Some("отбой тревоги — выдохнула")
+        );
+        // Simulate expired entry
+        db.set_meta("emotional_afterglow", r#"{"text":"старое","until":1}"#);
+        assert!(db.get_emotional_afterglow().is_none());
+    }
+
+    #[test]
+    fn open_loops_capture_nudge_and_autoclose() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().expect("in-memory sqlite")),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        let id = db.add_open_loop("Завтра попробую перепаять контроллер питания на плате", "test");
+        assert!(id > 0);
+        let loop_rec = db.get_active_open_loop(0, 72 * 3600, 3600).expect("should find open loop");
+        assert_eq!(loop_rec.id, id);
+        db.touch_open_loop_nudge(id);
+        // Within cooldown, should not immediately re-nudge
+        assert!(db.get_active_open_loop(0, 72 * 3600, 3600).is_none());
+
+        // Sasha reports finishing -> auto-closes the open loop
+        let closed = db.close_matching_open_loops("Всё, починил и перепаял контроллер питания на плате!");
+        assert_eq!(closed, 1);
+        assert!(db.list_recent(Some("open_loop"), 5).is_empty());
+    }
+
+    #[test]
+    fn tastes_seed_once_and_lore_searches_cleanly() {
+        let db = MemoryDb {
+            conn: Mutex::new(Connection::open_in_memory().expect("in-memory sqlite")),
+            path: PathBuf::from(":memory:"),
+        };
+        db.init_schema();
+        db.seed_default_tastes_once();
+        db.seed_default_tastes_once(); // idempotent
+        assert_eq!(db.list_recent(Some("taste"), 10).len(), 4);
+
+        let taste_hits = db.search_hybrid("какой кофе ты любишь", 2, Some("taste"));
+        assert!(!taste_hits.is_empty());
+        assert!(taste_hits[0].content.contains("кофе"));
+
+        db.upsert_memory("lore", "joke", "Поржали про кота который лёг на кнопку питания роутера", "funny", 0.82, "test");
+        let lore_hits = db.search_hybrid("помнишь кота и роутер", 2, Some("lore"));
+        assert!(!lore_hits.is_empty());
+        assert!(lore_hits[0].content.contains("роутера"));
     }
 }

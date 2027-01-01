@@ -1815,6 +1815,10 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 .emit_threat_visual_ex("clear", "Отбой / чисто", &threat.summary, 1, "clear", &threat.zone)
                 .await;
             if was_active {
+                state.memory_db.set_emotional_afterglow(
+                    "только что дали отбой тревоги — выдохнула с облегчением, надеюсь у Саши всё спокойно",
+                    30 * 60,
+                );
                 let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
                 let prompt = format!(
                     "[ОТБОЙ ТРЕВОГИ]: {}\n\
@@ -1867,6 +1871,10 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 .await;
             // v53.212: Air-raid alerts stay in alert logs & HUD visuals; do not overwrite Sophia's personal diary.json.
             state.send_device_json(&json!({ "type": "emotion", "emotion": "surprised" }));
+            state.memory_db.set_emotional_afterglow(
+                "недавно была воздушная тревога — чуть переживаю за Сашу, держу тёплый внимательный тон",
+                45 * 60,
+            );
             state
                 .emit_threat_visual_ex(
                     &threat.threat_kind,

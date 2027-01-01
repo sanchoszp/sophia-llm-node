@@ -520,8 +520,11 @@
           <b style="color:var(--cyan);">SQLite FTS5 + русский гибридный поиск</b>
           <div style="display:flex;gap:6px;align-items:center;">
             <span id="memDbStats" style="color:#9eb3d6;">загрузка...</span>
+            <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="consolidateMemoryDb()">🌙 Сон</button>
             <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="compactMemoryDb()">🧹 Сжать</button>
             <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="exportSophiaBackup()">📦 Бэкап</button>
+            <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="document.getElementById('sophiaBackupFile').click()">📥 Восстановить</button>
+            <input id="sophiaBackupFile" type="file" accept=".zip" style="display:none;" onchange="importSophiaBackup(this)">
           </div>
         </div>
         <div class="row" style="gap:6px;margin-bottom:6px;">
@@ -532,6 +535,9 @@
             <option value="episode">Эпизоды</option>
             <option value="diary">Дневник</option>
             <option value="principle">Принципы</option>
+            <option value="open_loop">Нити</option>
+            <option value="lore">Шутки</option>
+            <option value="taste">Вкусы</option>
           </select>
         </div>
         <div class="row" style="gap:6px;margin-bottom:6px;">
@@ -2022,7 +2028,9 @@ async function refreshLlmRouter() {
     const lat = document.getElementById('llmRouterLatency');
     const st = document.getElementById('llmRouterStats');
     if (lat) lat.textContent = (d.last_latency_ms || 0) + ' мс';
-    if (st) st.textContent = `Чат: ${d.interactive_calls||0} · Угрозы: ${d.alert_calls||0} · Фон: ${d.bg_calls||0} · Пропущено: ${d.bg_skipped_busy||0} · URL: ${d.gallery_llm_url||'127.0.0.1:8770'}`;
+    const thBadge = d.thermal_paused ? '🔥 Термопауза' : (`🌡 ${d.thermal_status||'ok'}`);
+    const healBadge = (d.self_heals||0) > 0 ? ` · 🩺 Self-heal: ${d.self_heals}` : '';
+    if (st) st.textContent = `Чат: ${d.interactive_calls||0} · Угрозы: ${d.alert_calls||0} · Фон: ${d.bg_calls||0} · Проп: ${d.bg_skipped_busy||0} · ${thBadge}${healBadge}`;
   } catch (e) {}
 }
 async function searchMemoryDb() {
@@ -2066,6 +2074,42 @@ async function addMemoryDb() {
 async function deleteMemoryDb(id) {
   await fetch('/api/memory_db/' + id, { method: 'DELETE' });
   searchMemoryDb();
+}
+async function consolidateMemoryDb() {
+  try {
+    const r = await fetch('/api/memory_db/consolidate', { method: 'POST' });
+    const d = await r.json();
+    if (d.ok) {
+      alert(`Консолидация завершена: обработано ${d.archived_episodes} эпизодов → создано ${d.created_facts} фактов`);
+      searchMemoryDb();
+    } else {
+      alert('Консолидация: ' + (d.error || 'недостаточно эпизодов'));
+    }
+  } catch (e) {}
+}
+async function importSophiaBackup(inp) {
+  const f = inp.files && inp.files[0];
+  if (!f) return;
+  if (!confirm(`Восстановить состояние Софии из ${f.name}? Текущие базы и config.json будут перезаписаны.`)) {
+    inp.value = '';
+    return;
+  }
+  try {
+    const buf = await f.arrayBuffer();
+    const r = await fetch('/api/backup/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: buf
+    });
+    const d = await r.json();
+    if (d.ok) {
+      alert(`Восстановлено файлов: ${(d.restored_files||[]).length} (${(d.restored_files||[]).join(', ')}).\n${d.note||''}`);
+      searchMemoryDb();
+    } else {
+      alert('Ошибка восстановления: ' + (d.error || 'unknown'));
+    }
+  } catch (e) { alert('Ошибка сети при импорте бэкапа'); }
+  inp.value = '';
 }
 async function compactMemoryDb() {
   try {

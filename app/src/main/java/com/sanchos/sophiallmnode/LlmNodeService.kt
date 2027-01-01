@@ -20,6 +20,7 @@ class LlmNodeService : Service() {
     private var hubManager: HubProcessManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile private var watchdogThread: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -64,6 +65,7 @@ class LlmNodeService : Service() {
             hubManager = hub
             hub.start()
             SophiaDeviceBridge.start()
+            startWatchdog()
 
             updateNotification("$lastStatus · ${HubProcessManager.lastStatus}")
             Log.i(TAG, "Sophia All-in-One started at $lastUrl + :8787")
@@ -73,6 +75,8 @@ class LlmNodeService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        runCatching { watchdogThread?.interrupt() }
+        watchdogThread = null
         runCatching { SophiaDeviceBridge.stop() }
         runCatching { hubManager?.stop() }
         hubManager = null
@@ -141,6 +145,71 @@ class LlmNodeService : Service() {
         Log.w(TAG, "onLowMemory(): unloading Gemma LLM engine to keep Hub :8787 alive")
         runCatching { server?.unloadEngine() }
         updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
+    }
+
+    private fun logWatchdog(msg: String) {
+        Log.w(TAG, "[Watchdog] $msg")
+        runCatching {
+            val dir = java.io.File(HubProcessManager.dataDirPath)
+            if (dir.exists()) {
+                val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+                java.io.File(dir, "watchdog.log").appendText("[$ts] [Android] $msg\n")
+            }
+        }
+    }
+
+    private fun startWatchdog() {
+        if (watchdogThread?.isAlive == true) return
+        val t = Thread({
+            var healthFailStreak = 0
+            while (isRunning) {
+                try {
+                    Thread.sleep(30_000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!isRunning) break
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val pm = getSystemService(PowerManager::class.java)
+                    val th = pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+                    if (th >= PowerManager.THERMAL_STATUS_SEVERE) {
+                        logWatchdog("Thermal status=$th (>= SEVERE) -> unloading Gemma engine to cool down")
+                        runCatching { server?.unloadEngine() }
+                        updateNotification("Thermal guard (LLM paused) · ${HubProcessManager.lastStatus}")
+                    }
+                }
+
+                val healthOk = runCatching {
+                    val conn = java.net.URL("http://127.0.0.1:8770/health").openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 4000
+                    conn.readTimeout = 4000
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code == 200
+                }.getOrDefault(false)
+
+                if (healthOk) {
+                    healthFailStreak = 0
+                } else {
+                    healthFailStreak++
+                    if (healthFailStreak >= 3) {
+                        healthFailStreak = 0
+                        logWatchdog(":8770/health failed 3x -> self-heal unloadEngine + refresh WakeLock/WifiLock")
+                        runCatching { server?.unloadEngine() }
+                        runCatching { acquireWakeLock() }
+                    }
+                }
+
+                if (!HubProcessManager.isHubRunning && hubManager != null) {
+                    logWatchdog("Hub :8787 reported offline -> triggering hubManager.restart()")
+                    runCatching { hubManager?.restart() }
+                }
+            }
+        }, "sophia-node-watchdog")
+        t.isDaemon = true
+        watchdogThread = t
+        t.start()
     }
 
     private fun ensureChannel() {

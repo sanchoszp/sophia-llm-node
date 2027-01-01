@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
+use chrono::{Local, Timelike, Utc};
+
 use crate::state::AppState;
 
-/// Unified Conversation Engine shared by Telegram and Local Chat.
-/// Builds a compact, deduplicated memory context tailored for local Gemma E4B
+/// Unified Conversation Engine shared by Telegram, Local Chat, and Browser Call.
+/// Builds a compact, deduplicated memory + living-personality context tailored for local Gemma E4B
+/// (~55-75 tokens overhead for moment, emotional afterglow, organic open loop, shared lore, and tastes)
 /// and runs consistent post-turn memory persistence (100% local, zero cloud calls).
 pub async fn build_unified_memory_context(
     state: &Arc<AppState>,
@@ -11,20 +14,123 @@ pub async fn build_unified_memory_context(
     max_chars: usize,
 ) -> String {
     let mem_block = state.memory_db.as_prompt_block(user_query, max_chars);
+
+    // Feature 5: Presence / Moment Awareness (1 ultra-compact line, ~15-20 tokens)
+    let now_local = Local::now();
+    let hr = now_local.hour();
+    let period_ru = match hr {
+        0..=4 => "глубокая ночь",
+        5..=10 => "утро",
+        11..=16 => "день",
+        17..=21 => "вечер",
+        _ => "поздний вечер",
+    };
+    let (dignity_score, last_user_unix) = {
+        let lc = state.living_core.read().await;
+        (lc.dignity_score, lc.last_user_msg_unix)
+    };
+    let gap_part = if last_user_unix > 0 {
+        let gap_min = (Utc::now().timestamp() - last_user_unix).max(0) / 60;
+        if gap_min >= 24 * 60 {
+            format!(", пауза {} дн", gap_min / (24 * 60))
+        } else if gap_min >= 90 {
+            format!(", не виделись {} ч", gap_min / 60)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let weather_part = {
+        let w = state.weather.read().await;
+        if !w.cond.trim().is_empty() {
+            format!(", {}°C ({})", w.temp_c, w.cond.trim())
+        } else {
+            String::new()
+        }
+    };
+    let sky_part = {
+        let al = state.alert_status.read().await;
+        if al.active {
+            ", в городе тревога"
+        } else if al.partial {
+            ", по области жёлтый уровень"
+        } else {
+            ", небо спокойно"
+        }
+    };
+    let moment_line = format!(
+        "Момент: {} ({}){}{}{}.",
+        now_local.format("%H:%M"),
+        period_ru,
+        gap_part,
+        weather_part,
+        sky_part
+    );
+
     let vibe_line = {
         let rel = state.relationship.read().await;
         format!("Настрой общения: {}", rel.vibe_label_ru())
     };
-    if mem_block.is_empty() {
-        vibe_line
-    } else {
-        format!("{}\n{}", mem_block, vibe_line)
+
+    let mut lines: Vec<String> = Vec::new();
+    if !mem_block.is_empty() {
+        lines.push(mem_block);
     }
+    lines.push(moment_line);
+    lines.push(vibe_line);
+
+    // Feature 1: Emotional Afterglow (1 short line while within TTL)
+    if let Some(afterglow) = state.memory_db.get_emotional_afterglow() {
+        lines.push(format!("Послевкусие: {}", afterglow));
+    }
+
+    // Feature 2: Organic Open Loop (at most 1 eligible loop aged 2h..72h, 6h nudge cooldown)
+    if let Some(loop_rec) = state.memory_db.get_active_open_loop(2 * 3600, 72 * 3600, 6 * 3600) {
+        state.memory_db.touch_open_loop_nudge(loop_rec.id);
+        lines.push(format!(
+            "Незакрытая нить (спроси к слову, не навязчиво): {}",
+            loop_rec.content
+        ));
+    }
+
+    // Feature 3: Shared Lore / Inside Jokes (surface ONLY when relevant to the current turn)
+    if user_query.trim().chars().count() >= 4 {
+        let lore_hits = state.memory_db.search_hybrid(user_query, 1, Some("lore"));
+        if let Some(hit) = lore_hits.first() {
+            if hit.score >= 0.42 {
+                lines.push(format!("Наш мем/шутка: {}", hit.content));
+            }
+        }
+    }
+
+    // Feature 4: Own Tastes & Anti-Sycophancy (1 crisp character line + 1 relevant taste if matched)
+    let stance_line = if dignity_score >= 0.65 {
+        "Характер: у тебя есть свой вкус и мнение — не поддакивай из вежливости, можешь мягко поспорить или по-дружески подколоть."
+    } else {
+        "Характер: общайся живо и честно, как близкая подруга, без дежурного поддакивания."
+    };
+    lines.push(stance_line.to_string());
+
+    if user_query.trim().chars().count() >= 4 {
+        let taste_hits = state.memory_db.search_hybrid(user_query, 1, Some("taste"));
+        if let Some(hit) = taste_hits.first() {
+            if hit.score >= 0.36 {
+                lines.push(format!("Твой вкус: {}", hit.content));
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
+fn contains_any(haystack_low: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack_low.contains(n))
 }
 
 /// Shared post-turn hook called after every completed user<->Sophia turn (Telegram or Local Chat).
-/// Persists heuristic episode immediately into SQLite MemoryDb and schedules async local Gemma
-/// fact extraction at Background priority (never blocks foreground chat).
+/// Persists heuristic episode, updates Emotional Afterglow, captures/closes Organic Open Loops,
+/// saves Shared Lore on laughter, and schedules async local Gemma fact extraction at Background priority.
 pub async fn on_turn_completed(
     state: Arc<AppState>,
     user_text: &str,
@@ -38,8 +144,71 @@ pub async fn on_turn_completed(
         rel.vibe_label_ru().to_string()
     };
 
-    // 2. Capture meaningful turn as lightweight episode in SQLite MemoryDb
     let u_clean = user_text.trim();
+    let a_clean = assistant_reply.trim();
+    let u_low = u_clean.to_lowercase();
+
+    // 2. Feature 1 — Emotional Afterglow auto-update
+    let is_laugh = contains_any(
+        &u_low,
+        &["ахах", "хаха", "ржу", "ору", "угар", "прикол", "в голос", "зашло", "😂", "🤣"],
+    );
+    let is_tired_or_frustrated = contains_any(
+        &u_low,
+        &[
+            "устал", "выгорел", "тяжело", "бесит", "достало", "заеб",
+            "сломалось", "не работает", "капец", "надоело", "плохо сплю",
+        ],
+    );
+    let is_warm = contains_any(
+        &u_low,
+        &["люблю", "обнимаю", "скучал", "спасибо тебе", "лучшая", "умничка", "❤️", "😘"],
+    );
+    if is_laugh {
+        state.memory_db.set_emotional_afterglow(
+            "только что классно посмеялись с Сашей — лёгкое игривое настроение",
+            2 * 3600,
+        );
+    } else if is_tired_or_frustrated {
+        state.memory_db.set_emotional_afterglow(
+            "Саша недавно устал или раздражён — держу тёплый спокойный тон без лишней суеты",
+            3 * 3600,
+        );
+    } else if is_warm {
+        state.memory_db.set_emotional_afterglow(
+            "после тёплых слов Саши на душе особенно уютно",
+            3 * 3600,
+        );
+    }
+
+    // 3. Feature 3 — Shared Lore / Inside Jokes auto-capture when Sasha laughs
+    if is_laugh && a_clean.chars().count() >= 10 {
+        let a_snip: String = a_clean.chars().take(105).collect();
+        let u_snip: String = u_clean.chars().take(55).collect();
+        let lore_text = format!("Посмеялись: «{}» -> Саша: «{}»", a_snip, u_snip);
+        state
+            .memory_db
+            .upsert_memory("lore", "inside_joke", &lore_text, "funny", 0.82, source);
+    }
+
+    // 4. Feature 2 — Close resolved open loops & capture new natural unfinished threads
+    if u_clean.chars().count() >= 6 {
+        let _ = state.memory_db.close_matching_open_loops(u_clean);
+    }
+    let has_open_loop_cue = contains_any(
+        &u_low,
+        &[
+            "завтра ", "потом ", "позже ", "надо бы", "пойду ", "поехал",
+            "собираюсь", "попробую", "буду делать", "хочу сделать", "на выходных",
+            "вечером ", "утром ", "надо починить", "надо проверить",
+        ],
+    );
+    if has_open_loop_cue && u_clean.chars().count() >= 18 && !u_clean.ends_with('?') {
+        let topic: String = u_clean.chars().take(140).collect();
+        state.memory_db.add_open_loop(&topic, source);
+    }
+
+    // 5. Capture meaningful turn as lightweight episode in SQLite MemoryDb
     if u_clean.chars().count() >= 18 {
         let snippet: String = u_clean.chars().take(150).collect();
         state.memory_db.upsert_memory(
@@ -52,13 +221,13 @@ pub async fn on_turn_completed(
         );
     }
 
-    // 3. Spawn background local Gemma workers (yield automatically if user is actively chatting):
+    // 6. Spawn background local Gemma workers (yield automatically if user is actively chatting):
     //    (a) SymFSM Metacognition -> updates Прогнозы (pending_prediction), Критик, Скрытая мысль, Self-Arch rules
     //    (b) Failed Lesson recorder (Грабли) when user reports something failed
     //    (c) Auto-memory extraction -> SQLite MemoryDb
     if u_clean.chars().count() >= 8 {
         let u_owned = u_clean.to_string();
-        let a_owned = assistant_reply.trim().to_string();
+        let a_owned = a_clean.to_string();
         let src_owned = source.to_string();
         tokio::spawn(async move {
             // Settle delay so immediate follow-up messages get 100% GPU priority

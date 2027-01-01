@@ -113,16 +113,68 @@ async fn main() {
     telegram::spawn_telegram_bot(state.clone());
     proactive::spawn_proactive_monitor(state.clone());
     tg_channel::spawn_channel_monitor(state.clone());
-    // v2.9.5: Periodic SQLite MemoryDb compaction + WAL checkpoint every 6 hours
+    // v2.9.6: Periodic Thermal Guard poller (every 45s reads :8770/health thermal_status & charging)
+    {
+        let st_th = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(45));
+            loop {
+                tick.tick().await;
+                let base = st_th.config.read().await.gallery_llm_url.trim().trim_end_matches('/').to_string();
+                if base.is_empty() {
+                    continue;
+                }
+                let url = format!("{}/health", base);
+                if let Ok(resp) = st_th.http_lan.get(&url).timeout(std::time::Duration::from_secs(4)).send().await {
+                    if let Ok(v) = resp.json::<serde_json::Value>().await {
+                        let thermal = v["thermal_status"].as_str().unwrap_or("unknown");
+                        let charging = v["charging"].as_bool().unwrap_or(false);
+                        st_th.llm_router.update_device_health(thermal, charging);
+                    }
+                }
+            }
+        });
+    }
+    // v2.9.6: Nightly Sleep Memory Consolidation (02:00-05:30 local, idle >15m, once per night) + 6h WAL checkpoint
     {
         let st_mem = state.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+            use chrono::Timelike;
+            let mut last_sleep_date = String::new();
+            let mut ticks_since_compact: u32 = 0;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30 * 60));
             tick.tick().await; // skip immediate tick on boot
             loop {
                 tick.tick().await;
-                let st_bg = st_mem.clone();
-                let _ = tokio::task::spawn_blocking(move || st_bg.memory_db.compact_and_checkpoint()).await;
+                ticks_since_compact += 1;
+                if ticks_since_compact >= 12 {
+                    ticks_since_compact = 0;
+                    let st_bg = st_mem.clone();
+                    let _ = tokio::task::spawn_blocking(move || st_bg.memory_db.compact_and_checkpoint()).await;
+                }
+                let now = chrono::Local::now();
+                let hr = now.hour();
+                let today = now.format("%Y-%m-%d").to_string();
+                if (2..=5).contains(&hr)
+                    && last_sleep_date != today
+                    && st_mem.seconds_since_user_activity() >= 900
+                    && !st_mem.llm_router.thermal_paused.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    match crate::memory_db::run_sleep_consolidation(&st_mem, false).await {
+                        Ok((arch, facts)) => {
+                            last_sleep_date = today;
+                            if arch > 0 || facts > 0 {
+                                st_mem
+                                    .push_log(
+                                        "system",
+                                        format!("🌙 Ночная консолидация памяти: {} эпизодов → {} фактов", arch, facts),
+                                    )
+                                    .await;
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
             }
         });
     }

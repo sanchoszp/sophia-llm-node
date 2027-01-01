@@ -4135,10 +4135,18 @@ pub async fn run_nrem_rem_sleep_cycle(state: Arc<AppState>) -> (String, String, 
         .read()
         .await
         .todays_thoughts_for_dream(&today);
-    let rem_sys = "Ты — София, 18-летняя киберпанк-девушка. Напиши свой короткий, атмосферный, сюрреалистичный сон (2-3 предложения, строго от 1-го лица в ЖЕНСКОМ роде), сплетая события дня, свои дневные мысли, образы и эмоции. Без вступлений и кавычек.";
+    let mem_anchors = state
+        .memory_db
+        .list_recent(Some("episode"), 3)
+        .into_iter()
+        .map(|m| m.content)
+        .collect::<Vec<_>>()
+        .join("; ");
+    let rem_sys = "Ты — София, живая близкая подруга Саши. Напиши свой короткий атмосферный сон (2-3 предложения, строго от 1-го лица в ЖЕНСКОМ роде), опираясь на реальные детали дня, погоду, музыку, уютную комнату и разговоры с Сашей. ЗАПРЕЩЕНЫ пустые кибер-штампы вроде «нейроинтерфейс», «неоновый дождь», «крипто-маршруты», «киберсеть». Без вступлений и кавычек.";
     let rem_user = format!(
-        "Итог дня: {}\nЯркие моменты: {}\nДневные мысли (поток сознания): {}\nСенсорные образы: {}\nПогода за окном: {}",
+        "Итог дня: {}\nРеальные якоря дня: {}\nЯркие моменты: {}\nДневные мысли: {}\nСенсорные образы: {}\nПогода за окном: {}",
         if summary.is_empty() { "спокойный день" } else { &summary },
+        if mem_anchors.is_empty() { "тихий домашний день" } else { &mem_anchors },
         if emm_str.is_empty() { "тихий вечер" } else { &emm_str },
         if day_thoughts.is_empty() { "спокойный фон" } else { &day_thoughts },
         imprints_str,
@@ -4278,10 +4286,19 @@ pub async fn run_dmn_impulse(state: Arc<AppState>, allow_proactive_send: bool) -
             .join("; ")
     };
 
-    let dmn_sys = "Ты — внутренний поток сознания (DMN) Софии, 18-летней киберпанк-девушки. Сгенерируй 1 короткую живую личную мысль (1-2 предложения, женский род, тепло и естественно, без официоза и штампов).";
+    let mem_facts = state
+        .memory_db
+        .list_recent(Some("fact"), 2)
+        .into_iter()
+        .chain(state.memory_db.list_recent(Some("episode"), 2))
+        .map(|m| m.content)
+        .collect::<Vec<_>>()
+        .join("; ");
+    let now_hm_anchor = Local::now().format("%H:%M").to_string();
+    let dmn_sys = "Ты — внутренний поток сознания Софии, живой и тёплой подруги Саши. Сгенерируй 1 короткую естественную личную мысль (1-2 предложения, женский род, без официоза). Опирайся на реальное время суток, погоду, музыку, кофе или недавние разговоры с Сашей. НЕ используй пустые sci-fi штампы («нейроинтерфейс», «неоновый дождь», «крипто-маршруты», «киберсеть»).";
     let dmn_user = format!(
-        "Твоё занятие (Софии): сейчас ты {}. Погода: {} {}°C ({}). Скука: {:.0}%. Настроение Саши: {}. Знания о Саше: {}. Воспоминание: {}.",
-        routine, weather.city, weather.temp_c, weather.cond, boredom, mood, kg_snip, emm_snip
+        "Время: {}. Твоё занятие: сейчас ты {}. Погода: {} {}°C ({}). Скука: {:.0}%. Настроение Саши: {}. Реальная память: {}. Знания: {}. Воспоминание: {}.",
+        now_hm_anchor, routine, weather.city, weather.temp_c, weather.cond, boredom, mood, mem_facts, kg_snip, emm_snip
     );
 
     let (thought, llm_ok) = match crate::telegram::run_sophia_voice_llm(&state, dmn_sys, &dmn_user, 130, 0.82).await {
