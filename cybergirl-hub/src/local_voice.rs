@@ -98,32 +98,11 @@ async fn transcribe_utterance(
     }
 }
 
-/// Soft tanh limiter instead of hard clamp to prevent harsh digital clipping on loud Silero peaks.
-fn apply_gain_pcm24k(pcm: &mut [u8], gain_pct: u16) {
-    if gain_pct == 100 || gain_pct == 0 {
-        return;
-    }
-    let scale = (gain_pct as f32) / 100.0;
-    for ch in pcm.chunks_exact_mut(2) {
-        let s = (i16::from_le_bytes([ch[0], ch[1]]) as f32) * scale;
-        let out = if s.abs() > 26000.0 {
-            ((s / 32767.0).tanh() * 32000.0).clamp(-32767.0, 32767.0) as i16
-        } else {
-            s as i16
-        };
-        let b = out.to_le_bytes();
-        ch[0] = b[0];
-        ch[1] = b[1];
-    }
-}
-
 pub(crate) async fn stream_pcm24k_to_device(
     state: &Arc<AppState>,
-    mut pcm24k: Vec<u8>,
-    gain_pct: u16,
+    pcm24k: Vec<u8>,
     add_tail_drain: bool,
 ) -> u64 {
-    apply_gain_pcm24k(&mut pcm24k, gain_pct);
     let dur_ms = ((pcm24k.len() as u64) * 1000) / (24_000 * 2);
     state.mark_voice_speaking_ms(dur_ms + 1200);
     state.send_device_json(&json!({ "type": "state", "state": "speaking" }));
@@ -1058,7 +1037,7 @@ pub async fn run_local_voice_session(
                                 let spk = if cfg_now.silero_speaker.trim().is_empty() { "xenia".to_string() } else { cfg_now.silero_speaker.trim().to_string() };
                                 let spoken_c = spoken.clone();
                                 if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k(&spoken_c, &spk)).await {
-                                    let _ = stream_pcm24k_to_device(&state, pcm24k, cfg_now.voice_gain_pct, true).await;
+                                    let _ = stream_pcm24k_to_device(&state, pcm24k, true).await;
                                     mic_mute_until = std::time::Instant::now() + std::time::Duration::from_millis(700);
                                 }
                                 last_activity = std::time::Instant::now();
@@ -1172,7 +1151,6 @@ async fn handle_local_turn(
     } else {
         cfg.silero_speaker.trim().to_string()
     };
-    let gain_pct = cfg.voice_gain_pct;
 
     // v53.169: System-1 Zero-LLM Fast-Path for unambiguous voice commands (<5ms intent + instant TTS)
     if let Some(fast_reply) = crate::telegram::try_system1_fast_path(state, cfg, user_text).await {
@@ -1185,7 +1163,7 @@ async fn handle_local_turn(
         .await
         {
             let tts_ms = tts_t0.elapsed().as_millis() as u64;
-            let _ = stream_pcm24k_to_device(state, pcm24k, gain_pct, true).await;
+            let _ = stream_pcm24k_to_device(state, pcm24k, true).await;
             *mic_mute_until = std::time::Instant::now() + std::time::Duration::from_millis(550);
             state.push_telemetry(crate::state::TurnTelemetry {
                 time: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -1247,7 +1225,7 @@ async fn handle_local_turn(
         let mut spoke_any = false;
         while let Some(pcm24k) = pcm_rx.recv().await {
             spoke_any = true;
-            total_ms += stream_pcm24k_to_device(&st_play, pcm24k, gain_pct, false).await;
+            total_ms += stream_pcm24k_to_device(&st_play, pcm24k, false).await;
         }
         if spoke_any {
             tokio::time::sleep(std::time::Duration::from_millis(240)).await;

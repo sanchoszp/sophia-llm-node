@@ -756,11 +756,11 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
         "properties": {
             "thought": { "type": "string" },
             "mood": { "type": "string" },
-            "desire": { "type": "string" },
+            "desire_to_speak": { "type": "integer" },
             "speak_line": { "type": "string" },
             "intention": { "type": "string" }
         },
-        "required": ["thought", "mood", "desire"],
+        "required": ["thought", "mood", "desire_to_speak"],
         "additionalProperties": false
     });
     let ts_prio = if force {
@@ -774,7 +774,7 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
         "thought_stream",
         &sys_prompt,
         &user_ctx,
-        300,
+        420,
         0.55,
         90,
         thought_schema,
@@ -784,7 +784,8 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
 
     let (thought, mood, desire, speak_line, intention) = parse_thought_json(&raw_reply);
     if thought.is_empty() {
-        return Err("Empty thought response".to_string());
+        let preview: String = raw_reply.chars().take(120).collect();
+        return Err(format!("Empty thought response (raw_len={}, preview={:?})", raw_reply.len(), preview));
     }
 
     // Broadcast live thought to P4-V3 screen (thought bubble)
@@ -870,7 +871,6 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
             let _ = crate::local_voice::stream_pcm24k_to_device(
                 &state,
                 pcm24k,
-                cfg.voice_gain_pct,
                 true,
             )
             .await;

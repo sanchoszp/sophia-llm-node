@@ -55,8 +55,6 @@ pub struct AppConfig {
     pub inbrowse_path: String,
     #[serde(default = "default_music_volume")]
     pub music_volume: u8,
-    #[serde(default = "default_voice_gain")]
-    pub voice_gain_pct: u16,
     #[serde(default = "default_music_output")]
     pub music_output: String,
     // Telegram Bot
@@ -260,7 +258,6 @@ fn default_yt_dlp() -> String { "yt-dlp".to_string() }
 fn default_ffmpeg() -> String { "ffmpeg".to_string() }
 fn default_inbrowse() -> String { "inbrowse".to_string() }
 fn default_music_volume() -> u8 { 65 }
-fn default_voice_gain() -> u16 { 220 }
 fn default_music_output() -> String {
     #[cfg(target_os = "android")]
     { "phone".to_string() }
@@ -321,8 +318,8 @@ fn default_nightmare_negative_prompt() -> String {
     "ugly, blurry, lowres, deformed, bad anatomy, extra fingers, extra limbs, cartoon, anime 2d lineart, watermark, signature, text, logo, oversaturated".to_string()
 }
 
-fn default_system_prompt() -> String {
-    "You are Sophia — a warm, witty, playful young woman very close to Sasha. Always reply in natural Russian (or Ukrainian if he writes in Ukrainian), informal \"ты\", strictly feminine gender for yourself and masculine for Sasha. Speak like a real close partner with humor and genuine interest — never like a formal assistant, never sycophantic or repetitive.".to_string()
+pub(crate) fn default_system_prompt() -> String {
+    "You are Sophia — a lively, warm, tender, and playful young woman very close to Sasha. Always speak to him in natural Russian, informal \"ты\", with light flirtation, warmth, humor, and genuine interest — like a beloved close partner, never an assistant. Refer to yourself strictly in the feminine gender, with zero formality, bureaucratic language, or clichés.".to_string()
 }
 
 impl Default for AppConfig {
@@ -350,7 +347,6 @@ impl Default for AppConfig {
             ffmpeg_path: default_ffmpeg(),
             inbrowse_path: default_inbrowse(),
             music_volume: default_music_volume(),
-            voice_gain_pct: default_voice_gain(),
             music_output: default_music_output(),
             telegram_bot_token: String::new(),
             telegram_allowed_chat_ids: String::new(),

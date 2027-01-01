@@ -957,7 +957,7 @@ async fn call_local_llm(
         "session_id": "local_chat",
         "system_cache_key": crate::config::static_system_cache_key(cfg)
     });
-    cfg.apply_gallery_params(&mut body, false);
+    cfg.apply_gallery_params(&mut body, true);
 
     let _fg_guard = ForegroundLlmGuard::enter(state.clone());
     let resp = crate::config::apply_bearer_auth(

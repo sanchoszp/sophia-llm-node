@@ -1231,7 +1231,7 @@ class LanApiServer(
     val t0 = System.currentTimeMillis()
     val text = try {
       synchronized(engineLock) {
-        val engine = getOrLoadEngine(modelFile, useCpu = useCpu, maxNumTokens = DEFAULT_CONTEXT_TOKENS)
+        val engine = getOrLoadEngine(modelFile, useCpu = useCpu, maxNumTokens = activeMaxTokens.takeIf { it > 0 } ?: DEFAULT_CONTEXT_TOKENS)
         if (!activeAudio) {
           writeJson(
             out,
@@ -2253,7 +2253,8 @@ class LanApiServer(
           .setTransferMode(AudioTrack.MODE_STREAM)
           .build()
         activeVoiceTrack = track
-        AudioFocusHelper.requestDuck(ctx)
+        val needExternalDuck = !YoutubeWebViewPlayer.isPlaying()
+        if (needExternalDuck) AudioFocusHelper.requestDuck(ctx)
         try {
           val g = vol.coerceIn(0.05f, 1f)
           track.setVolume(g)
@@ -2269,7 +2270,7 @@ class LanApiServer(
         } finally {
           if (activeVoiceTrack === track) activeVoiceTrack = null
           runCatching { track.release() }
-          AudioFocusHelper.abandon(ctx)
+          if (needExternalDuck) AudioFocusHelper.abandon(ctx)
         }
       }
     } finally {
@@ -2324,7 +2325,7 @@ class LanApiServer(
     private const val TAG = "GalleryLanApi"
     const val API_VERSION = "v7.4-sophia-node"
     const val DEFAULT_PORT = 8770
-    const val DEFAULT_CONTEXT_TOKENS = 12288
+    const val DEFAULT_CONTEXT_TOKENS = 4096
     const val MIN_CONTEXT_TOKENS = 1024
     const val MAX_CONTEXT_TOKENS = 16384
     const val MAX_CACHED_TURNS = 32

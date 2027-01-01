@@ -210,8 +210,11 @@ async fn api_get_config(State(state): State<Arc<AppState>>) -> Json<AppConfig> {
 
 async fn api_save_config(
     State(state): State<Arc<AppState>>,
-    Json(new_cfg): Json<AppConfig>,
+    Json(mut new_cfg): Json<AppConfig>,
 ) -> Json<Value> {
+    if new_cfg.system_prompt.trim().is_empty() {
+        new_cfg.system_prompt = crate::config::default_system_prompt();
+    }
     if let Err(e) = new_cfg.save() {
         return Json(json!({ "ok": false, "error": e }));
     }

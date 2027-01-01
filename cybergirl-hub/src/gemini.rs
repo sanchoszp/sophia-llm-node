@@ -12,28 +12,6 @@ use crate::pc_tools;
 use crate::state::AppState;
 
 
-fn apply_voice_gain(pcm: &[u8], gain_pct: u16) -> Vec<u8> {
-    if gain_pct == 100 {
-        return pcm.to_vec();
-    }
-    let gain = (gain_pct.clamp(50, 350) as f32) / 100.0;
-    let mut out = Vec::with_capacity(pcm.len());
-    for pair in pcm.chunks_exact(2) {
-        let sample = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0;
-        let boosted = sample * gain;
-        // Soft limiter (tanh knee above 0.85) prevents speaker harsh clipping while boosting loudness
-        let limited = if boosted.abs() <= 0.85 {
-            boosted
-        } else {
-            let excess = (boosted.abs() - 0.85) / 0.15;
-            boosted.signum() * (0.85 + 0.145 * excess.tanh())
-        };
-        let s16 = (limited * 32767.0).clamp(-32767.0, 32767.0) as i16;
-        out.extend_from_slice(&s16.to_le_bytes());
-    }
-    out
-}
-
 /// Detect degenerative Gemini Live repetition loops in streaming outputTranscription
 /// (e.g. "неизвестный БПЛА в районе Самиловки" repeated 3x in a row).
 fn detect_repetition_loop(text: &str) -> bool {
@@ -603,8 +581,7 @@ pub async fn run_gemini_session(
                                 if mime.starts_with("audio/pcm") {
                                     if let Some(b64) = inline.get("data").and_then(|v| v.as_str()) {
                                         if let Ok(raw_pcm) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                                            let gain_pct = state.config.read().await.voice_gain_pct;
-                                            let pcm = apply_voice_gain(&raw_pcm, gain_pct);
+                                            let pcm = raw_pcm;
                                             // Track exact playback duration (24kHz mono 16-bit = 48 bytes/ms) + hard anti-loop cap
                                             let dur_ms = (pcm.len() as u64 / 48).max(20);
                                             turn_audio_ms = turn_audio_ms.saturating_add(dur_ms);

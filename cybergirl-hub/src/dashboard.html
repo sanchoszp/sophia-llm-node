@@ -77,8 +77,6 @@
         <button class="sec" id="sttTestBtn" onclick="testSttApi()">Проверить STT</button>
       </div>
       <div id="sttStatus" style="display:none;font-size:12px;color:var(--muted);margin-top:4px;margin-bottom:6px;"></div>
-      <label>Громкость голоса Софии (усиление): <span id="voiceGainVal">220</span>%</label>
-      <input id="voiceGain" type="range" min="50" max="350" step="10" value="220" oninput="document.getElementById('voiceGainVal').textContent=this.value" onchange="saveConfig()">
       <label>Характер (System Prompt)</label>
       <textarea id="sysPrompt"></textarea>
       <div class="chk"><input id="enSearch" type="checkbox"><span>Google Search в реальном времени</span></div>
@@ -739,8 +737,6 @@ async function loadConfig() {
   if (document.getElementById('model')) document.getElementById('model').value = '';
   if (document.getElementById('voice')) document.getElementById('voice').value = 'Aoede';
   if (document.getElementById('thinkingLevel')) document.getElementById('thinkingLevel').value = 'default';
-  document.getElementById('voiceGain').value = cfgCache.voice_gain_pct || 220;
-  document.getElementById('voiceGainVal').textContent = cfgCache.voice_gain_pct || 220;
   document.getElementById('sysPrompt').value = cfgCache.system_prompt || '';
   document.getElementById('enSearch').checked = !!cfgCache.enable_google_search;
   document.getElementById('enPc').checked = !!cfgCache.enable_pc_control;
@@ -851,7 +847,6 @@ async function saveConfig() {
   cfgCache.gemini_model = '';
   cfgCache.gemini_voice = '';
   cfgCache.gemini_thinking_level = 'default';
-  cfgCache.voice_gain_pct = parseInt(document.getElementById('voiceGain').value, 10) || 220;
   cfgCache.system_prompt = document.getElementById('sysPrompt').value;
   cfgCache.enable_google_search = document.getElementById('enSearch').checked;
   cfgCache.enable_pc_control = document.getElementById('enPc').checked;
@@ -869,7 +864,8 @@ async function saveConfig() {
   cfgCache.yt_dlp_path = document.getElementById('ytPath').value.trim() || 'yt-dlp';
   cfgCache.ffmpeg_path = document.getElementById('ffPath').value.trim() || 'ffmpeg';
   cfgCache.inbrowse_path = document.getElementById('inbrowsePath').value.trim() || 'inbrowse';
-  cfgCache.music_volume = parseInt(document.getElementById('musicVol').value, 10);
+  const _mv = parseInt(document.getElementById('musicVol').value, 10);
+  cfgCache.music_volume = Number.isFinite(_mv) ? _mv : (cfgCache.music_volume ?? 80);
   cfgCache.music_output = document.getElementById('musicOut').value || 'pc';
   cfgCache.telegram_bot_token = document.getElementById('tgToken').value.trim();
   cfgCache.telegram_allowed_chat_ids = document.getElementById('tgChats').value.trim();
@@ -945,18 +941,31 @@ async function saveConfig() {
   if (document.getElementById('speakerGuardEn')) cfgCache.speaker_guard_enabled = document.getElementById('speakerGuardEn').checked;
   if (document.getElementById('nativeAudioEn')) cfgCache.native_audio_input_enabled = document.getElementById('nativeAudioEn').checked;
 
-  const r = await fetch('/api/config', {
-    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(cfgCache)
-  });
-  const res = await r.json();
-  const msgTxt = res.ok ? 'Сохранено!' : ('Ошибка: ' + res.error);
+  let msgTxt = '';
+  try {
+    const r = await fetch('/api/config', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(cfgCache)
+    });
+    if (!r.ok) {
+      const errBody = await r.text().catch(() => '');
+      msgTxt = 'Ошибка HTTP ' + r.status + (errBody ? ': ' + errBody.slice(0, 120) : '');
+    } else {
+      const res = await r.json();
+      msgTxt = res.ok ? 'Сохранено!' : ('Ошибка: ' + res.error);
+      if (res.ok && !cfgCache.system_prompt.trim()) {
+        await loadConfig();
+      }
+    }
+  } catch (e) {
+    msgTxt = 'Ошибка сети: ' + (e?.message || e);
+  }
   document.getElementById('saveMsg').textContent = msgTxt;
   const tgEl = document.getElementById('saveTgMsg');
   if (tgEl) tgEl.textContent = msgTxt;
   setTimeout(() => {
     document.getElementById('saveMsg').textContent = '';
     if (tgEl) tgEl.textContent = '';
-  }, 2500);
+  }, 3500);
 }
 
 async function loadDiary() {
