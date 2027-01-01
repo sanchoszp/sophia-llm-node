@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CyberGirl Hub — Gemini Live + AiKoder S3 LCD</title>
+<title>CyberGirl Hub v2.9 — All-Local Gemma E4B + Supertonic 3</title>
 <style>
   :root {
     --bg: #070b14; --card: #0f1626; --border: #1f2b47;
@@ -52,55 +52,31 @@
 <body>
 <div style="max-width:1360px;margin:0 auto;">
   <h1>
-    CyberGirl Hub <span id="hubSubtitle" style="font-size:13px;color:var(--muted);font-weight:400;">Gemini Live API + AiKoder S3 LCD</span>
+    CyberGirl Hub <span id="hubSubtitle" style="font-size:13px;color:var(--muted);font-weight:400;">v2.9 · 100% Локальная Gemma E4B + SQLite Memory + Supertonic 3</span>
     <span id="alertBadge" class="badge ok">Тревога: проверка...</span>
     <span id="devBadge" class="badge ok">Устройств: 0</span>
     <span id="telBadge" class="badge" style="background:rgba(8,145,178,0.18);color:#22d3ee;border:1px solid rgba(34,211,238,0.35);">⚡ LLM: — мс · KV: —% · Fast: 0</span>
   </h1>
 
   <div class="grid">
-    <!-- Gemini Settings -->
+    <!-- All-Local Gemma E4B & LlmRouter -->
     <div class="card">
-      <h2>Gemini Live API</h2>
-      <label>GEMINI_API_KEY</label>
-      <input id="apiKey" type="password" placeholder="AIzaSy...">
-      <label>Модель Live API</label>
-      <input id="model" type="text">
-      <label>Голос</label>
-      <select id="voice">
-        <option value="Aoede">Aoede (мягкий женский)</option>
-        <option value="Kore">Kore (уверенный женский)</option>
-        <option value="Leda">Leda (молодой женский)</option>
-        <option value="Zephyr">Zephyr (яркий женский)</option>
-        <option value="Callirrhoe">Callirrhoe (лёгкий женский)</option>
-        <option value="Autonoe">Autonoe (тёплый женский)</option>
-        <option value="Despina">Despina (плавный женский)</option>
-        <option value="Erinome">Erinome (чёткий женский)</option>
-        <option value="Laomedeia">Laomedeia (бодрый женский)</option>
-        <option value="Vindemiatrix">Vindemiatrix (нежный женский)</option>
-        <option value="Sulafat">Sulafat (бархатный женский)</option>
-        <option value="Puck">Puck (живой)</option>
-        <option value="Umbriel">Umbriel (спокойный)</option>
-        <option value="Gacrux">Gacrux (зрелый)</option>
-        <option value="Charon">Charon (глубокий)</option>
-      </select>
-      <label style="color:var(--cyan);">Голосовой движок AiKoder S3 LCD</label>
+      <h2>🧠 Локальная Gemma E4B · LlmRouter</h2>
+      <div id="llmRouterCard" style="padding:10px 12px;border-radius:10px;background:rgba(18,26,46,0.72);border:1px solid rgba(34,211,238,0.28);font-size:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <b style="color:var(--cyan);">Режим: 100% локально (облако отключено)</b>
+          <span id="llmRouterLatency" style="color:var(--green);">— мс</span>
+        </div>
+        <div id="llmRouterStats" style="color:#cfe0ff;line-height:1.5;">Чат: 0 · Угрозы: 0 · Фон: 0 · Пропущено (чат занят): 0</div>
+      </div>
+      <label style="color:var(--cyan);">Голосовой движок (100% локальный)</label>
       <div class="row" style="margin-top:2px;">
         <select id="voiceProvider" style="flex:1.4;" onchange="toggleVoiceProvider(); saveConfig()">
-          <option value="gemini">Google Gemini Live (облако)</option>
-          <option value="local">Локальный голос (GigaAM STT + Gallery GPU + Supertonic 3 / Silero v5)</option>
+          <option value="local" selected>Локальный голос (GigaAM STT + Gemma E4B + Supertonic 3)</option>
         </select>
-        <button class="sec" id="sttTestBtn" style="display:none;" onclick="testSttApi()">Проверить STT</button>
+        <button class="sec" id="sttTestBtn" onclick="testSttApi()">Проверить STT</button>
       </div>
       <div id="sttStatus" style="display:none;font-size:12px;color:var(--muted);margin-top:4px;margin-bottom:6px;"></div>
-      <label>Уровень размышлений (Gemini 4 Live thinkingLevel)</label>
-      <select id="thinkingLevel" onchange="saveConfig()">
-        <option value="default">По умолчанию модели</option>
-        <option value="minimal">Minimal — мгновенный живой диалог</option>
-        <option value="low">Low — лёгкое мышление</option>
-        <option value="medium">Medium — баланс скорости и ума</option>
-        <option value="high">High — глубокий анализ и сложные задачи</option>
-      </select>
       <label>Громкость голоса Софии (усиление): <span id="voiceGainVal">220</span>%</label>
       <input id="voiceGain" type="range" min="50" max="350" step="10" value="220" oninput="document.getElementById('voiceGainVal').textContent=this.value" onchange="saveConfig()">
       <label>Характер (System Prompt)</label>
@@ -151,9 +127,7 @@
       <input id="tgChanReg" type="text" placeholder="Запоріжжя, Запорізька область" onchange="saveConfig()">
       <label style="margin-top:6px;">Модель анализа угроз канала</label>
       <select id="tgChanLlmMode" onchange="saveConfig()">
-        <option value="auto">Авто (Облако Gemini → Локальная 4K)</option>
-        <option value="local">Только локальная (оптимизирована под 4096 токенов)</option>
-        <option value="cloud">Только облачная (Gemini)</option>
+        <option value="local" selected>Только локальная Gemma E4B (:8770, приоритет угроз)</option>
       </select>
       <div id="skyLevelBadge" style="font-size:12px;margin-top:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.04);color:var(--muted);">🛡️ Дежурный по небу: ожидание</div>
       <div class="row" style="margin-top:8px;align-items:center;gap:8px;">
@@ -289,15 +263,9 @@
       <input id="tgChats" type="text" placeholder="123456789">
       <label>Провайдер ИИ для Telegram</label>
       <select id="tgProvider" onchange="toggleTgProvider()">
-        <option value="gemini">Google Gemini API</option>
-        <option value="nvidia">NVIDIA Build (Free Endpoints — build.nvidia.com)</option>
-        <option value="gallery">Телефон (AI Edge Gallery GPU — Gemma 4 E4B)</option>
+        <option value="gallery" selected>Телефон (Локальная Gemma 4 E4B — :8770)</option>
       </select>
-      <div id="tgGeminiBox">
-        <label>Модель Gemini для Telegram</label>
-        <input id="chatModel" type="text" placeholder="gemini-3.5-flash-lite">
-      </div>
-      <div id="tgGalleryBox" style="display:none;">
+      <div id="tgGalleryBox" style="display:block;">
         <label>Адрес основного локального LLM (AI Edge Gallery :8770 или Tarkh LAN API)</label>
         <input id="galleryUrl" type="text" placeholder="http://192.168.1.174:8770">
         <label>Bearer-токен / API-ключ основного узла (опционально — для Tarkh Wi-Fi/LAN)</label>
@@ -375,10 +343,9 @@
       </select>
       <label style="margin-top:8px;">Синтез голоса (TTS для голосовых, кружков и /call)</label>
       <select id="ttsProvider" onchange="toggleTtsProvider(); saveConfig()">
-        <option value="gemini">Google Gemini Live (облако, Aoede)</option>
-        <option value="silero">Supertonic 3 (Sarah) / Silero v5 ONNX локально (CPU)</option>
+        <option value="silero" selected>Supertonic 3 (Sophia + ru_dict.txt) / Silero v5 ONNX локально</option>
       </select>
-      <div id="sileroBox" style="display:none;margin-top:6px;">
+      <div id="sileroBox" style="display:block;margin-top:6px;">
         <div class="row">
           <input id="sileroUrl" type="text" placeholder="http://127.0.0.1:8788" style="flex:1.4;">
           <select id="sileroSpeaker" style="flex:0.8;" onchange="saveConfig()">
@@ -546,11 +513,28 @@
 
     <!-- Memory & Proactive Companion -->
     <div class="card">
-      <h2>Авто-память и живой компаньон</h2>
-      <div class="chk"><input id="autoMemEn" type="checkbox"><span>Авто-память после диалога</span></div>
-      <div class="row">
-        <input id="autoMemModel" style="flex:1;" type="text" placeholder="gemini-3.5-flash-lite">
-        <button onclick="saveConfig()">Сохранить</button>
+      <h2>🧠 Единая память SQLite и живой компаньон</h2>
+      <div class="chk"><input id="autoMemEn" type="checkbox" onchange="saveConfig()"><span>Авто-память после диалога (локальная Gemma в фоне → SQLite)</span></div>
+      <div id="sqliteMemBox" style="margin:8px 0 10px 0;padding:10px 12px;border-radius:10px;background:rgba(18,26,46,0.72);border:1px solid rgba(34,211,238,0.22);font-size:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <b style="color:var(--cyan);">SQLite FTS5 + русский гибридный поиск</b>
+          <span id="memDbStats" style="color:#9eb3d6;">загрузка...</span>
+        </div>
+        <div class="row" style="gap:6px;margin-bottom:6px;">
+          <input id="memDbQuery" style="flex:1;" type="text" placeholder="Поиск по фактам, эпизодам и дневнику..." oninput="searchMemoryDb()">
+          <select id="memDbKind" style="width:110px;" onchange="searchMemoryDb()">
+            <option value="all">Все</option>
+            <option value="fact">Факты</option>
+            <option value="episode">Эпизоды</option>
+            <option value="diary">Дневник</option>
+            <option value="principle">Принципы</option>
+          </select>
+        </div>
+        <div class="row" style="gap:6px;margin-bottom:6px;">
+          <input id="memDbNew" style="flex:1;" type="text" placeholder="Добавить факт в SQLite-память...">
+          <button class="sec" onclick="addMemoryDb()">+ Добавить</button>
+        </div>
+        <div id="memDbList" style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>
       </div>
       <div class="chk"><input id="proMorningEn" type="checkbox"><span>Утреннее приветствие (погода + тревоги)</span></div>
       <div class="row">
@@ -760,10 +744,10 @@ let cfgCache = null;
 async function loadConfig() {
   const r = await fetch('/api/config');
   cfgCache = await r.json();
-  document.getElementById('apiKey').value = cfgCache.gemini_api_key || '';
-  document.getElementById('model').value = cfgCache.gemini_model || '';
-  document.getElementById('voice').value = cfgCache.gemini_voice || 'Aoede';
-  document.getElementById('thinkingLevel').value = cfgCache.gemini_thinking_level || 'default';
+  if (document.getElementById('apiKey')) document.getElementById('apiKey').value = '';
+  if (document.getElementById('model')) document.getElementById('model').value = '';
+  if (document.getElementById('voice')) document.getElementById('voice').value = 'Aoede';
+  if (document.getElementById('thinkingLevel')) document.getElementById('thinkingLevel').value = 'default';
   document.getElementById('voiceGain').value = cfgCache.voice_gain_pct || 220;
   document.getElementById('voiceGainVal').textContent = cfgCache.voice_gain_pct || 220;
   document.getElementById('sysPrompt').value = cfgCache.system_prompt || '';
@@ -777,7 +761,7 @@ async function loadConfig() {
   document.getElementById('tgChanEn').checked = cfgCache.tg_channel_monitor_enabled !== false;
   document.getElementById('tgChanUser').value = cfgCache.tg_channel_username || 'eyes_everywhere_ua';
   document.getElementById('tgChanReg').value = cfgCache.tg_channel_region_filter || 'Запоріжжя, Запорізька область';
-  document.getElementById('tgChanLlmMode').value = cfgCache.tg_channel_llm_mode || 'auto';
+  if (document.getElementById('tgChanLlmMode')) document.getElementById('tgChanLlmMode').value = 'local';
   document.getElementById('dailyReflEn').checked = cfgCache.daily_reflection_enabled !== false;
   document.getElementById('dailyReflHour').value = String(cfgCache.daily_reflection_hour || 22);
   document.getElementById('ytPath').value = cfgCache.yt_dlp_path || 'yt-dlp';
@@ -788,8 +772,8 @@ async function loadConfig() {
   document.getElementById('volVal').textContent = cfgCache.music_volume || 65;
   document.getElementById('tgToken').value = cfgCache.telegram_bot_token || '';
   document.getElementById('tgChats').value = cfgCache.telegram_allowed_chat_ids || '';
-  document.getElementById('chatModel').value = cfgCache.gemini_chat_model || 'gemini-3.5-flash-lite';
-  document.getElementById('tgProvider').value = cfgCache.telegram_provider || 'gemini';
+  if (document.getElementById('chatModel')) document.getElementById('chatModel').value = '';
+  if (document.getElementById('tgProvider')) document.getElementById('tgProvider').value = 'gallery';
   document.getElementById('nvKey').value = cfgCache.nvidia_api_key || '';
   document.getElementById('nvModel').value = cfgCache.nvidia_model || 'meta/llama-3.3-70b-instruct';
   document.getElementById('galleryUrl').value = cfgCache.gallery_llm_url || 'http://192.168.1.174:8770';
@@ -806,10 +790,10 @@ async function loadConfig() {
   if ((cfgCache.bg_llm_url || '').trim()) testBgLlmApi(true);
   document.getElementById('tgAlerts').checked = !!cfgCache.telegram_send_alerts;
   document.getElementById('tgReplyMode').value = cfgCache.telegram_reply_mode || (cfgCache.telegram_voice_replies ? 'voice' : 'text');
-  document.getElementById('voiceProvider').value = cfgCache.voice_provider || 'gemini';
+  if (document.getElementById('voiceProvider')) document.getElementById('voiceProvider').value = 'local';
   toggleVoiceProvider();
   if ((cfgCache.voice_provider || '') === 'local') testSttApi();
-  document.getElementById('ttsProvider').value = cfgCache.tts_provider || 'gemini';
+  if (document.getElementById('ttsProvider')) document.getElementById('ttsProvider').value = 'silero';
   document.getElementById('sileroUrl').value = cfgCache.silero_tts_url || 'http://127.0.0.1:8788';
   document.getElementById('sileroSpeaker').value = cfgCache.silero_speaker || 'xenia';
   if (document.getElementById('supertonicVoice')) document.getElementById('supertonicVoice').value = cfgCache.supertonic_voice || 'F1';
@@ -866,7 +850,7 @@ async function loadConfig() {
   document.getElementById('nightmareCirclePrompt').value = cfgCache.nightmare_circle_prompt || '';
   document.getElementById('nightmareCircleNegPrompt').value = cfgCache.nightmare_circle_negative_prompt || '';
   document.getElementById('autoMemEn').checked = cfgCache.auto_memory_enabled !== false;
-  document.getElementById('autoMemModel').value = cfgCache.auto_memory_model || 'gemini-3.5-flash-lite';
+  if (document.getElementById('autoMemModel')) document.getElementById('autoMemModel').value = 'local';
   document.getElementById('proMorningEn').checked = cfgCache.proactive_morning_enabled !== false;
   document.getElementById('proMorningTime').value = cfgCache.proactive_morning_time || '09:00';
   document.getElementById('proPcEn').checked = cfgCache.proactive_pc_alerts !== false;
@@ -875,10 +859,10 @@ async function loadConfig() {
 
 async function saveConfig() {
   if (!cfgCache) return;
-  cfgCache.gemini_api_key = document.getElementById('apiKey').value.trim();
-  cfgCache.gemini_model = document.getElementById('model').value.trim();
-  cfgCache.gemini_voice = document.getElementById('voice').value;
-  cfgCache.gemini_thinking_level = document.getElementById('thinkingLevel').value;
+  cfgCache.gemini_api_key = '';
+  cfgCache.gemini_model = '';
+  cfgCache.gemini_voice = '';
+  cfgCache.gemini_thinking_level = 'default';
   cfgCache.voice_gain_pct = parseInt(document.getElementById('voiceGain').value, 10) || 220;
   cfgCache.system_prompt = document.getElementById('sysPrompt').value;
   cfgCache.enable_google_search = document.getElementById('enSearch').checked;
@@ -891,7 +875,7 @@ async function saveConfig() {
   cfgCache.tg_channel_monitor_enabled = document.getElementById('tgChanEn').checked;
   cfgCache.tg_channel_username = document.getElementById('tgChanUser').value.trim() || 'eyes_everywhere_ua';
   cfgCache.tg_channel_region_filter = document.getElementById('tgChanReg').value.trim() || 'Запоріжжя, Запорізька область';
-  cfgCache.tg_channel_llm_mode = document.getElementById('tgChanLlmMode').value || 'auto';
+  cfgCache.tg_channel_llm_mode = 'local';
   cfgCache.daily_reflection_enabled = document.getElementById('dailyReflEn').checked;
   cfgCache.daily_reflection_hour = parseInt(document.getElementById('dailyReflHour').value, 10) || 22;
   cfgCache.yt_dlp_path = document.getElementById('ytPath').value.trim() || 'yt-dlp';
@@ -901,8 +885,8 @@ async function saveConfig() {
   cfgCache.music_output = document.getElementById('musicOut').value || 'pc';
   cfgCache.telegram_bot_token = document.getElementById('tgToken').value.trim();
   cfgCache.telegram_allowed_chat_ids = document.getElementById('tgChats').value.trim();
-  cfgCache.gemini_chat_model = document.getElementById('chatModel').value.trim() || 'gemini-3.5-flash-lite';
-  cfgCache.telegram_provider = document.getElementById('tgProvider').value || 'gemini';
+  cfgCache.gemini_chat_model = '';
+  cfgCache.telegram_provider = 'gallery';
   cfgCache.nvidia_api_key = document.getElementById('nvKey').value.trim();
   cfgCache.nvidia_model = document.getElementById('nvModel').value.trim() || 'meta/llama-3.3-70b-instruct';
   cfgCache.gallery_llm_url = document.getElementById('galleryUrl').value.trim() || 'http://192.168.1.174:8770';
@@ -915,8 +899,8 @@ async function saveConfig() {
   cfgCache.bg_llm_model = document.getElementById('bgLlmModel').value.trim();
   cfgCache.telegram_send_alerts = document.getElementById('tgAlerts').checked;
   cfgCache.telegram_reply_mode = document.getElementById('tgReplyMode').value;
-  cfgCache.voice_provider = document.getElementById('voiceProvider').value || 'gemini';
-  cfgCache.tts_provider = document.getElementById('ttsProvider').value || 'gemini';
+  cfgCache.voice_provider = 'local';
+  cfgCache.tts_provider = 'supertonic';
   cfgCache.silero_tts_url = document.getElementById('sileroUrl').value.trim() || 'http://127.0.0.1:8788';
   cfgCache.silero_speaker = document.getElementById('sileroSpeaker').value || 'xenia';
   if (document.getElementById('supertonicVoice')) cfgCache.supertonic_voice = document.getElementById('supertonicVoice').value || 'F1';
@@ -972,7 +956,7 @@ async function saveConfig() {
   cfgCache.nightmare_circle_prompt = document.getElementById('nightmareCirclePrompt').value.trim();
   cfgCache.nightmare_circle_negative_prompt = document.getElementById('nightmareCircleNegPrompt').value.trim();
   cfgCache.auto_memory_enabled = document.getElementById('autoMemEn').checked;
-  cfgCache.auto_memory_model = document.getElementById('autoMemModel').value.trim() || 'gemini-3.5-flash-lite';
+  cfgCache.auto_memory_model = 'local';
   cfgCache.proactive_morning_enabled = document.getElementById('proMorningEn').checked;
   cfgCache.proactive_morning_time = document.getElementById('proMorningTime').value.trim() || '09:00';
   cfgCache.proactive_pc_alerts = document.getElementById('proPcEn').checked;
@@ -1016,7 +1000,7 @@ async function loadMemory() {
 
 function toggleTgProvider() {
   const p = document.getElementById('tgProvider').value;
-  document.getElementById('tgGeminiBox').style.display = p === 'gemini' ? 'block' : 'none';
+  if (document.getElementById('tgGeminiBox')) document.getElementById('tgGeminiBox').style.display = p === 'gemini' ? 'block' : 'none';
   document.getElementById('tgNvidiaBox').style.display = p === 'nvidia' ? 'block' : 'none';
   document.getElementById('tgGalleryBox').style.display = p === 'gallery' ? 'block' : 'none';
 }
@@ -2025,6 +2009,61 @@ async function tgMtSyncXlsx() {
     el.style.color = d.ok ? '#4ade80' : '#f87171';
   } catch (e) { el.textContent = '❌ ' + e; el.style.color = '#f87171'; }
 }
+
+async function refreshLlmRouter() {
+  try {
+    const r = await fetch('/api/llm_router');
+    if (!r.ok) return;
+    const d = await r.json();
+    const lat = document.getElementById('llmRouterLatency');
+    const st = document.getElementById('llmRouterStats');
+    if (lat) lat.textContent = (d.last_latency_ms || 0) + ' мс';
+    if (st) st.textContent = `Чат: ${d.interactive_calls||0} · Угрозы: ${d.alert_calls||0} · Фон: ${d.bg_calls||0} · Пропущено: ${d.bg_skipped_busy||0} · URL: ${d.gallery_llm_url||'127.0.0.1:8770'}`;
+  } catch (e) {}
+}
+async function searchMemoryDb() {
+  try {
+    const q = (document.getElementById('memDbQuery')?.value || '').trim();
+    const k = document.getElementById('memDbKind')?.value || 'all';
+    const r = await fetch('/api/memory_db/search?q=' + encodeURIComponent(q) + '&kind=' + encodeURIComponent(k) + '&limit=20');
+    if (!r.ok) return;
+    const d = await r.json();
+    const st = d.stats || {};
+    const statsEl = document.getElementById('memDbStats');
+    if (statsEl) statsEl.textContent = `Всего: ${st.total||0} (Ф:${st.facts||0} Э:${st.episodes||0} Д:${st.diary||0} П:${st.principles||0})`;
+    const list = document.getElementById('memDbList');
+    if (!list) return;
+    const items = d.items || [];
+    if (!items.length) { list.innerHTML = '<div style="color:var(--muted);">Записей не найдено</div>'; return; }
+    list.innerHTML = items.map(it => {
+      const esc = (t) => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      const badge = it.kind === 'fact' ? '📌' : it.kind === 'episode' ? '💭' : it.kind === 'diary' ? '📓' : '⭐';
+      return `<div style="display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.04);">
+        <span>${badge}</span>
+        <span style="flex:1;word-break:break-word;">${esc(it.content)}</span>
+        <button class="sec" style="padding:2px 6px;font-size:11px;" onclick="deleteMemoryDb(${it.id})">✕</button>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+async function addMemoryDb() {
+  const inp = document.getElementById('memDbNew');
+  const txt = (inp?.value || '').trim();
+  if (!txt) return;
+  const k = document.getElementById('memDbKind')?.value || 'fact';
+  await fetch('/api/memory_db/add', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ kind: k === 'all' ? 'fact' : k, content: txt, importance: 0.9 })
+  });
+  inp.value = '';
+  searchMemoryDb();
+}
+async function deleteMemoryDb(id) {
+  await fetch('/api/memory_db/' + id, { method: 'DELETE' });
+  searchMemoryDb();
+}
+setTimeout(() => { refreshLlmRouter(); searchMemoryDb(); setInterval(refreshLlmRouter, 5000); }, 800);
 </script>
 </body>
 </html>

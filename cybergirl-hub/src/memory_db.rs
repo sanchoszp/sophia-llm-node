@@ -1,0 +1,585 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryRecord {
+    pub id: i64,
+    pub kind: String, // "fact" | "episode" | "diary" | "principle"
+    pub entity: String,
+    pub content: String,
+    pub tags: String,
+    pub importance: f32,
+    pub q_value: f32,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub access_count: i64,
+    pub source: String,
+    #[serde(default)]
+    pub score: f32,
+}
+
+pub struct MemoryDb {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+}
+
+impl MemoryDb {
+    pub fn open_default() -> Self {
+        let dir = crate::config::data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("sophia_memory.db");
+        let conn = Connection::open(&path).unwrap_or_else(|e| {
+            warn!("MemoryDb: failed to open {}: {} (falling back to in-memory)", path.display(), e);
+            Connection::open_in_memory().expect("in-memory sqlite")
+        });
+        let db = Self {
+            conn: Mutex::new(conn),
+            path,
+        };
+        db.init_schema();
+        db.migrate_legacy_json_once();
+        db
+    }
+
+    fn init_schema(&self) {
+        let Ok(c) = self.conn.lock() else { return };
+        let _ = c.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS meta (
+                 k TEXT PRIMARY KEY,
+                 v TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS memories (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 kind TEXT NOT NULL,
+                 entity TEXT NOT NULL DEFAULT '',
+                 content TEXT NOT NULL,
+                 tags TEXT NOT NULL DEFAULT '',
+                 importance REAL NOT NULL DEFAULT 0.6,
+                 q_value REAL NOT NULL DEFAULT 0.5,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 access_count INTEGER NOT NULL DEFAULT 0,
+                 source TEXT NOT NULL DEFAULT 'auto',
+                 archived INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind, archived, updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_memories_entity ON memories(kind, entity);
+             CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                 entity,
+                 content,
+                 tags,
+                 content='memories',
+                 content_rowid='id',
+                 tokenize='unicode61'
+             );
+             CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+                 INSERT INTO memories_fts(rowid, entity, content, tags)
+                 VALUES (new.id, new.entity, new.content, new.tags);
+             END;
+             CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+                 INSERT INTO memories_fts(memories_fts, rowid, entity, content, tags)
+                 VALUES ('delete', old.id, old.entity, old.content, old.tags);
+             END;
+             CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+                 INSERT INTO memories_fts(memories_fts, rowid, entity, content, tags)
+                 VALUES ('delete', old.id, old.entity, old.content, old.tags);
+                 INSERT INTO memories_fts(rowid, entity, content, tags)
+                 VALUES (new.id, new.entity, new.content, new.tags);
+             END;",
+        );
+    }
+
+    /// One-time idempotent import of legacy memory.json, episodes.json, diary.json, sleep_memrl.json.
+    fn migrate_legacy_json_once(&self) {
+        let already = {
+            let Ok(c) = self.conn.lock() else { return };
+            c.query_row("SELECT v FROM meta WHERE k = 'migrated_v1'", [], |r| r.get::<_, String>(0))
+                .ok()
+                .map(|v| v == "1")
+                .unwrap_or(false)
+        };
+        if already {
+            return;
+        }
+
+        let dir = crate::config::data_dir();
+        let mut imported = 0usize;
+
+        // 1. memory.json
+        if let Ok(raw) = std::fs::read_to_string(dir.join("memory.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v.get("facts").and_then(|x| x.as_array()) {
+                    for f in arr {
+                        let archived = f.get("archived").and_then(|x| x.as_bool()).unwrap_or(false);
+                        if archived {
+                            continue;
+                        }
+                        let fact = f.get("fact").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        let entity = f.get("entity").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        if !fact.is_empty() {
+                            self.upsert_memory("fact", entity, fact, "", 0.85, "legacy_memory_json");
+                            imported += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. episodes.json
+        if let Ok(raw) = std::fs::read_to_string(dir.join("episodes.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v.get("episodes").and_then(|x| x.as_array()) {
+                    for ep in arr {
+                        let summary = ep.get("summary").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        let mood = ep.get("mood").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        if !summary.is_empty() {
+                            self.upsert_memory("episode", "", summary, mood, 0.65, "legacy_episodes_json");
+                            imported += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. diary.json
+        if let Ok(raw) = std::fs::read_to_string(dir.join("diary.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v.get("entries").and_then(|x| x.as_array()) {
+                    for d in arr.iter().rev().take(30) {
+                        let txt = d.get("text").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        if !txt.is_empty() {
+                            self.upsert_memory("diary", "", txt, "", 0.55, "legacy_diary_json");
+                            imported += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. sleep_memrl.json (principles + epistemic facts)
+        if let Ok(raw) = std::fs::read_to_string(dir.join("sleep_memrl.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v.get("principles").and_then(|x| x.as_array()) {
+                    for p in arr {
+                        let cond = p.get("condition").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        let rule = p.get("rule").and_then(|x| x.as_str()).unwrap_or("").trim();
+                        if !rule.is_empty() {
+                            let content = if cond.is_empty() {
+                                rule.to_string()
+                            } else {
+                                format!("{} -> {}", cond, rule)
+                            };
+                            self.upsert_memory("principle", cond, &content, "", 0.8, "legacy_sleep_memrl");
+                            imported += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute(
+                "INSERT OR REPLACE INTO meta(k, v) VALUES ('migrated_v1', '1')",
+                [],
+            );
+        }
+        info!(
+            path = %self.path.display(),
+            imported = imported,
+            "MemoryDb: SQLite FTS5 initialized & legacy JSON migrated"
+        );
+    }
+
+    /// Upsert a memory record with entity-key + trigram deduplication.
+    pub fn upsert_memory(
+        &self,
+        kind: &str,
+        entity: &str,
+        content: &str,
+        tags: &str,
+        importance: f32,
+        source: &str,
+    ) -> i64 {
+        let clean_content = content.trim().replace('\n', " ");
+        if clean_content.chars().count() < 4 {
+            return -1;
+        }
+        let clean_entity = entity.trim().to_lowercase();
+        let clean_tags = tags.trim().to_lowercase();
+        let now = Utc::now().timestamp();
+
+        let Ok(c) = self.conn.lock() else { return -1 };
+
+        // 1. Exact entity match within same kind
+        if !clean_entity.is_empty() {
+            if let Ok(existing_id) = c.query_row(
+                "SELECT id FROM memories WHERE kind = ?1 AND lower(entity) = ?2 AND archived = 0 LIMIT 1",
+                params![kind, clean_entity],
+                |r| r.get::<_, i64>(0),
+            ) {
+                let _ = c.execute(
+                    "UPDATE memories SET content = ?1, tags = ?2, importance = max(importance, ?3), updated_at = ?4, source = ?5 WHERE id = ?6",
+                    params![clean_content, clean_tags, importance, now, source, existing_id],
+                );
+                return existing_id;
+            }
+        }
+
+        // 2. Semantic trigram dedup against recent 80 entries of the same kind
+        let new_tri = char_trigrams(&clean_content);
+        if let Ok(mut stmt) = c.prepare(
+            "SELECT id, content FROM memories WHERE kind = ?1 AND archived = 0 ORDER BY updated_at DESC LIMIT 80",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    let sim = trigram_cosine(&new_tri, &char_trigrams(&row.1));
+                    if sim >= 0.72 {
+                        let _ = c.execute(
+                            "UPDATE memories SET content = ?1, updated_at = ?2, importance = max(importance, ?3) WHERE id = ?4",
+                            params![clean_content, now, importance, row.0],
+                        );
+                        return row.0;
+                    }
+                }
+            }
+        }
+
+        // 3. Insert new row
+        let _ = c.execute(
+            "INSERT INTO memories(kind, entity, content, tags, importance, q_value, created_at, updated_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0.5, ?6, ?6, ?7)",
+            params![kind, clean_entity, clean_content, clean_tags, importance.clamp(0.1, 1.0), now, source],
+        );
+        c.last_insert_rowid()
+    }
+
+    /// Hybrid retrieval: FTS5 (Russian prefix-stemmed) + character 3-gram cosine + importance + recency.
+    pub fn search_hybrid(
+        &self,
+        query: &str,
+        limit: usize,
+        kind_filter: Option<&str>,
+    ) -> Vec<MemoryRecord> {
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let now = Utc::now().timestamp();
+        let q_tri = char_trigrams(query);
+        let fts_q = build_ru_fts_query(query);
+
+        let mut candidates: HashMap<i64, (MemoryRecord, f32)> = HashMap::new();
+
+        // Phase A: FTS5 matches (fast index lookup)
+        if !fts_q.is_empty() {
+            let sql = if kind_filter.is_some() {
+                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts)
+                 FROM memories_fts f
+                 JOIN memories m ON m.id = f.rowid
+                 WHERE memories_fts MATCH ?1 AND m.archived = 0 AND m.kind = ?2
+                 ORDER BY bm25(memories_fts) ASC
+                 LIMIT 40"
+            } else {
+                "SELECT m.id, m.kind, m.entity, m.content, m.tags, m.importance, m.q_value, m.created_at, m.updated_at, m.access_count, m.source, bm25(memories_fts)
+                 FROM memories_fts f
+                 JOIN memories m ON m.id = f.rowid
+                 WHERE memories_fts MATCH ?1 AND m.archived = 0
+                 ORDER BY bm25(memories_fts) ASC
+                 LIMIT 40"
+            };
+            if let Ok(mut stmt) = c.prepare(sql) {
+                let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(MemoryRecord, f64)> {
+                    Ok((
+                        MemoryRecord {
+                            id: r.get(0)?,
+                            kind: r.get(1)?,
+                            entity: r.get(2)?,
+                            content: r.get(3)?,
+                            tags: r.get(4)?,
+                            importance: r.get(5)?,
+                            q_value: r.get(6)?,
+                            created_at: r.get(7)?,
+                            updated_at: r.get(8)?,
+                            access_count: r.get(9)?,
+                            source: r.get(10)?,
+                            score: 0.0,
+                        },
+                        r.get::<_, f64>(11).unwrap_or(0.0),
+                    ))
+                };
+                let rows_res = if let Some(kf) = kind_filter {
+                    stmt.query_map(params![fts_q, kf], mapper)
+                } else {
+                    stmt.query_map(params![fts_q], mapper)
+                };
+                if let Ok(rows) = rows_res {
+                    for (rec, bm25) in rows.flatten() {
+                        // In SQLite FTS5, more negative bm25 is a better match
+                        let fts_norm = ((-bm25 as f32).max(0.0) / 10.0).min(1.0);
+                        candidates.insert(rec.id, (rec, fts_norm.max(0.25)));
+                    }
+                }
+            }
+        }
+
+        // Phase B: Top recent/important rows (so fuzzy Russian morphology or empty queries still work)
+        let recent_sql = if kind_filter.is_some() {
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
+             FROM memories WHERE archived = 0 AND kind = ?1 ORDER BY importance DESC, updated_at DESC LIMIT 80"
+        } else {
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
+             FROM memories WHERE archived = 0 ORDER BY importance DESC, updated_at DESC LIMIT 100"
+        };
+        if let Ok(mut stmt) = c.prepare(recent_sql) {
+            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryRecord> {
+                Ok(MemoryRecord {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    entity: r.get(2)?,
+                    content: r.get(3)?,
+                    tags: r.get(4)?,
+                    importance: r.get(5)?,
+                    q_value: r.get(6)?,
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                    access_count: r.get(9)?,
+                    source: r.get(10)?,
+                    score: 0.0,
+                })
+            };
+            let rows_res = if let Some(kf) = kind_filter {
+                stmt.query_map(params![kf], mapper)
+            } else {
+                stmt.query_map([], mapper)
+            };
+            if let Ok(rows) = rows_res {
+                for rec in rows.flatten() {
+                    candidates.entry(rec.id).or_insert((rec, 0.0));
+                }
+            }
+        }
+
+        // Phase C: Hybrid scoring
+        let mut scored: Vec<MemoryRecord> = candidates
+            .into_values()
+            .map(|(mut rec, fts_norm)| {
+                let text_for_tri = format!("{} {} {}", rec.entity, rec.content, rec.tags);
+                let tri_sim = if q_tri.is_empty() {
+                    0.0
+                } else {
+                    trigram_cosine(&q_tri, &char_trigrams(&text_for_tri))
+                };
+                let age_days = ((now - rec.updated_at).max(0) as f32) / 86400.0;
+                let recency = 1.0 / (1.0 + age_days / 14.0);
+                rec.score = 0.45 * fts_norm + 0.35 * tri_sim + 0.12 * rec.importance + 0.08 * recency;
+                rec
+            })
+            .collect();
+
+        scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(limit);
+        scored
+    }
+
+    /// Compact, deduplicated memory block tailored for local Gemma E4B context budget.
+    pub fn as_prompt_block(&self, user_query: &str, max_chars: usize) -> String {
+        let hits = self.search_hybrid(user_query, 10, None);
+        if hits.is_empty() {
+            return String::new();
+        }
+        let mut facts = Vec::new();
+        let mut episodes = Vec::new();
+        let mut principles = Vec::new();
+        for rec in hits {
+            match rec.kind.as_str() {
+                "fact" => facts.push(rec.content),
+                "episode" | "diary" => episodes.push(rec.content),
+                "principle" => principles.push(rec.content),
+                _ => facts.push(rec.content),
+            }
+        }
+
+        let mut out = String::new();
+        if !facts.is_empty() {
+            out.push_str("Факты о Саше:\n");
+            for f in facts.into_iter().take(5) {
+                out.push_str("- ");
+                out.push_str(&f);
+                out.push('\n');
+            }
+        }
+        if !episodes.is_empty() {
+            out.push_str("Недавнее в памяти:\n");
+            for e in episodes.into_iter().take(3) {
+                out.push_str("- ");
+                out.push_str(&e);
+                out.push('\n');
+            }
+        }
+        if !principles.is_empty() {
+            out.push_str("Предпочтения общения:\n");
+            for p in principles.into_iter().take(2) {
+                out.push_str("- ");
+                out.push_str(&p);
+                out.push('\n');
+            }
+        }
+        if out.chars().count() > max_chars {
+            out = out.chars().take(max_chars).collect();
+        }
+        out.trim().to_string()
+    }
+
+    pub fn delete_by_id(&self, id: i64) -> bool {
+        let Ok(c) = self.conn.lock() else { return false };
+        c.execute("UPDATE memories SET archived = 1 WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn list_recent(&self, kind: Option<&str>, limit: usize) -> Vec<MemoryRecord> {
+        let Ok(c) = self.conn.lock() else { return Vec::new() };
+        let sql = if kind.is_some() {
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
+             FROM memories WHERE archived = 0 AND kind = ?1 ORDER BY updated_at DESC LIMIT ?2"
+        } else {
+            "SELECT id, kind, entity, content, tags, importance, q_value, created_at, updated_at, access_count, source
+             FROM memories WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?1"
+        };
+        let Ok(mut stmt) = c.prepare(sql) else { return Vec::new() };
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryRecord> {
+            Ok(MemoryRecord {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                entity: r.get(2)?,
+                content: r.get(3)?,
+                tags: r.get(4)?,
+                importance: r.get(5)?,
+                q_value: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+                access_count: r.get(9)?,
+                source: r.get(10)?,
+                score: 0.0,
+            })
+        };
+        let res = if let Some(k) = kind {
+            stmt.query_map(params![k, limit as i64], mapper)
+        } else {
+            stmt.query_map(params![limit as i64], mapper)
+        };
+        res.map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn stats_json(&self) -> Value {
+        let Ok(c) = self.conn.lock() else {
+            return json!({ "total": 0 });
+        };
+        let count = |kind: Option<&str>| -> i64 {
+            match kind {
+                Some(k) => c
+                    .query_row(
+                        "SELECT COUNT(*) FROM memories WHERE archived = 0 AND kind = ?1",
+                        params![k],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0),
+                None => c
+                    .query_row("SELECT COUNT(*) FROM memories WHERE archived = 0", [], |r| r.get(0))
+                    .unwrap_or(0),
+            }
+        };
+        json!({
+            "db_path": self.path.display().to_string(),
+            "total": count(None),
+            "facts": count(Some("fact")),
+            "episodes": count(Some("episode")),
+            "diary": count(Some("diary")),
+            "principles": count(Some("principle")),
+        })
+    }
+}
+
+/// Lightweight Russian inflection stripper for FTS5 prefix matching.
+fn ru_stem_prefix(word: &str) -> String {
+    let w = word.to_lowercase();
+    let chars: Vec<char> = w.chars().collect();
+    if chars.len() < 5 {
+        return w;
+    }
+    const SUFFIXES: &[&str] = &[
+        "ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими", "ать", "ять", "ить",
+        "ах", "ях", "ов", "ев", "ей", "ий", "ый", "ой", "ая", "яя", "ое", "ее", "ые", "ие",
+        "ом", "ем", "им", "ым", "ут", "ют", "ат", "ят", "ет", "ит", "ал", "ил", "ла", "ли", "ся",
+        "а", "я", "у", "ю", "ы", "и", "е", "о",
+    ];
+    for suf in SUFFIXES {
+        if w.ends_with(suf) {
+            let stem_len = w.len() - suf.len();
+            if w[..stem_len].chars().count() >= 4 {
+                return w[..stem_len].to_string();
+            }
+        }
+    }
+    w
+}
+
+fn build_ru_fts_query(query: &str) -> String {
+    let mut terms = Vec::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric()) {
+        if raw.chars().count() < 3 {
+            continue;
+        }
+        let stem = ru_stem_prefix(raw);
+        if stem.chars().count() >= 3 {
+            terms.push(format!("\"{}\"*", stem.replace('"', "")));
+        }
+        if terms.len() >= 8 {
+            break;
+        }
+    }
+    terms.join(" OR ")
+}
+
+fn char_trigrams(text: &str) -> HashSet<String> {
+    let norm: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let chars: Vec<char> = norm.chars().collect();
+    let mut set = HashSet::new();
+    if chars.len() < 3 {
+        if !norm.trim().is_empty() {
+            set.insert(norm.trim().to_string());
+        }
+        return set;
+    }
+    for win in chars.windows(3) {
+        let s: String = win.iter().collect();
+        if !s.trim().is_empty() {
+            set.insert(s);
+        }
+    }
+    set
+}
+
+fn trigram_cosine(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f32;
+    if inter == 0.0 {
+        return 0.0;
+    }
+    inter / ((a.len() as f32).sqrt() * (b.len() as f32).sqrt())
+}

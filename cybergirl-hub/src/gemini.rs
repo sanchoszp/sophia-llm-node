@@ -75,11 +75,12 @@ pub async fn run_gemini_session(
     device_id: String,
     mut in_rx: mpsc::Receiver<GeminiInbound>,
 ) {
+    // v2.9.0 All-Local: always route voice sessions to local Gemma + Supertonic 3 + GigaAM
+    let _ = &state;
+    crate::local_voice::run_local_voice_session(state, device_id, in_rx).await;
+    return;
+    #[allow(unreachable_code)]
     let cfg = state.config.read().await.clone();
-    if cfg.voice_provider.eq_ignore_ascii_case("local") {
-        crate::local_voice::run_local_voice_session(state, device_id, in_rx).await;
-        return;
-    }
     if cfg.gemini_api_key.trim().is_empty() {
         state
             .push_log("system", "GEMINI_API_KEY не задан — открой http://127.0.0.1:8787 и введи ключ")

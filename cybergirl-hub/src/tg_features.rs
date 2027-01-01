@@ -1561,39 +1561,7 @@ async fn curate_digest_news(
         }
     }
 
-    // 2. Fallback to Gemini Flash if API key is configured
-    if !cfg.gemini_api_key.trim().is_empty() {
-        let model = if cfg.auto_memory_model.trim().is_empty() {
-            "gemini-2.5-flash".to_string()
-        } else {
-            cfg.auto_memory_model.trim().to_string()
-        };
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            model,
-            cfg.gemini_api_key.trim()
-        );
-        let body = json!({
-            "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
-            "generationConfig": { "temperature": 0.15, "maxOutputTokens": 750 }
-        });
-        if let Ok(resp) = client
-            .post(&url)
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await
-        {
-            if let Ok(v) = resp.json::<Value>().await {
-                if let Some(raw) = v.pointer("/candidates/0/content/parts/0/text").and_then(|x| x.as_str()) {
-                    let clean = raw.trim().replace("**", "");
-                    if clean.chars().count() >= 120 {
-                        return Some(clean);
-                    }
-                }
-            }
-        }
-    }
+    // Cloud Gemini fallback removed in v2.9.0 (local Gemma only)
 
     None
 }

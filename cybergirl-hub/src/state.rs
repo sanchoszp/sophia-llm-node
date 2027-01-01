@@ -233,6 +233,8 @@ pub struct PhoneMusicState {
 pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub memory: RwLock<MemoryStore>,
+    pub memory_db: crate::memory_db::MemoryDb,
+    pub llm_router: crate::llm_router::LlmRouterStats,
     pub diary: RwLock<DiaryStore>,
     pub chat_history: RwLock<ChatHistoryStore>,
     pub alert_status: RwLock<AlertStatus>,
@@ -600,6 +602,8 @@ impl AppState {
         Arc::new(Self {
             config: RwLock::new(cfg),
             memory: RwLock::new(mem),
+            memory_db: crate::memory_db::MemoryDb::open_default(),
+            llm_router: crate::llm_router::LlmRouterStats::default(),
             diary: RwLock::new(diary),
             chat_history: RwLock::new(ChatHistoryStore::load()),
             alert_status: RwLock::new(AlertStatus::default()),

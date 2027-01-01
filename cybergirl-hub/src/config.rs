@@ -276,7 +276,7 @@ fn default_music_output() -> String {
 }
 fn default_auto_memory_model() -> String { "gemini-3.5-flash-lite".to_string() }
 fn default_morning_time() -> String { "09:00".to_string() }
-fn default_tg_provider() -> String { "gemini".to_string() }
+fn default_tg_provider() -> String { "gallery".to_string() }
 fn default_nvidia_model() -> String { "meta/llama-3.3-70b-instruct".to_string() }
 fn default_gallery_llm_url() -> String {
     #[cfg(target_os = "android")]
@@ -286,8 +286,8 @@ fn default_gallery_llm_url() -> String {
 }
 fn default_gallery_max_context() -> u32 { 6144 }
 fn default_gallery_activation() -> String { "default".to_string() }
-fn default_voice_provider() -> String { "gemini".to_string() }
-fn default_tts_provider() -> String { "gemini".to_string() }
+fn default_voice_provider() -> String { "local".to_string() }
+fn default_tts_provider() -> String { "supertonic".to_string() }
 fn default_silero_tts_url() -> String { "http://127.0.0.1:8788".to_string() }
 fn default_silero_speaker() -> String { "xenia".to_string() }
 fn default_supertonic_voice() -> String { "sophia".to_string() }
@@ -295,7 +295,7 @@ fn default_supertonic_steps() -> u32 { 10 }
 fn default_supertonic_speed() -> f32 { 1.0 }
 fn default_tg_channel() -> String { "eyes_everywhere_ua".to_string() }
 fn default_tg_channel_region() -> String { "Запоріжжя, Запорізька область".to_string() }
-fn default_tg_channel_llm_mode() -> String { "auto".to_string() }
+fn default_tg_channel_llm_mode() -> String { "local".to_string() }
 fn default_daily_reflection_hour() -> u8 { 22 }
 fn default_nightmare_model() -> String { "absolutereality".to_string() }
 fn default_active_skin() -> String { "default".to_string() }

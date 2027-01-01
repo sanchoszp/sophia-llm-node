@@ -249,51 +249,12 @@ async fn call_gallery_e4b_vision(
 
 /// Fallback to Gemini cloud Vision only if local Gallery E4B is unavailable and API key is set.
 async fn call_gemini_vision_fallback(
-    client: &reqwest::Client,
-    cfg: &crate::config::AppConfig,
-    instruction: &str,
-    jpg_b64: &str,
+    _client: &reqwest::Client,
+    _cfg: &crate::config::AppConfig,
+    _instruction: &str,
+    _jpg_b64: &str,
 ) -> Result<String, String> {
-    if cfg.gemini_api_key.trim().is_empty() {
-        return Err("GEMINI_API_KEY not configured".to_string());
-    }
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        cfg.gemini_api_key.trim()
-    );
-    let body = json!({
-        "contents": [{
-            "role": "user",
-            "parts": [
-                { "text": instruction },
-                { "inline_data": { "mime_type": "image/jpeg", "data": jpg_b64 } }
-            ]
-        }],
-        "generationConfig": {
-            "temperature": 0.85,
-            "maxOutputTokens": 90
-        }
-    });
-
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| format!("Gemini Vision HTTP error: {}", e))?;
-
-    if !resp.status().is_success() {
-        let st = resp.status();
-        let txt = resp.text().await.unwrap_or_default();
-        return Err(format!("Gemini Vision HTTP {}: {}", st, txt));
-    }
-
-    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let raw = v["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    Ok(strip_thought_tags(raw))
+    Err("Облачный Gemini Vision отключён (режим 100% локальной Gemma E4B)".to_string())
 }
 
 /// Run one Watch & Code Together observation cycle using FREE local E4B Vision (:8770) first,

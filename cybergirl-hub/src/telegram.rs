@@ -2855,9 +2855,13 @@ async fn call_gemini_telegram(
         if !wiki_rag.is_empty() {
             gallery_dynamic.push_str(&wiki_rag);
         }
-        return call_gallery_local_telegram(
+        let sqlite_mem = state.memory_db.as_prompt_block(&last_q, 900);
+        if !sqlite_mem.is_empty() {
+            gallery_dynamic.insert_str(0, &format!("[Единая память SQLite]\n{}\n\n", sqlite_mem));
+        }
+        let res = call_gallery_local_telegram(
             client,
-            state,
+            state.clone(),
             tg_token,
             chat_id,
             history,
@@ -2867,6 +2871,17 @@ async fn call_gemini_telegram(
             &cfg,
         )
         .await;
+        if let Ok(ref reply_txt) = res {
+            crate::conversation::on_turn_completed(
+                state.clone(),
+                &last_q,
+                reply_txt,
+                false,
+                "telegram",
+            )
+            .await;
+        }
+        return res;
     }
 
     let mem_block = state.memory.read().await.as_prompt_block();
@@ -5347,13 +5362,9 @@ async fn synthesize_voice_pcm24k(cfg: &crate::config::AppConfig, text: &str) -> 
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
 
-    if cfg.gemini_api_key.trim().is_empty() {
-        return Err("GEMINI_API_KEY not set".to_string());
-    }
-    let ws_url = format!(
-        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={}",
-        cfg.gemini_api_key.trim()
-    );
+    return Err("Облачный Gemini TTS отключён (режим 100% локального Supertonic 3)".to_string());
+    #[allow(unreachable_code)]
+    let ws_url = String::new();
     let (ws_stream, _) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         connect_async(&ws_url),
@@ -6309,7 +6320,8 @@ async fn run_background_llm_core(
       }
     }
 
-    if cfg.telegram_provider.eq_ignore_ascii_case("gallery") {
+    // v2.9.0 All-Local: always route Telegram chat through local Gemma E4B (:8770)
+    if true {
         // Foreground Priority Cooldown Gate (240s): keep phone GPU & KV-cache dedicated to active chat
         // Interactive user commands (like /reflect) pass bypass_cooldown=true so they run immediately.
         const FG_COOLDOWN_SECS: i64 = 240;
@@ -6475,7 +6487,7 @@ async fn run_background_llm_core(
         return Ok(text);
     }
 
-    if !cfg.gemini_api_key.trim().is_empty() {
+    if false {
         let model = if cfg.gemini_model.trim().is_empty() {
             "gemini-2.5-flash"
         } else {

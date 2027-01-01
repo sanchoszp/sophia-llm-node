@@ -113,127 +113,19 @@ async fn call_agent_llm(
         }
     }
 
-    // 2. Fallback to Gemini Flash if configured
-    if !cfg.gemini_api_key.trim().is_empty() {
-        let model = if cfg.gemini_chat_model.trim().is_empty() {
-            "gemini-2.5-flash".to_string()
-        } else {
-            cfg.gemini_chat_model.trim().to_string()
-        };
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            model,
-            cfg.gemini_api_key.trim()
-        );
-        let full_prompt = format!("{}\n\n{}", system_prompt, user_prompt);
-        let body = json!({
-            "contents": [{ "role": "user", "parts": [{ "text": full_prompt }] }],
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens
-            }
-        });
-        let resp = client
-            .post(&url)
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| format!("Gemini HTTP error: {}", e))?;
-        if resp.status().is_success() {
-            let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if let Some(raw) = v.pointer("/candidates/0/content/parts/0/text").and_then(|x| x.as_str()) {
-                let clean = strip_thoughts(raw);
-                if !clean.is_empty() {
-                    return Ok((clean, "Gemini"));
-                }
-            }
-        }
-    }
-
-    Err("Нет связи ни с локальной E4B (:8770), ни с Gemini API".to_string())
+    Err("Нет связи с локальной Gemma E4B (:8770)".to_string())
 }
+
 
 
 /// Ultimate fallback: Gemini Flash with live Google Search Grounding (`tools: [{"google_search": {}}]`).
 async fn call_gemini_grounded_research(
-    client: &reqwest::Client,
-    cfg: &AppConfig,
-    goal: &str,
+    _client: &reqwest::Client,
+    _cfg: &AppConfig,
+    _goal: &str,
 ) -> Result<(String, Vec<String>), String> {
-    let key = cfg.gemini_api_key.trim();
-    if key.is_empty() {
-        return Err("Gemini API key не задан".to_string());
-    }
-    let model = if cfg.gemini_chat_model.trim().is_empty() {
-        "gemini-2.5-flash".to_string()
-    } else {
-        cfg.gemini_chat_model.trim().to_string()
-    };
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, key
-    );
-    let prompt = format!(
-        "Ты — София, обращайся к Саше на «ты» (мужской род), о себе — в женском роде. Без приветствий вроде «Привет! Я София» — сразу к сути. Сегодня {}.\nЗадача: «{}»\nИспользуй Google Search, чтобы найти реальные бенчмарки, цифры, цены и факты. Ответь по-русски, структурированно, без Markdown-звёздочек ** (чистый текст с эмодзи для Telegram):\n1) 🎯 Главный вывод (1–2 предложения)\n2) 📊 Конкретные цифры, бенчмарки, плюсы/минусы (списком)\n3) ⚠️ Подводные камни (если есть)\nОбъём: 130–260 слов, ёмко и по делу.",
-        Local::now().format("%d.%m.%Y"),
-        goal
-    );
-    let body = json!({
-        "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
-        "tools": [{ "google_search": {} }],
-        "generationConfig": {
-            "temperature": 0.3,
-            "maxOutputTokens": 900
-        }
-    });
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("Gemini Grounding HTTP error: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Gemini Grounding HTTP {}", resp.status()));
-    }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut text_parts = Vec::new();
-    if let Some(parts) = v.pointer("/candidates/0/content/parts").and_then(|x| x.as_array()) {
-        for p in parts {
-            if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-                text_parts.push(t);
-            }
-        }
-    }
-    let clean = strip_thoughts(&text_parts.join("\n")).replace("**", "");
-    if clean.is_empty() {
-        return Err("Пустой ответ от Gemini Grounding".to_string());
-    }
-
-    let mut urls: Vec<String> = Vec::new();
-    if let Some(chunks) = v
-        .pointer("/candidates/0/groundingMetadata/groundingChunks")
-        .and_then(|x| x.as_array())
-    {
-        for ch in chunks {
-            if let Some(u) = ch.pointer("/web/uri").and_then(|x| x.as_str()) {
-                let u_str = u.trim().to_string();
-                if !u_str.is_empty() && !urls.iter().any(|x| x == &u_str) {
-                    urls.push(u_str);
-                    if urls.len() >= 4 {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    Ok((clean, urls))
+    Err("Облачный Gemini Search отключён (режим 100% локальной Gemma)".to_string())
 }
-
-// ============================================================================
-//  2. MULTI-STEP WEB RESEARCH AGENT (/research <задача>)
-// ============================================================================
 
 async fn send_progress_msg(
     client: &reqwest::Client,

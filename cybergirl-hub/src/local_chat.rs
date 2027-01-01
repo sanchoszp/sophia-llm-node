@@ -847,12 +847,8 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         eps.maybe_capture_heuristic(&display_text, has_img, &mood_now, "local_chat");
     }
 
-    let mem_block = state.memory.read().await.as_prompt_block();
-    let diary_block = state.diary.read().await.as_prompt_block();
+    let unified_mem = crate::conversation::build_unified_memory_context(&state, &display_text, 900).await;
     let (_, living_block) = state.living_mood_summary().await;
-    let rel_block = state.relationship.read().await.as_prompt_block();
-    let ep_block = state.episodes.read().await.as_prompt_block();
-    let journal_block = state.life_journal.read().await.as_prompt_block();
     let custom_tools_block = crate::dynamic_tools::tool_prompt_block();
     let wiki_block = if !has_img && !has_doc { crate::offline_wiki::auto_rag_block(raw_trimmed) } else { String::new() };
 
@@ -863,8 +859,8 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     };
     let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
     let sys_prompt = format!(
-        "{}{}\n[CHANNEL] Offline phone messenger. Reply in natural Russian (feminine gender). If an image or document is attached, analyze it carefully.{}{}{}{}{}{}{}{}",
-        base_prompt, skin_block, mem_block, diary_block, living_block, rel_block, ep_block, journal_block, custom_tools_block, wiki_block
+        "{}{}\n[CHANNEL] Offline phone messenger. Reply in natural Russian (feminine gender). If an image or document is attached, analyze it carefully.\n{}{}{}{}",
+        base_prompt, skin_block, unified_mem, living_block, custom_tools_block, wiki_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
@@ -922,9 +918,27 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     }
 
     let max_tok = if has_doc || has_img { 1024 } else { 512 };
-    let reply_res = call_local_llm(&state, &cfg, messages, max_tok).await;
+    let reply_res = crate::llm_router::chat_local_messages(
+        &state,
+        crate::llm_router::LlmPriority::Interactive,
+        "local_chat",
+        false,
+        serde_json::Value::Array(messages),
+        max_tok,
+        0.75,
+        90,
+    )
+    .await;
     match reply_res {
         Ok(reply_text) => {
+            crate::conversation::on_turn_completed(
+                state.clone(),
+                &display_text,
+                &reply_text,
+                has_img,
+                "local_chat",
+            )
+            .await;
             if !has_img && !has_doc && !raw_trimmed.starts_with('/') && reply_text.chars().count() >= 16 {
                 let _ = crate::lora_flywheel::record_sft_success(
                     &base_prompt,

@@ -36,6 +36,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/memory", get(api_get_memory).post(api_add_memory))
         .route("/api/diary", get(api_get_diary).delete(api_clear_diary))
         .route("/api/memory/:id", delete(api_delete_memory))
+        .route("/api/llm_router", get(api_llm_router_stats))
+        .route("/api/memory_db/stats", get(api_memory_db_stats))
+        .route("/api/memory_db/search", get(api_memory_db_search))
+        .route("/api/memory_db/add", post(api_memory_db_add))
+        .route("/api/memory_db/:id", delete(api_memory_db_delete))
         .route("/api/music/play", post(api_music_play))
         .route("/api/music/stop", post(api_music_stop))
         .route("/api/music/next", post(api_music_next))
@@ -1295,28 +1300,20 @@ async fn api_call_chat(
     };
     contents.push(json!({ "role": "user", "parts": [{ "text": user_text }] }));
 
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        cfg.gemini_api_key.trim()
-    );
-    let body = json!({
-        "system_instruction": { "parts": [{ "text": sys }] },
-        "contents": contents,
-        "generationConfig": { "temperature": 0.9, "maxOutputTokens": 200 }
-    });
-
-    let client = state.http_ext.clone();
-    let reply = match client.post(&url).json(&body).timeout(std::time::Duration::from_secs(20)).send().await {
-        Ok(r) if r.status().is_success() => {
-            let v: Value = r.json().await.unwrap_or(json!({}));
-            v["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("Эй, я тут, но чуть задумалась — повтори ещё раз?")
-                .trim()
-                .to_string()
-        }
-        _ => "Связь чуть дёрнулась, скажи ещё разок?".to_string(),
-    };
+    let _ = contents;
+    let reply = crate::llm_router::chat_local_text(
+        &state,
+        crate::llm_router::LlmPriority::Interactive,
+        "browser_call",
+        false,
+        &sys,
+        user_text,
+        200,
+        0.85,
+        30,
+    )
+    .await
+    .unwrap_or_else(|_| "Локальная Gemma чуть задумалась — скажи ещё разок?".to_string());
 
     {
         let mut hist = state.chat_history.write().await;
@@ -1471,40 +1468,20 @@ async fn api_call_audio(
         living_block, rel_block, ep_block, journal_block
     );
 
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        cfg.gemini_api_key.trim()
-    );
-    let body = json!({
-        "system_instruction": { "parts": [{ "text": sys }] },
-        "contents": [{
-            "role": "user",
-            "parts": [
-                { "inline_data": { "mime_type": mime, "data": b64 } },
-                { "text": "Ответь живо на это голосовое сообщение." }
-            ]
-        }],
-        "generationConfig": { "temperature": 0.9, "maxOutputTokens": 200 }
-    });
-
-    let client = state.http_ext.clone();
-    let reply = match client.post(&url).json(&body).timeout(std::time::Duration::from_secs(28)).send().await {
-        Ok(r) if r.status().is_success() => {
-            let v: Value = r.json().await.unwrap_or(json!({}));
-            v["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("Эй, чуть прервалось — скажи ещё разок?")
-                .trim()
-                .to_string()
-        }
-        Ok(r) => {
-            let status = r.status();
-            let err_txt = r.text().await.unwrap_or_default();
-            tracing::warn!("api_call_audio Gemini error {}: {}", status, err_txt);
-            "Не расслышала из-за связи, попробуй ещё раз?".to_string()
-        }
-        Err(_) => "Связь чуть дёрнулась, скажи ещё разок?".to_string(),
-    };
+    let _ = (&mime, &b64);
+    let reply = crate::llm_router::chat_local_text(
+        &state,
+        crate::llm_router::LlmPriority::Interactive,
+        "browser_call_voice",
+        false,
+        &sys,
+        "Пользователь прислал голосовое сообщение. Ответь коротко и тепло, что в 100% локальном режиме лучше писать текстом или говорить через GigaAM-микрофон.",
+        140,
+        0.7,
+        25,
+    )
+    .await
+    .unwrap_or_else(|_| "Я в 100% локальном режиме — напиши текстом или скажи через локальный микрофон!".to_string());
 
     state.push_log("user", "Call Voice (Android/Web)".to_string()).await;
     state.push_log("ai", format!("Call: {}", reply)).await;
@@ -3053,4 +3030,78 @@ async fn api_wiki_search(Query(params): Query<WikiSearchQuery>) -> Json<Value> {
         "count": hits.len(),
         "hits": hits,
     }))
+}
+
+
+// --- v2.9.0 All-Local LlmRouter & Unified SQLite MemoryDb API ---
+
+async fn api_llm_router_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let cfg = state.config.read().await;
+    let mut snap = state.llm_router.snapshot_json();
+    if let Some(obj) = snap.as_object_mut() {
+        obj.insert("gallery_llm_url".to_string(), json!(cfg.gallery_llm_url));
+        obj.insert("gallery_llm_model".to_string(), json!(cfg.gallery_llm_model));
+        obj.insert("fg_active".to_string(), json!(state.llm_foreground_count.load(std::sync::atomic::Ordering::Relaxed)));
+        obj.insert("bg_in_flight".to_string(), json!(state.llm_bg_in_flight.load(std::sync::atomic::Ordering::Relaxed)));
+    }
+    Json(snap)
+}
+
+async fn api_memory_db_stats(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.memory_db.stats_json())
+}
+
+#[derive(serde::Deserialize)]
+struct MemSearchParams {
+    q: Option<String>,
+    kind: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_memory_db_search(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(p): axum::extract::Query<MemSearchParams>,
+) -> Json<Value> {
+    let q = p.q.unwrap_or_default();
+    let kind_opt = p.kind.as_deref().filter(|k| !k.trim().is_empty() && *k != "all");
+    let lim = p.limit.unwrap_or(25).clamp(1, 100);
+    let items = if q.trim().is_empty() {
+        state.memory_db.list_recent(kind_opt, lim)
+    } else {
+        state.memory_db.search_hybrid(q.trim(), lim, kind_opt)
+    };
+    Json(json!({
+        "ok": true,
+        "stats": state.memory_db.stats_json(),
+        "items": items,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct MemAddReq {
+    kind: Option<String>,
+    entity: Option<String>,
+    content: String,
+    tags: Option<String>,
+    importance: Option<f32>,
+}
+
+async fn api_memory_db_add(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<MemAddReq>,
+) -> Json<Value> {
+    let kind = req.kind.as_deref().unwrap_or("fact");
+    let entity = req.entity.as_deref().unwrap_or("");
+    let tags = req.tags.as_deref().unwrap_or("");
+    let imp = req.importance.unwrap_or(0.85);
+    let id = state.memory_db.upsert_memory(kind, entity, &req.content, tags, imp, "web_ui");
+    Json(json!({ "ok": id > 0, "id": id, "stats": state.memory_db.stats_json() }))
+}
+
+async fn api_memory_db_delete(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Json<Value> {
+    let deleted = state.memory_db.delete_by_id(id);
+    Json(json!({ "ok": deleted, "id": id, "stats": state.memory_db.stats_json() }))
 }

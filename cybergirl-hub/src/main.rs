@@ -48,6 +48,9 @@ mod p4_cmd_center;
 mod led_strip;
 mod tool_runtime;
 mod agi_engine;
+mod llm_router;
+mod memory_db;
+mod conversation;
 
 use std::net::SocketAddr;
 use tracing::info;
@@ -159,7 +162,7 @@ async fn main() {
         .expect("Failed to bind TCP port (try another port in config.json)");
 
     println!("============================================================");
-    println!("  CyberGirl Hub (Gemini Live API + AiKoder S3 LCD)");
+    println!("  CyberGirl Hub v2.9.0 (All-Local Gemma E4B + SQLite Memory + Supertonic 3)");
     println!("  Web UI:    http://127.0.0.1:8787");
     println!("  ESP32 WS:  ws://<IP_ВАШЕГО_ПК>:8787/ws/device");
     println!("  Vitals:    POST http://<IP>:{}/api/vitals (isolated, token auth)", vitals_bind_addr.rsplit(':').next().unwrap_or("8788"));

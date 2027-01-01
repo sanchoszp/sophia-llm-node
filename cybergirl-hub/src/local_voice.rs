@@ -45,47 +45,8 @@ fn wrap_pcm16k_wav(pcm: &[u8]) -> Vec<u8> {
     wav
 }
 
-async fn transcribe_gemini_flash_fallback(api_key: &str, pcm16k: &[u8]) -> Result<String, String> {
-    if api_key.trim().is_empty() {
-        return Err("Нет файла v2_ctc.int8.onnx и не задан GEMINI_API_KEY для STT".to_string());
-    }
-    let wav = wrap_pcm16k_wav(pcm16k);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-        api_key.trim()
-    );
-    let body = json!({
-        "contents": [{
-            "parts": [
-                { "text": "Точно транскрибируй русскую речь из аудио. Верни ТОЛЬКО распознанный текст без кавычек и комментариев. Если речи нет или только шум, верни пустую строку." },
-                { "inline_data": { "mime_type": "audio/wav", "data": b64 } }
-            ]
-        }],
-        "generationConfig": { "temperature": 0.0, "maxOutputTokens": 128 }
-    });
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini STT error: {}", e))?;
-    if !resp.status().is_success() {
-        let st = resp.status();
-        let t = resp.text().await.unwrap_or_default();
-        return Err(format!("Gemini STT HTTP {}: {}", st, t));
-    }
-    let v: Value = resp.json().await.map_err(|e| format!("STT json: {}", e))?;
-    let txt = v["candidates"][0]["content"]["parts"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Ok(txt)
+async fn transcribe_gemini_flash_fallback(_api_key: &str, _pcm16k: &[u8]) -> Result<String, String> {
+    Err("Облачный Gemini STT отключён (режим 100% локальной Gemma + GigaAM)".to_string())
 }
 
 async fn transcribe_gallery_audio_fallback(cfg: &crate::config::AppConfig, pcm16k: &[u8]) -> Result<String, String> {

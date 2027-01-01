@@ -460,30 +460,7 @@ async fn maybe_translate_prompt_to_english(cfg: &AppConfig, raw: &str, is_selfie
         }
     }
 
-    // 2. Try Gemini Flash REST if API key is configured
-    if !cfg.gemini_api_key.trim().is_empty() {
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={}",
-            cfg.gemini_api_key.trim()
-        );
-        let body = json!({
-            "contents": [{ "parts": [{ "text": format!("{}\n\nInput: {}", sys, trimmed) }] }],
-            "generationConfig": { "temperature": 0.3, "maxOutputTokens": 96 }
-        });
-        if let Ok(resp) = client.post(&url).json(&body).send().await {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(txt) = v["candidates"][0]["content"]["parts"][0]["text"].as_str() {
-                        let clean = txt.trim().trim_matches('"').trim_matches('\'').replace('\n', ", ");
-                        if !clean.is_empty() && !has_cyrillic(&clean) {
-                            tracing::info!("[Nightmare] RU->EN (Gemini Flash): '{}' -> '{}'", trimmed, clean);
-                            return clean;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // 2. Cloud Gemini removed in v2.9.0 (100% local Gemma + GTX fallback)
 
     // 3. Lightweight free Google Translate GTX fallback
     let gtx_client = reqwest::Client::builder()

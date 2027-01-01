@@ -1336,25 +1336,22 @@ async fn classify_threat_post(
 
     let mut raw_opt: Option<String> = None;
 
-    // 1. Cloud Gemini 4 Live WebSocket (Unlimited RPM/RPD, Text->Text; only in "auto" or "cloud" mode)
-    if (llm_mode == "auto" || llm_mode == "cloud") && !cfg.gemini_api_key.trim().is_empty() {
-        let live_model = if cfg.gemini_model.trim().is_empty() {
-            "gemini-4-live"
-        } else {
-            cfg.gemini_model.trim()
-        };
-        info!("[SkyWatch -> Gemini Live] WS {}", live_model);
-        raw_opt = classify_via_gemini_live_text(&cfg.gemini_api_key, live_model, &cloud_prompt).await;
-        if raw_opt.is_none() {
-            warn!("[SkyWatch -> Gemini Live] No text response from {}", live_model);
-        }
-    }
-
-    // 2. Local 4K-optimized LLM classification (in "local" mode, or "auto" fallback)
-    if raw_opt.is_none() && (llm_mode == "local" || llm_mode == "auto") {
-        let compact_prompt = build_local_4k_threat_prompt(&region, thread);
-        raw_opt = classify_via_gallery_local(client, state, &cfg, &compact_prompt).await;
-    }
+    // v2.9.0 All-Local: always classify via local Gemma E4B (:8770) at CriticalAlert priority
+    let _ = (&llm_mode, &cloud_prompt);
+    let compact_prompt = build_local_4k_threat_prompt(&region, thread);
+    raw_opt = crate::llm_router::chat_local_text(
+        state,
+        crate::llm_router::LlmPriority::CriticalAlert,
+        "skywatch_alert",
+        true,
+        "Ты — классификатор угроз ПВО. Отвечай строго валидным JSON без пояснений.",
+        &compact_prompt,
+        180,
+        0.1,
+        25,
+    )
+    .await
+    .ok();
 
     if let Some(raw) = raw_opt {
         let cleaned = raw
