@@ -56,6 +56,7 @@
     <span id="alertBadge" class="badge ok">Тревога: проверка...</span>
     <span id="devBadge" class="badge ok">Устройств: 0</span>
     <span id="telBadge" class="badge" style="background:rgba(8,145,178,0.18);color:#22d3ee;border:1px solid rgba(34,211,238,0.35);">⚡ LLM: — мс · KV: —% · Fast: 0</span>
+    <span id="npuBadge" class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(52,211,153,0.35);">🚀 NPU: — t/s · RAM: — ГБ</span>
   </h1>
 
   <div class="grid">
@@ -68,6 +69,42 @@
           <span id="llmRouterLatency" style="color:var(--green);">— мс</span>
         </div>
         <div id="llmRouterStats" style="color:#cfe0ff;line-height:1.5;">Чат: 0 · Угрозы: 0 · Фон: 0 · Пропущено (чат занят): 0</div>
+      </div>
+      <div id="npuLiveCard" style="padding:10px 12px;border-radius:10px;background:rgba(12,20,38,0.82);border:1px solid rgba(52,211,153,0.28);font-size:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+          <b style="color:#34d399;">📊 Телеметрия LLM / NPU / ОЗУ</b>
+          <span id="npuLiveModel" style="color:#93c5fd;font-size:11px;">загрузка…</span>
+          <button class="sec" style="padding:2px 8px;font-size:11px;margin:0;" onclick="refreshNpuLive(true)">↻</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:6px;">
+          <div style="padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
+            <div style="font-size:10.5px;color:var(--muted);">Генерация (Decode)</div>
+            <div id="npuDecodeStat" style="font-size:14px;font-weight:700;color:#34d399;">— t/s</div>
+          </div>
+          <div style="padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
+            <div style="font-size:10.5px;color:var(--muted);">Префилл (Prefill)</div>
+            <div id="npuPrefillStat" style="font-size:14px;font-weight:700;color:#38bdf8;">— t/s</div>
+          </div>
+          <div style="padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
+            <div style="font-size:10.5px;color:var(--muted);">TTFT / Общее время</div>
+            <div id="npuTtftStat" style="font-size:13px;font-weight:600;color:#e2e8f0;">— мс / — с</div>
+          </div>
+          <div style="padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);">
+            <div style="font-size:10.5px;color:var(--muted);">Свободная ОЗУ / Процесс</div>
+            <div id="npuRamStat" style="font-size:13px;font-weight:600;color:#fbbf24;">— МБ</div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#cbd5e1;margin-bottom:3px;">
+          <span id="npuKvText">Контекст KV: — / —</span>
+          <span id="npuThermText">🔋 —% · 🌡 —</span>
+        </div>
+        <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;margin-bottom:6px;">
+          <div id="npuKvBar" style="height:100%;width:0%;background:#34d399;transition:width 0.3s ease;"></div>
+        </div>
+        <details style="font-size:11px;color:#cbd5e1;">
+          <summary style="cursor:pointer;color:#93c5fd;user-select:none;">Последние 10 генераций</summary>
+          <div id="npuRecentRuns" style="margin-top:6px;overflow-x:auto;">Нет замеров</div>
+        </details>
       </div>
       <label style="color:var(--cyan);">Голосовой движок (100% локальный)</label>
       <div class="row" style="margin-top:2px;">
@@ -2056,7 +2093,96 @@ async function exportSophiaBackup() {
     }
   } catch (e) { alert('Ошибка сети при бэкапе'); }
 }
-setTimeout(() => { refreshLlmRouter(); searchMemoryDb(); setInterval(refreshLlmRouter, 5000); }, 800);
+async function refreshNpuLive(manual) {
+  try {
+    const r = await fetch('/api/gallery/health');
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || d.ok === false) {
+      const m = document.getElementById('npuLiveModel');
+      if (m) m.textContent = d?.error ? ('⚠ ' + d.error) : '⚠ узел недоступен';
+      return;
+    }
+    const model = d.loaded_model || 'не загружена';
+    const backend = (d.backend || '—').toUpperCase();
+    const busy = d.in_flight ? '⚡ Генерация…' : '🟢 Готова';
+    const mEl = document.getElementById('npuLiveModel');
+    if (mEl) mEl.textContent = `${model} · ${backend} · ${busy}`;
+
+    const dec = Number(d.last_decode_tps || 0);
+    const decAvg = Number(d.avg_decode_tps || 0);
+    const pre = Number(d.last_prefill_tps || 0);
+    const preAvg = Number(d.avg_prefill_tps || 0);
+    const decEl = document.getElementById('npuDecodeStat');
+    if (decEl) decEl.textContent = dec > 0 ? `${dec.toFixed(1)} t/s` + (decAvg > 0 ? ` (ср. ${decAvg.toFixed(1)})` : '') : '— t/s';
+    const preEl = document.getElementById('npuPrefillStat');
+    if (preEl) preEl.textContent = pre > 0 ? `${pre.toFixed(1)} t/s` + (preAvg > 0 ? ` (ср. ${preAvg.toFixed(1)})` : '') : '— t/s';
+
+    const ttft = Number(d.last_ttft_ms || 0);
+    const elap = Number(d.last_elapsed_ms || 0);
+    const ttftEl = document.getElementById('npuTtftStat');
+    if (ttftEl) ttftEl.textContent = (ttft > 0 || elap > 0) ? `${ttft} мс / ${(elap / 1000).toFixed(2)} с` : '— мс / — с';
+
+    const avail = Number(d.avail_ram_mb ?? -1);
+    const total = Number(d.total_ram_mb ?? -1);
+    const pss = Number(d.app_pss_mb ?? -1);
+    const ramEl = document.getElementById('npuRamStat');
+    if (ramEl) {
+      if (avail >= 0) {
+        const totStr = total > 0 ? ` / ${(total / 1024).toFixed(1)} ГБ` : '';
+        const pssStr = pss > 0 ? ` · app ${(pss / 1024).toFixed(2)} ГБ` : '';
+        ramEl.textContent = `${(avail / 1024).toFixed(2)} ГБ${totStr}${pssStr}`;
+        ramEl.style.color = (d.low_memory || avail < 1200) ? '#f87171' : (avail < 2500 ? '#fbbf24' : '#34d399');
+      } else {
+        ramEl.textContent = '—';
+      }
+    }
+
+    const usedTok = Number(d.cached_tokens_used || 0);
+    const maxTok = Number(d.max_context_tokens || 4096);
+    const pct = maxTok > 0 ? Math.min(100, Math.round((usedTok * 100) / maxTok)) : 0;
+    const hits = Number(d.kv_cache_hits || 0);
+    const misses = Number(d.kv_cache_misses || 0);
+    const hitRate = (hits + misses) > 0 ? Math.round((hits * 100) / (hits + misses)) : 0;
+    const kvText = document.getElementById('npuKvText');
+    if (kvText) kvText.textContent = `Контекст KV: ${usedTok} / ${maxTok} (${pct}%) · hit ${hits}/${hits + misses} (${hitRate}%)`;
+    const kvBar = document.getElementById('npuKvBar');
+    if (kvBar) {
+      kvBar.style.width = pct + '%';
+      kvBar.style.background = pct >= 85 ? '#f87171' : (pct >= 65 ? '#fbbf24' : '#34d399');
+    }
+
+    const bat = Number(d.battery_pct ?? -1);
+    const chg = d.charging ? '⚡' : '';
+    const therm = d.thermal_status || '—';
+    const thEl = document.getElementById('npuThermText');
+    if (thEl) thEl.textContent = `🔋 ${bat >= 0 ? bat + '%' : '—'}${chg} · 🌡 ${therm}`;
+
+    const badge = document.getElementById('npuBadge');
+    if (badge) {
+      const decStr = dec > 0 ? `${dec.toFixed(1)} t/s` : '—';
+      const ramStr = avail >= 0 ? `${(avail / 1024).toFixed(1)} ГБ` : '—';
+      badge.textContent = `🚀 ${backend}: ${decStr} · RAM: ${ramStr}`;
+    }
+
+    const runsEl = document.getElementById('npuRecentRuns');
+    if (runsEl && Array.isArray(d.recent_runs)) {
+      if (d.recent_runs.length === 0) {
+        runsEl.textContent = 'Пока нет завершённых генераций';
+      } else {
+        const rows = d.recent_runs.map((x) => {
+          const dt = x.ts ? new Date(x.ts).toLocaleTimeString('ru-RU', { hour12: false }) : '—';
+          const kv = x.kv_hit ? 'HIT' : 'MISS';
+          return `<tr><td style="padding:2px 6px;">${dt}</td><td style="padding:2px 6px;color:#38bdf8;">${Number(x.prefill_tps || 0).toFixed(1)}</td><td style="padding:2px 6px;color:#34d399;font-weight:600;">${Number(x.decode_tps || 0).toFixed(1)}</td><td style="padding:2px 6px;">${x.prefill_tokens || 0}→${x.decode_tokens || 0}</td><td style="padding:2px 6px;">${x.ttft_ms || 0}мс</td><td style="padding:2px 6px;">${kv}</td></tr>`;
+        }).join('');
+        runsEl.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:11px;text-align:left;"><thead><tr style="color:var(--muted);border-bottom:1px solid rgba(255,255,255,0.1);"><th style="padding:2px 6px;">Время</th><th style="padding:2px 6px;">Prefill</th><th style="padding:2px 6px;">Decode</th><th style="padding:2px 6px;">Токены</th><th style="padding:2px 6px;">TTFT</th><th style="padding:2px 6px;">KV</th></tr></thead><tbody>${rows}</tbody></table>`;
+      }
+    }
+  } catch (e) {
+    if (manual) console.warn('refreshNpuLive error', e);
+  }
+}
+setTimeout(() => { refreshLlmRouter(); refreshNpuLive(); searchMemoryDb(); setInterval(refreshLlmRouter, 5000); setInterval(refreshNpuLive, 3000); }, 800);
 
 function toast(msg) {
   try {

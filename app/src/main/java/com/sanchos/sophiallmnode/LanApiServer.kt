@@ -13,6 +13,7 @@ import android.media.MediaPlayer
 import android.media.audiofx.Visualizer
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Debug
 import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
@@ -140,6 +141,19 @@ class LanApiServer(
   @Volatile private var lastDecodeTokens: Int = 0
   @Volatile private var lastPrefillTps: Double = 0.0
   @Volatile private var lastDecodeTps: Double = 0.0
+
+  private data class RunMetric(
+    val tsMs: Long,
+    val prefillTokens: Int,
+    val prefillTps: Double,
+    val decodeTokens: Int,
+    val decodeTps: Double,
+    val ttftMs: Long,
+    val elapsedMs: Long,
+    val kvHit: Boolean,
+  )
+  private val recentRunsLock = Any()
+  private val recentRuns = ArrayDeque<RunMetric>(12)
 
   fun start(): Int {
     val s = ServerSocket()
@@ -1142,12 +1156,39 @@ class LanApiServer(
       }
     }.getOrDefault("unknown")
 
-    val availRamMb = runCatching {
+    var availRamMb = -1L
+    var totalRamMb = -1L
+    var lowMemory = false
+    runCatching {
       val am = ctx.getSystemService(ActivityManager::class.java)
       val mi = ActivityManager.MemoryInfo()
       am?.getMemoryInfo(mi)
-      mi.availMem / (1024L * 1024L)
-    }.getOrDefault(-1L)
+      availRamMb = mi.availMem / (1024L * 1024L)
+      totalRamMb = mi.totalMem / (1024L * 1024L)
+      lowMemory = mi.lowMemory
+    }
+    val appPssMb = runCatching { Debug.getPss() / 1024L }.getOrDefault(-1L)
+
+    val runsSnap: List<RunMetric> = synchronized(recentRunsLock) { recentRuns.toList() }
+    val validPrefill = runsSnap.map { it.prefillTps }.filter { it > 0.0 }
+    val validDecode = runsSnap.map { it.decodeTps }.filter { it > 0.0 }
+    val avgPrefillTps = if (validPrefill.isNotEmpty()) validPrefill.average() else 0.0
+    val avgDecodeTps = if (validDecode.isNotEmpty()) validDecode.average() else 0.0
+    val recentRunsJson = JSONArray()
+    for (m in runsSnap.asReversed()) {
+      recentRunsJson.put(
+        JSONObject().apply {
+          put("ts", m.tsMs)
+          put("prefill_tokens", m.prefillTokens)
+          put("prefill_tps", Math.round(m.prefillTps * 100.0) / 100.0)
+          put("decode_tokens", m.decodeTokens)
+          put("decode_tps", Math.round(m.decodeTps * 100.0) / 100.0)
+          put("ttft_ms", m.ttftMs)
+          put("elapsed_ms", m.elapsedMs)
+          put("kv_hit", m.kvHit)
+        }
+      )
+    }
 
     val resp = JSONObject().apply {
       put("ok", true)
@@ -1180,6 +1221,12 @@ class LanApiServer(
       put("charging", charging)
       put("thermal_status", thermalStatus)
       put("avail_ram_mb", availRamMb)
+      put("total_ram_mb", totalRamMb)
+      put("low_memory", lowMemory)
+      put("app_pss_mb", appPssMb)
+      put("avg_prefill_tps", Math.round(avgPrefillTps * 100.0) / 100.0)
+      put("avg_decode_tps", Math.round(avgDecodeTps * 100.0) / 100.0)
+      put("recent_runs", recentRunsJson)
       put("last_init_error", lastInitError ?: JSONObject.NULL)
       put("available_models", arr)
     }
@@ -1857,6 +1904,21 @@ class LanApiServer(
     lastDecodeTokens = decodeTokens
     lastPrefillTps = prefillTps
     lastDecodeTps = decodeTps
+    synchronized(recentRunsLock) {
+      if (recentRuns.size >= 10) recentRuns.removeFirst()
+      recentRuns.addLast(
+        RunMetric(
+          tsMs = System.currentTimeMillis(),
+          prefillTokens = prefillTokens,
+          prefillTps = prefillTps,
+          decodeTokens = decodeTokens,
+          decodeTps = decodeTps,
+          ttftMs = ttftMs,
+          elapsedMs = dtMs,
+          kvHit = kvHit,
+        )
+      )
+    }
     val pStr = String.format(Locale.US, "%.1f", prefillTps)
     val gStr = String.format(Locale.US, "%.1f", decodeTps)
     onStatus("${lanUrl()} • Prefill: $pStr t/s ($prefillTokens) • Gen: $gStr t/s ($decodeTokens)")
