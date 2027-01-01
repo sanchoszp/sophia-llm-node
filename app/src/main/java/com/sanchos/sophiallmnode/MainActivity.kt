@@ -91,9 +91,13 @@ class MainActivity : Activity() {
         val btnDash = makeButton(":8787", "#0F766E") {
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8787"))) }
         }
-        sophiaRow.addView(btnScreen, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = 8 })
-        sophiaRow.addView(btnChat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
-        sophiaRow.addView(btnDash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f))
+        val btnYtLogin = makeButton("▶ YT", "#DC2626") {
+            startActivity(Intent(this, YoutubeLoginActivity::class.java))
+        }
+        sophiaRow.addView(btnScreen, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = 6 })
+        sophiaRow.addView(btnChat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginEnd = 6 })
+        sophiaRow.addView(btnDash, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f).apply { marginEnd = 6 })
+        sophiaRow.addView(btnYtLogin, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f))
 
         // Service controls
         val btnRow = LinearLayout(this).apply {

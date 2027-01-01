@@ -1856,9 +1856,12 @@ class LanApiServer(
   }
 
   private fun updateMusicGainLocked() {
-    val mp = musicPlayer ?: return
     val gain = if (voicePlayingCount > 0) (musicVolume * 0.22f) else musicVolume
     val clamped = gain.coerceIn(0f, 1f)
+    if (YoutubeWebViewPlayer.isActive()) {
+      YoutubeWebViewPlayer.setVolume(clamped)
+    }
+    val mp = musicPlayer ?: return
     runCatching { mp.setVolume(clamped, clamped) }
   }
 
@@ -1873,6 +1876,7 @@ class LanApiServer(
   }
 
   private fun stopMusicPlayback() {
+    YoutubeWebViewPlayer.stop()
     synchronized(musicLock) {
       musicPaused = false
       runCatching { musicVisualizer?.enabled = false; musicVisualizer?.release() }
@@ -1890,6 +1894,11 @@ class LanApiServer(
 
   private fun pauseMusicPlayback() {
     synchronized(musicLock) {
+      if (YoutubeWebViewPlayer.isActive()) {
+        YoutubeWebViewPlayer.pause()
+        musicPaused = true
+        return
+      }
       val mp = musicPlayer ?: return
       runCatching {
         if (mp.isPlaying) {
@@ -1902,6 +1911,12 @@ class LanApiServer(
 
   private fun resumeMusicPlayback() {
     synchronized(musicLock) {
+      if (YoutubeWebViewPlayer.isActive()) {
+        updateMusicGainLocked()
+        YoutubeWebViewPlayer.resume()
+        musicPaused = false
+        return
+      }
       val mp = musicPlayer ?: return
       runCatching {
         if (musicPaused) {
@@ -1935,12 +1950,19 @@ class LanApiServer(
     var durMs = 0
     var paused = false
     synchronized(musicLock) {
-      paused = musicPaused
-      val mp = musicPlayer
-      if (mp != null) {
-        playing = runCatching { mp.isPlaying }.getOrDefault(false)
-        posMs = runCatching { mp.currentPosition }.getOrDefault(0)
-        durMs = runCatching { mp.duration }.getOrDefault(0)
+      if (YoutubeWebViewPlayer.isActive()) {
+        playing = YoutubeWebViewPlayer.isPlaying()
+        paused = YoutubeWebViewPlayer.isPaused()
+        posMs = YoutubeWebViewPlayer.getPositionMs()
+        durMs = YoutubeWebViewPlayer.getDurationMs()
+      } else {
+        paused = musicPaused
+        val mp = musicPlayer
+        if (mp != null) {
+          playing = runCatching { mp.isPlaying }.getOrDefault(false)
+          posMs = runCatching { mp.currentPosition }.getOrDefault(0)
+          durMs = runCatching { mp.duration }.getOrDefault(0)
+        }
       }
     }
     val resp = JSONObject().apply {
@@ -1965,12 +1987,16 @@ class LanApiServer(
     var seekMs = parseQueryParam(query, "seek_ms")?.toIntOrNull() ?: 0
     var streamUrl: String? = null
     var explicitUa: String? = null
+    var youtubeTarget: String? = null
 
     if (contentType.contains("application/json")) {
       try {
         val j = JSONObject(String(bodyBytes, Charsets.UTF_8))
         streamUrl = j.optString("url", "").trim().ifEmpty { null }
         explicitUa = j.optString("user_agent", "").trim().ifEmpty { null }
+        youtubeTarget = j.optString("youtube_url", "").trim().ifEmpty {
+          j.optString("video_id", "").trim().ifEmpty { null }
+        }
         if (j.has("volume")) vol = j.getDouble("volume").toFloat()
         if (j.has("seek_ms")) seekMs = j.optInt("seek_ms", seekMs)
       } catch (e: Exception) {
@@ -1980,6 +2006,35 @@ class LanApiServer(
     }
 
     val v = (vol ?: musicVolume).let { if (it > 1.5f) it / 100f else it }.coerceIn(0.05f, 1f)
+    val ytUrl = youtubeTarget ?: streamUrl?.takeIf { YoutubeWebViewPlayer.isYoutubeUrl(it) }
+    if (ytUrl != null) {
+      stopMusicPlayback()
+      synchronized(musicLock) {
+        musicVolume = v
+        musicPaused = false
+      }
+      val effVol = if (voicePlayingCount > 0) (v * 0.22f).coerceIn(0f, 1f) else v
+      val ok = YoutubeWebViewPlayer.play(ctx, ytUrl, effVol, seekMs)
+      if (ok) {
+        Log.i(TAG, "LAN YouTube Music WebView started: $ytUrl (vol=$effVol)")
+        writeJson(
+          out,
+          200,
+          "OK",
+          JSONObject().put("ok", true).put("playing", true).put("engine", "webview-ytmusic").toString(),
+          keepAlive,
+        )
+      } else {
+        writeJson(
+          out,
+          500,
+          "Internal Server Error",
+          JSONObject().put("error", "YoutubeWebViewPlayer failed to start: $ytUrl").toString(),
+          keepAlive,
+        )
+      }
+      return
+    }
     val musicFile = File(ctx.cacheDir, "lan_music_current.audio")
 
     if (streamUrl == null) {

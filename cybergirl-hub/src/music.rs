@@ -510,7 +510,99 @@ fn extract_youtube_id(s: &str) -> Option<String> {
 }
 
 /// Resolve YouTube audio via embedded Chaquopy yt-dlp on Sophia Node (:8770) first, falling back to InnerTube.
+#[cfg(target_os = "android")]
+async fn fetch_youtube_oembed_title(watch_url: &str) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let url = format!("https://www.youtube.com/oembed?url={}&format=json", watch_url);
+    let val: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    val.get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String, String, Vec<(String, String)>), String> {
+    // v2.15.0 Android fast-path: Sophia LLM Node plays YouTube directly via background Chromium WebView
+    // (music.youtube.com with shared Premium cookies), so we only need video IDs + titles — ZERO 403s!
+    #[cfg(target_os = "android")]
+    {
+        if let Some(vid) = extract_youtube_id(query_or_url) {
+            let web_url = format!("https://www.youtube.com/watch?v={}", vid);
+            let yt_music_url = format!("https://music.youtube.com/watch?v={}", vid);
+            let title = fetch_youtube_oembed_title(&web_url)
+                .await
+                .unwrap_or_else(|| format!("YouTube ({})", vid));
+            return Ok((title, web_url, yt_music_url, Vec::new()));
+        }
+        if let Ok(search_client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+        {
+            let search_body = serde_json::json!({
+                "context": {
+                    "client": {
+                        "clientName": "WEB",
+                        "clientVersion": "2.20261201.00.00",
+                        "hl": "ru",
+                        "gl": "UA"
+                    }
+                },
+                "query": query_or_url
+            });
+            if let Ok(resp) = search_client
+                .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .header(
+                    reqwest::header::USER_AGENT,
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                )
+                .json(&search_body)
+                .send()
+                .await
+            {
+                if let Ok(text) = resp.text().await {
+                    let mut found: Vec<String> = Vec::new();
+                    let needle = "\"videoId\":\"";
+                    let mut pos = 0usize;
+                    while let Some(idx) = text[pos..].find(needle) {
+                        let start = pos + idx + needle.len();
+                        if start + 11 <= text.len() {
+                            let id = &text[start..start + 11];
+                            if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                                && !found.iter().any(|x| x == id)
+                            {
+                                found.push(id.to_string());
+                                if found.len() >= 12 {
+                                    break;
+                                }
+                            }
+                        }
+                        pos = start;
+                    }
+                    if let Some(first_vid) = found.first() {
+                        let web_url = format!("https://www.youtube.com/watch?v={}", first_vid);
+                        let yt_music_url = format!("https://music.youtube.com/watch?v={}", first_vid);
+                        let title = fetch_youtube_oembed_title(&web_url)
+                            .await
+                            .unwrap_or_else(|| query_or_url.to_string());
+                        let queue: Vec<(String, String)> = found
+                            .iter()
+                            .skip(1)
+                            .map(|id| {
+                                let u = format!("https://www.youtube.com/watch?v={}", id);
+                                (u.clone(), u)
+                            })
+                            .collect();
+                        info!("[Music] Android WebView fast-search matched '{}' -> {} (+{} queued)", title, first_vid, queue.len());
+                        return Ok((title, web_url, yt_music_url, queue));
+                    }
+                }
+            }
+        }
+    }
+
     // Priority 1: Embedded Chaquopy yt-dlp inside Sophia LLM Node (http://127.0.0.1:8770/v1/audio/youtube/resolve)
     if let Ok(local_client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(26))
@@ -1345,6 +1437,33 @@ fn spawn_phone_player(
                     .unwrap_or(false)
             } else {
                 false
+            }
+        } else if extract_youtube_id(&stream_url).is_some()
+            || (cfg!(target_os = "android") && extract_youtube_id(&webpage_url).is_some())
+        {
+            let vid = extract_youtube_id(&stream_url)
+                .or_else(|| extract_youtube_id(&webpage_url))
+                .unwrap_or_default();
+            let yt_url = format!("https://music.youtube.com/watch?v={}", vid);
+            let body = serde_json::json!({
+                "youtube_url": yt_url,
+                "video_id": vid,
+                "volume": vol,
+                "seek_ms": seek_ms
+            });
+            info!("Starting background YouTube Music WebView on phone ({}): {}", base, yt_url);
+            match client.post(&play_url).json(&body).send().await {
+                Ok(r) if r.status().is_success() => true,
+                Ok(r) => {
+                    let st = r.status();
+                    let body_t = r.text().await.unwrap_or_default();
+                    warn!("Phone WebView YouTube play HTTP {}: {}", st, body_t.chars().take(160).collect::<String>());
+                    false
+                }
+                Err(e) => {
+                    warn!("Phone WebView YouTube play error: {}", e);
+                    false
+                }
             }
         } else {
             let cache_key = if webpage_url.is_empty() { &stream_url } else { &webpage_url };
