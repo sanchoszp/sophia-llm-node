@@ -7,8 +7,8 @@ on:
         description: "google-ai-edge/LiteRT-LM git tag (must match litertlm-android version)"
         required: true
         default: "v0.21.0"
-      apply_dmabuf_patch:
-        description: "Apply NPU CPU-cached kDmaBuf patch (Shoolife #4831)"
+      apply_patches:
+        description: "Apply Sophia patches (kDmaBuf + UTF-8 emoji SIGABRT fix + PR #5228 + PR #5232)"
         required: true
         type: boolean
         default: true
@@ -65,11 +65,14 @@ jobs:
         run: |
           git clone --depth 1 --branch "${{ inputs.litert_tag }}"             https://github.com/google-ai-edge/LiteRT-LM.git /tmp/LiteRT-LM
 
-      - name: Apply NPU DMA-BUF patch
-        if: ${{ inputs.apply_dmabuf_patch }}
+      - name: Apply Sophia LiteRT-LM patches
+        if: ${{ inputs.apply_patches }}
         run: |
           cd /tmp/LiteRT-LM
-          git apply "$GITHUB_WORKSPACE/patches/litertlm-npu-dmabuf.patch"
+          for p in "$GITHUB_WORKSPACE"/patches/0*-litertlm-*.patch; do
+            echo "=== Applying $(basename "$p") ==="
+            git apply "$p"
+          done
           git diff --stat
 
       - name: Build liblitertlm_jni.so (android_arm64)
