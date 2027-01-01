@@ -470,7 +470,7 @@ pub fn sanitize_channel_text(raw: &str) -> String {
             kept_lines.push(cleaned_tokens.join(" "));
         }
     }
-    kept_lines.join(" ")
+    kept_lines.join("; ")
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -642,6 +642,25 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         return Some(("shahed", "БПЛА"));
     }
     None
+}
+
+/// Detects ALL distinct explicit threat types mentioned in a multi-line / multi-threat post
+/// (e.g. "Фпв ЗАЗ\nМолнія Розумівка" -> [("fpv", "FPV-дрон"), ("molniya", "БПЛА Молния")]).
+pub fn detect_all_threat_types(text: &str) -> Vec<(&'static str, &'static str)> {
+    let mut found: Vec<(&'static str, &'static str)> = Vec::new();
+    for line in text.split(|c| c == '\n' || c == ';') {
+        if let Some(t) = detect_explicit_threat_type(line) {
+            if !found.iter().any(|(k, _)| *k == t.0) {
+                found.push(t);
+            }
+        }
+    }
+    if found.is_empty() {
+        if let Some(t) = detect_explicit_threat_type(text) {
+            found.push(t);
+        }
+    }
+    found
 }
 
 fn is_all_clear_boundary(text: &str) -> bool {
@@ -862,7 +881,7 @@ fn looks_like_threat_candidate(current_body: &str, combined_thread: &str) -> boo
 fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
     // User's immediate home zone (Pivdenny / Pisky / Kosmos / Balabyne / Kushuhum / Komunarskyi)
     const HOME_ZONE_KW: &[&str] = &[
-        "південн", "пивденн", "южн", "піски", "пески", "космос", "космічн", "космическ",
+        "південн", "пивденн", "южн", "піски", "пески", "космос", "космічн", "космическ", "заз",
         "комунарськ", "коммунарск", "балабин", "кушугум", "малокатерин", "олександрівськ", "вознесенівськ",
     ];
     if HOME_ZONE_KW.iter().any(|k| low.contains(k)) {
@@ -1328,9 +1347,15 @@ async fn classify_via_gemini_live_text(api_key: &str, model_cfg: &str, prompt: &
 /// Builds a compact, zero-noise prompt optimized for local 4096-token models.
 /// Caps ancestor context to <= 2 concise sanitized snippets + current post (~300–450 tokens total).
 pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> String {
-    let weapon_line = match thread.threat_type {
-        Some((_, label)) => format!("Цель (точно): {}", label),
-        None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
+    let all_types = detect_all_threat_types(&thread.current_body);
+    let weapon_line = if all_types.len() > 1 {
+        let labels: Vec<&str> = all_types.iter().map(|(_, l)| *l).collect();
+        format!("Цели (ВСЕ обязательно перечисли): {}", labels.join(", "))
+    } else {
+        match thread.threat_type {
+            Some((_, label)) => format!("Цель (точно): {}", label),
+            None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
+        }
     };
     // v2.9.4: Pre-translate Ukrainian toponyms/terms to clean Russian in Rust BEFORE Gemma
     // so the 4B model spends zero tokens/capacity guessing village names or translating.
@@ -1357,7 +1382,7 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
 
     // Compact static prefix (~105 tokens) — translation is already done deterministically in Rust.
     let static_prefix = format!(
-        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"кратко\",\"summary\":\"1 фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. ОБЯЗАТЕЛЬНО назови указанный тип цели и НЕ меняй его.",
+        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"кратко\",\"summary\":\"1 фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. ОБЯЗАТЕЛЬНО назови ВСЕ указанные цели и районы, ничего не пропускай и НЕ меняй тип.",
         truncate_chars(&normalize_threat_text_ru_tts(region), 70)
     );
     if ctx_compact.is_empty() {
@@ -1379,6 +1404,21 @@ pub fn enforce_summary_weapon_lock(
     match thread.threat_type {
         Some((expected_kind, expected_label)) => {
             if final_sev == "clear" {
+                return (trimmed.to_string(), expected_kind, expected_label);
+            }
+            let body_types = detect_all_threat_types(&thread.current_body);
+            if body_types.len() > 1 {
+                let sum_types = detect_all_threat_types(trimmed);
+                let missing_any = body_types
+                    .iter()
+                    .any(|(bk, _)| !sum_types.iter().any(|(sk, _)| sk == bk));
+                if missing_any {
+                    let full_norm = truncate_chars(
+                        &normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)),
+                        200,
+                    );
+                    return (full_norm, expected_kind, expected_label);
+                }
                 return (trimmed.to_string(), expected_kind, expected_label);
             }
             match detect_explicit_threat_type(trimmed) {
@@ -2510,6 +2550,35 @@ mod tests {
         let parsed: Value = serde_json::from_str(&tj.unwrap()).unwrap();
         assert_eq!(parsed["severity"], "critical");
         assert_eq!(parsed["zone"], "Космос");
+    }
+
+    #[test]
+    fn v2910_multi_threat_post_never_drops_fpv_zaz() {
+        let post = ChannelPost {
+            id: 200,
+            body: "Фпв ЗАЗ\nМолнія Розумівка".into(),
+            reply_to_id: None,
+            reply_quote: None,
+            channel: "eyes_everywhere_ua".into(),
+        };
+        let cache = HashMap::new();
+        let thread = resolve_post_thread(&post, &cache);
+
+        let all = detect_all_threat_types(&thread.current_body);
+        assert!(all.iter().any(|(k, _)| *k == "fpv"), "must detect fpv: {:?}", all);
+        assert!(all.iter().any(|(k, _)| *k == "molniya"), "must detect molniya: {:?}", all);
+
+        let prompt = build_local_4k_threat_prompt("Запорожье", &thread);
+        assert!(prompt.contains("FPV-дрон") && prompt.contains("БПЛА Молния"), "prompt: {}", prompt);
+
+        // Simulate Gemma dropping "Фпв ЗАЗ" and returning only "Обнаружен БПЛА Молния в районе Розумовки"
+        let (locked, _, _) = enforce_summary_weapon_lock(
+            "Обнаружен БПЛА Молния в районе Розумовки",
+            "critical",
+            &thread,
+        );
+        assert!(locked.contains("ЗАЗ"), "must restore dropped FPV ZAZ: {}", locked);
+        assert!(locked.contains("Розумовка"), "must keep Rozumovka: {}", locked);
     }
 
     #[test]
