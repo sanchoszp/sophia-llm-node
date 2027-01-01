@@ -749,127 +749,20 @@ pub async fn run_thought_tick(state: Arc<AppState>, force: bool) -> Result<Thoug
         }
     }
 
-    // v53.174: Serialize with background LLM semaphore
-    let _bg_permit = tokio::time::timeout(
-        std::time::Duration::from_secs(if force { 10 } else { 3 }),
-        state.llm_bg_sem.acquire(),
+    // v2.9.5: 100% routed through unified LlmRouter (local Gemma :8770, priority queue)
+    let _ = (&dedicated_bg, &cfg);
+    let raw_reply = crate::llm_router::chat_local_text_bg(
+        &state,
+        "thought_stream",
+        &sys_prompt,
+        &user_ctx,
+        300,
+        0.55,
+        90,
+        force,
     )
     .await
-    .map_err(|_| "bg_llm_busy".to_string())?
-    .map_err(|_| "bg_llm_closed".to_string())?;
-
-    let client = state.http_lan.clone();
-    let mut raw_reply = String::new();
-
-    // v53.219 + v53.222 + v53.259: When dedicated bg_llm_url is configured, ThoughtStream runs ONLY on BG LLM
-    // (never falls back to main Gallery GPU or cloud). If the first attempt emits malformed JSON or XML
-    // tool-call garbage (e.g. MiniCPM5 `</param>`), automatically retry once at lower temperature.
-    if let Some((ref bg_base, ref bg_model)) = dedicated_bg {
-        let bg_url = format!("{}/v1/chat/completions", bg_base);
-        let temps = [0.55_f64, 0.30_f64];
-        for (attempt, temp) in temps.iter().enumerate() {
-            let bg_payload = crate::config::build_bg_qwen_payload(
-                bg_model,
-                json!([
-                    { "role": "system", "content": sys_prompt },
-                    { "role": "user", "content": user_ctx }
-                ]),
-                *temp,
-                300,
-            );
-            let resp = crate::config::apply_bearer_auth(
-                client.post(&bg_url),
-                &cfg.bg_llm_api_key,
-            )
-                .timeout(std::time::Duration::from_secs(120))
-                .json(&bg_payload)
-                .send()
-                .await
-                .map_err(|e| format!("BG LLM error/timeout ({}): {}", bg_base, e))?;
-            if !resp.status().is_success() {
-                return Err(format!("BG LLM HTTP {} ({})", resp.status(), bg_base));
-            }
-            let v: Value = resp.json().await.map_err(|e| format!("BG LLM JSON: {}", e))?;
-            let txt = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
-            let candidate = crate::config::strip_bg_thinking_tags(txt);
-            let (parsed_thought, _, _, _, _) = parse_thought_json(&candidate);
-            if !parsed_thought.is_empty() {
-                raw_reply = candidate;
-                break;
-            }
-            let preview: String = candidate.chars().take(80).collect();
-            tracing::warn!(
-                "[ThoughtStream] BG LLM attempt {} returned malformed/XML output ({:?}), {}",
-                attempt + 1,
-                preview,
-                if attempt == 0 { "retrying at lower temperature" } else { "rejecting tick" }
-            );
-        }
-        if raw_reply.is_empty() {
-            return Err(format!("BG LLM malformed/XML thought rejected ({})", bg_base));
-        }
-    }
-
-    if raw_reply.is_empty() {
-        if base.is_empty() {
-            return Err("Dedicated BG LLM returned empty and gallery_llm_url is empty".to_string());
-        }
-        if !force && (state.llm_foreground_count.load(std::sync::atomic::Ordering::Acquire) > 0 || state.seconds_since_user_activity() < 240) {
-            return Err("foreground_chat_busy".to_string());
-        }
-
-        let url = format!("{}/v1/chat/completions", base);
-        let model = if cfg.gallery_llm_model.trim().is_empty() {
-            "default"
-        } else {
-            cfg.gallery_llm_model.trim()
-        };
-        let mut payload = json!({
-            "model": model,
-            "messages": [
-                { "role": "system", "content": sys_prompt },
-                { "role": "user", "content": user_ctx }
-            ],
-            "temperature": 0.50,
-            "top_p": 0.80,
-            "top_k": 24,
-            "max_tokens": 380,
-            "enable_thinking": false,
-            "session_id": "bg_thought_stream",
-            "ephemeral": true
-        });
-        cfg.apply_gallery_params(&mut payload, true);
-
-        let _bg_guard = crate::state::BackgroundLlmGuard::enter(state.clone());
-
-        let resp = crate::config::apply_bearer_auth(
-            client.post(&url),
-            &cfg.gallery_llm_api_key,
-        )
-            .timeout(std::time::Duration::from_secs(35))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("Gallery GPU error: {}", e))?;
-
-        if !resp.status().is_success() {
-            let st = resp.status();
-            let err = resp.text().await.unwrap_or_default();
-            return Err(format!("Gallery GPU HTTP {}: {}", st, err));
-        }
-
-        let v: Value = resp.json().await.map_err(|e| format!("Gallery JSON: {}", e))?;
-        if v.pointer("/choices/0/finish_reason")
-            .and_then(|s| s.as_str())
-            .map(|s| s.eq_ignore_ascii_case("cancelled"))
-            .unwrap_or(false)
-        {
-            return Err("preempted_by_foreground".to_string());
-        }
-        raw_reply = crate::config::strip_bg_thinking_tags(
-            v["choices"][0]["message"]["content"].as_str().unwrap_or("")
-        );
-    }
+    .map(|r| crate::config::strip_bg_thinking_tags(&r))?;
 
     let (thought, mood, desire, speak_line, intention) = parse_thought_json(&raw_reply);
     if thought.is_empty() {

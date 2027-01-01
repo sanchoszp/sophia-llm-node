@@ -41,6 +41,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/memory_db/search", get(api_memory_db_search))
         .route("/api/memory_db/add", post(api_memory_db_add))
         .route("/api/memory_db/:id", delete(api_memory_db_delete))
+        .route("/api/memory_db/compact", post(api_memory_db_compact))
+        .route("/api/backup/export", post(api_backup_export))
+        .route("/api/backup/download/:filename", get(api_backup_download))
         .route("/api/music/play", post(api_music_play))
         .route("/api/music/stop", post(api_music_stop))
         .route("/api/music/next", post(api_music_next))
@@ -3105,4 +3108,160 @@ async fn api_memory_db_delete(
 ) -> Json<Value> {
     let deleted = state.memory_db.delete_by_id(id);
     Json(json!({ "ok": deleted, "id": id, "stats": state.memory_db.stats_json() }))
+}
+
+async fn api_memory_db_compact(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let st_bg = state.clone();
+    let (archived, active) = tokio::task::spawn_blocking(move || st_bg.memory_db.compact_and_checkpoint())
+        .await
+        .unwrap_or((0, 0));
+    Json(json!({
+        "ok": true,
+        "archived": archived,
+        "active": active,
+        "stats": state.memory_db.stats_json()
+    }))
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Minimal dependency-free standard ZIP (STORE method) writer for Sophia backup export.
+fn write_store_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name_b = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let offset = out.len() as u32;
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes());  // flags
+        out.extend_from_slice(&0u16.to_le_bytes());  // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes());  // mod time
+        out.extend_from_slice(&0u16.to_le_bytes());  // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    let n = entries.len() as u16;
+    out.extend_from_slice(&central);
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+async fn api_backup_export(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let st_bg = state.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, usize, u64), String> {
+        st_bg.memory_db.compact_and_checkpoint();
+        let data_dir = crate::config::data_dir();
+        let backup_dir = data_dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        let fname = format!(
+            "sophia-backup-{}.zip",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let zip_path = backup_dir.join(&fname);
+
+        let candidates = [
+            "sophia_memory.db",
+            "config.json",
+            "living_core.json",
+            "relationship.json",
+            "knowledge_graph.json",
+            "episodes.json",
+            "life_journal.json",
+            "diary.json",
+            "memory.json",
+            "toponyms_ru.json",
+            "thought_stream.json",
+            "sleep_memrl.json",
+            "self_arch.json",
+        ];
+        let mut entries: Vec<(&str, Vec<u8>)> = Vec::new();
+        for name in candidates {
+            let p = data_dir.join(name);
+            if p.is_file() {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    entries.push((name, bytes));
+                }
+            }
+        }
+        let zip_bytes = write_store_zip(&entries);
+        std::fs::write(&zip_path, &zip_bytes).map_err(|e| e.to_string())?;
+        Ok((fname, entries.len(), zip_bytes.len() as u64))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((fname, count, size))) => Json(json!({
+            "ok": true,
+            "filename": fname,
+            "files_count": count,
+            "size_bytes": size,
+            "download_url": format!("/api/backup/download/{}", fname)
+        })),
+        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
+        Err(e) => Json(json!({ "ok": false, "error": format!("join error: {}", e) })),
+    }
+}
+
+async fn api_backup_download(Path(filename): Path<String>) -> impl axum::response::IntoResponse {
+    use axum::http::{header, StatusCode};
+    if filename.contains("..") || filename.contains('/') || filename.contains('\\') || !filename.ends_with(".zip") {
+        return (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain")], Vec::new());
+    }
+    let path = crate::config::data_dir().join("backups").join(&filename);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/zip")],
+            bytes,
+        ),
+        Err(_) => (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain")], Vec::new()),
+    }
 }

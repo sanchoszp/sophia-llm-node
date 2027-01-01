@@ -711,6 +711,7 @@ async fn ask_and_stream_gallery_voice(
     user_text: &str,
     sentence_tx: mpsc::Sender<String>,
 ) -> Result<(String, bool, bool), String> {
+    crate::llm_router::mark_interactive_busy(state);
     let base = normalized_gallery_url(&cfg.gallery_llm_url);
     let url = format!("{}/v1/chat/completions", base);
     let model = if cfg.gallery_llm_model.trim().is_empty() {

@@ -480,6 +480,32 @@ impl MemoryDb {
         res.map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
+    /// Nightly / periodic maintenance: archives stale low-importance episode rows (>7 days,
+    /// keeping the newest 150 episodes intact) and checkpoints/truncates the SQLite WAL file.
+    pub fn compact_and_checkpoint(&self) -> (usize, usize) {
+        let Ok(c) = self.conn.lock() else { return (0, 0) };
+        let cutoff = Utc::now().timestamp() - 7 * 86400;
+        let archived = c
+            .execute(
+                "UPDATE memories SET archived = 1
+                 WHERE kind = 'episode' AND archived = 0 AND importance < 0.72 AND updated_at < ?1
+                   AND id NOT IN (
+                       SELECT id FROM memories WHERE kind = 'episode' AND archived = 0
+                       ORDER BY updated_at DESC LIMIT 150
+                   )",
+                params![cutoff],
+            )
+            .unwrap_or(0);
+        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
+        let active: usize = c
+            .query_row("SELECT COUNT(*) FROM memories WHERE archived = 0", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize;
+        if archived > 0 {
+            info!("MemoryDb compaction: archived {} stale episodes ({} active remaining)", archived, active);
+        }
+        (archived, active)
+    }
+
     pub fn stats_json(&self) -> Value {
         let Ok(c) = self.conn.lock() else {
             return json!({ "total": 0 });

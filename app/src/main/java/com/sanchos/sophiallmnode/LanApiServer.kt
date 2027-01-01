@@ -2105,6 +2105,7 @@ class LanApiServer(
           .setTransferMode(AudioTrack.MODE_STREAM)
           .build()
         activeVoiceTrack = track
+        AudioFocusHelper.requestDuck(ctx)
         try {
           val g = vol.coerceIn(0.05f, 1f)
           track.setVolume(g)
@@ -2120,6 +2121,7 @@ class LanApiServer(
         } finally {
           if (activeVoiceTrack === track) activeVoiceTrack = null
           runCatching { track.release() }
+          AudioFocusHelper.abandon(ctx)
         }
       }
     } finally {

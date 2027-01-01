@@ -113,6 +113,19 @@ async fn main() {
     telegram::spawn_telegram_bot(state.clone());
     proactive::spawn_proactive_monitor(state.clone());
     tg_channel::spawn_channel_monitor(state.clone());
+    // v2.9.5: Periodic SQLite MemoryDb compaction + WAL checkpoint every 6 hours
+    {
+        let st_mem = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+            tick.tick().await; // skip immediate tick on boot
+            loop {
+                tick.tick().await;
+                let st_bg = st_mem.clone();
+                let _ = tokio::task::spawn_blocking(move || st_bg.memory_db.compact_and_checkpoint()).await;
+            }
+        });
+    }
     dj_visualizer::spawn_dj_visualizer(state.clone());
     weather::spawn_weather_monitor(state.clone());
     life_journal::spawn_life_journal_loop(state.clone());

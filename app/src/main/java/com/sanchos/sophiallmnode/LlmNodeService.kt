@@ -126,6 +126,23 @@ class LlmNodeService : Service() {
         acquireWakeLock()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            Log.w(TAG, "onTrimMemory(level=$level): unloading Gemma LLM engine to protect Hub :8787 from OOM")
+            runCatching { server?.unloadEngine() }
+            updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        Log.w(TAG, "onLowMemory(): unloading Gemma LLM engine to keep Hub :8787 alive")
+        runCatching { server?.unloadEngine() }
+        updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)

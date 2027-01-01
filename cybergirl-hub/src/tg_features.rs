@@ -513,68 +513,29 @@ fn make_local_dt(d: NaiveDate, hh: u32, mm: u32) -> Option<chrono::DateTime<Loca
 
 /// Optional local E4B Vision description for forwarded/saved photos (zero cloud cost).
 async fn describe_photo_via_local_e4b(
-    client: &reqwest::Client,
-    cfg: &crate::config::AppConfig,
+    state: &Arc<AppState>,
     jpg_bytes: &[u8],
     caption: &str,
 ) -> Option<String> {
-    let raw_url = cfg.gallery_llm_url.trim().trim_end_matches('/');
-    if raw_url.is_empty() {
-        return None;
-    }
-    let url = format!("{}/v1/chat/completions", raw_url);
-    let model = if cfg.gallery_llm_model.trim().is_empty() {
-        "default"
-    } else {
-        cfg.gallery_llm_model.trim()
-    };
     let b64 = base64::engine::general_purpose::STANDARD.encode(jpg_bytes);
     let prompt = format!(
         "Пользователь сохранил это фото в личный архив. Подпись: «{}».\nКратко (1-2 предложения по-русски) извлеки главную суть: что на фото, важные числа, трек-номер, сумма, адрес, схема или дата, чтобы потом легко найти по поиску.",
         if caption.is_empty() { "без подписи" } else { caption }
     );
-    let mut body = json!({
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{}", b64) } },
-                { "type": "text", "text": prompt }
-            ]
-        }],
-        "session_id": "bg_worker",
-        "ephemeral": true,
-        "reset_session": true,
-        "enable_thinking": false,
-        "thinking_budget": 0,
-        "temperature": 0.2,
-        "max_tokens": 120
-    });
-    cfg.apply_gallery_params(&mut body, true);
-    let resp = crate::config::apply_bearer_auth(
-        client.post(&url),
-        &cfg.gallery_llm_api_key,
+    crate::llm_router::chat_local_vision(
+        state,
+        crate::llm_router::LlmPriority::Background,
+        "photo_archive",
+        &prompt,
+        &b64,
+        "image/jpeg",
+        140,
+        45,
     )
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(24))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let v: Value = resp.json().await.ok()?;
-    let mut txt = v.pointer("/choices/0/message/content")?.as_str()?.trim().to_string();
-    while let Some(a) = txt.find("<thought>") {
-        if let Some(b_rel) = txt[a..].find("</thought>") {
-            txt.replace_range(a..a + b_rel + "</thought>".len(), "");
-        } else {
-            txt.truncate(a);
-            break;
-        }
-    }
-    let clean = txt.trim().to_string();
-    if clean.is_empty() { None } else { Some(clean) }
+    .await
+    .ok()
+    .map(|s| crate::config::strip_bg_thinking_tags(&s))
+    .filter(|s| !s.is_empty())
 }
 
 /// Checks if a Telegram message is forwarded.
@@ -628,9 +589,9 @@ pub async fn handle_forwarded_to_vault(
         .trim()
         .to_string();
 
-    let cfg = state.config.read().await.clone();
+    let _cfg = state.config.read().await.clone();
     let mut summary = if let Some(ref bytes) = photo_bytes {
-        match describe_photo_via_local_e4b(client, &cfg, bytes, &text).await {
+        match describe_photo_via_local_e4b(state, bytes, &text).await {
             Some(desc) => {
                 if text.is_empty() {
                     desc
@@ -1434,7 +1395,7 @@ async fn fetch_rss_feed_items(client: &reqwest::Client, url: &str, category: &st
 async fn curate_digest_news(
     state: &Arc<AppState>,
     _client: &reqwest::Client,
-    cfg: &crate::config::AppConfig,
+    _cfg: &crate::config::AppConfig,
     candidates: &[String],
 ) -> Option<String> {
     if candidates.is_empty() {
@@ -1443,127 +1404,28 @@ async fn curate_digest_news(
     let list_block = candidates.join("\n");
     let prompt = format!(
         "Ты — редактор утренней/вечерней сводки для Александра из Запорожья.\n\
-         Из сырого списка заголовков ниже отбери 5–6 ДЕЙСТВИТЕЛЬНО ВАЖНЫХ новостей за последние сутки и напиши живую, содержательную сводку по-русски.\n\n\
-         Правила:\n\
-         1. Разбей по темам с эмодзи: 🇺🇦 Украина / фронт / энергетика (2-3 пункта), 📍 Запорожье (1-2 действительно важных пункта: обстрелы, свет, вода, инфраструктура), 🌍 Мир и технологии (1-2 пункта).\n\
-         2. Для КАЖДОГО пункта напиши не сухой заголовок, а 1–2 конкретных, содержательных предложения (суть, цифры, последствия).\n\
-         3. БЕЗ мусора: выкидывай телепрограммы, гороскопы, жёлтый кликбейт, дубли одного и того же события, пустые фразы и лишние вводные вроде «Вот ваша сводка».\n\
-         4. СТРОГАЯ ТОЧНОСТЬ ФАКТОВ: никогда не меняй местами субъект и объект (КТО → КОМУ даёт/недополучает/наносит удар; если в заголовке «Украина недополучит от ЕС» — пиши строго «Украина недополучит от ЕС», а не наоборот). Не додумывай цифры и факты, которых нет в исходной строке. Пиши грамотно, без обрывов слов.\n\
-         5. Новости про Украину и Киев клади ТОЛЬКО в «🇺🇦 Украина / фронт / энергетика», а не в «🌍 Мир и технологии».\n\
-         6. Только чистый текст для Telegram (без Markdown-звёздочек ** и без ссылок).\n\n\
+         Выбери 5–7 самых важных новостей из списка ниже и оформи строго в два блока:\n\
+         🇺🇦 Украина / фронт / энергетика\n\
+         🌍 Мир и технологии\n\
+         Правила: без кликбейта, без дублей, не меняй субъект и объект, без Markdown-звёздочек ** и ссылок.\n\n\
          Сырые новости:\n{}",
         list_block
     );
-
-    // 0. v53.226: Twice-daily Telegram digest goes directly to main Gemma GPU (:8770) first
-    // (much faster & cleaner Russian than CPU Qwen 4B, which timed out on 20 RSS items).
-    // 0. v53.229: Try dedicated secondary background LLM node (Qwen 3.8 4B with tuned sampling) first
-    if let Some((bg_base, bg_model)) = cfg.dedicated_bg_llm() {
-        let _bg_permit = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            state.llm_bg_sem.acquire(),
-        )
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-        let bg_url = format!("{}/v1/chat/completions", bg_base);
-        let bg_body = crate::config::build_bg_qwen_payload(
-            &bg_model,
-            json!([
-                { "role": "system", "content": "Ты — сильный новостной редактор. Пиши содержательно, чётко, без воды, без кликбейта и без <thought>/<think> в ответе." },
-                { "role": "user", "content": prompt }
-            ]),
-            0.15,
-            700,
-        );
-        if let Ok(resp) = crate::config::apply_bearer_auth(
-            state.http_lan.post(&bg_url),
-            &cfg.bg_llm_api_key,
-        )
-            .json(&bg_body)
-            .timeout(std::time::Duration::from_secs(90))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(raw) = v.pointer("/choices/0/message/content").and_then(|x| x.as_str()) {
-                        let clean = crate::config::strip_bg_thinking_tags(raw).replace("**", "");
-                        if clean.chars().count() >= 120 {
-                            return Some(clean);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 1. Fallback to main Gemma GPU (:8770) if dedicated BG LLM is offline or timed out
-    let g_raw = cfg.gallery_llm_url.trim().trim_end_matches('/');
-    if !g_raw.is_empty() {
-        let _bg_permit = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            state.llm_bg_sem.acquire(),
-        )
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-        let _bg_guard = crate::state::BackgroundLlmGuard::enter(state.clone());
-        let url = format!("{}/v1/chat/completions", g_raw);
-        let model = if cfg.gallery_llm_model.trim().is_empty() {
-            "default"
-        } else {
-            cfg.gallery_llm_model.trim()
-        };
-        let mut body = json!({
-            "model": model,
-            "messages": [
-                { "role": "system", "content": "Ты — сильный новостной редактор. Пиши содержательно, чётко, без воды, без кликбейта и без <thought> в ответе." },
-                { "role": "user", "content": prompt }
-            ],
-            "session_id": "bg_worker",
-            "ephemeral": true,
-            "reset_session": true,
-            "enable_thinking": false,
-            "thinking_budget": 0,
-            "temperature": 0.15,
-            "max_tokens": 700
-        });
-        cfg.apply_gallery_params(&mut body, true);
-        if let Ok(resp) = crate::config::apply_bearer_auth(
-            state.http_lan.post(&url),
-            &cfg.gallery_llm_api_key,
-        )
-            .json(&body)
-            .timeout(std::time::Duration::from_secs(75))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(raw) = v.pointer("/choices/0/message/content").and_then(|x| x.as_str()) {
-                        let mut txt = raw.to_string();
-                        while let Some(a) = txt.find("<thought>") {
-                            if let Some(b_rel) = txt[a..].find("</thought>") {
-                                txt.replace_range(a..a + b_rel + "</thought>".len(), "");
-                            } else {
-                                txt.truncate(a);
-                                break;
-                            }
-                        }
-                        let clean = txt.trim().replace("**", "");
-                        if clean.chars().count() >= 120 {
-                            return Some(clean);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Cloud Gemini fallback removed in v2.9.0 (local Gemma only)
-
-    None
+    crate::llm_router::chat_local_text(
+        state,
+        crate::llm_router::LlmPriority::Background,
+        "digest_curator",
+        true,
+        "Ты — сильный новостной редактор. Пиши содержательно, чётко, без воды и без <thought>/<think>.",
+        &prompt,
+        700,
+        0.2,
+        90,
+    )
+    .await
+    .ok()
+    .map(|s| crate::config::strip_bg_thinking_tags(&s))
+    .filter(|s| s.chars().count() >= 40)
 }
 
 pub async fn build_quiet_digest(

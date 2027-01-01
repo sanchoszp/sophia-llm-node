@@ -516,9 +516,13 @@
       <h2>🧠 Единая память SQLite и живой компаньон</h2>
       <div class="chk"><input id="autoMemEn" type="checkbox" onchange="saveConfig()"><span>Авто-память после диалога (локальная Gemma в фоне → SQLite)</span></div>
       <div id="sqliteMemBox" style="margin:8px 0 10px 0;padding:10px 12px;border-radius:10px;background:rgba(18,26,46,0.72);border:1px solid rgba(34,211,238,0.22);font-size:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
           <b style="color:var(--cyan);">SQLite FTS5 + русский гибридный поиск</b>
-          <span id="memDbStats" style="color:#9eb3d6;">загрузка...</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span id="memDbStats" style="color:#9eb3d6;">загрузка...</span>
+            <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="compactMemoryDb()">🧹 Сжать</button>
+            <button class="sec" style="padding:3px 8px;font-size:11px;" onclick="exportSophiaBackup()">📦 Бэкап</button>
+          </div>
         </div>
         <div class="row" style="gap:6px;margin-bottom:6px;">
           <input id="memDbQuery" style="flex:1;" type="text" placeholder="Поиск по фактам, эпизодам и дневнику..." oninput="searchMemoryDb()">
@@ -2062,6 +2066,32 @@ async function addMemoryDb() {
 async function deleteMemoryDb(id) {
   await fetch('/api/memory_db/' + id, { method: 'DELETE' });
   searchMemoryDb();
+}
+async function compactMemoryDb() {
+  try {
+    const r = await fetch('/api/memory_db/compact', { method: 'POST' });
+    const d = await r.json();
+    if (d.ok) {
+      alert(`SQLite сжата: архивировано ${d.archived} старых эпизодов, активных записей: ${d.active}`);
+      searchMemoryDb();
+    }
+  } catch (e) {}
+}
+async function exportSophiaBackup() {
+  try {
+    const r = await fetch('/api/backup/export', { method: 'POST' });
+    const d = await r.json();
+    if (d.ok && d.download_url) {
+      const a = document.createElement('a');
+      a.href = d.download_url;
+      a.download = d.filename || 'sophia-backup.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } else {
+      alert('Ошибка бэкапа: ' + (d.error || 'unknown'));
+    }
+  } catch (e) { alert('Ошибка сети при бэкапе'); }
 }
 setTimeout(() => { refreshLlmRouter(); searchMemoryDb(); setInterval(refreshLlmRouter, 5000); }, 800);
 </script>

@@ -163,6 +163,7 @@ pub async fn chat_local_messages(
     let t0 = Instant::now();
     let (endpoint, api_key, model) = resolve_local_endpoint(state, priority).await;
 
+    let is_bg = priority != LlmPriority::Interactive;
     let body = json!({
         "model": model,
         "messages": messages,
@@ -171,6 +172,9 @@ pub async fn chat_local_messages(
         "stream": false,
         "session_id": session_id,
         "reset_session": reset_session,
+        "ephemeral": is_bg && reset_session,
+        "enable_thinking": false,
+        "thinking_budget": 0,
     });
 
     let mut req = state
@@ -292,7 +296,42 @@ pub async fn chat_local_text(
 }
 
 /// Convenience helper for local multimodal vision prompt (base64 image + text) via local Gemma E4B (:8770).
-#[allow(dead_code)]
+/// Signals to background workers that an interactive streaming turn (e.g. voice SSE) is active.
+pub fn mark_interactive_busy(state: &Arc<AppState>) {
+    let now_u = chrono::Utc::now().timestamp();
+    state.last_user_activity_unix.store(now_u, Ordering::Relaxed);
+}
+
+/// Convenience helper for background LLM calls with optional cooldown bypass (e.g. manual dashboard button).
+pub async fn chat_local_text_bg(
+    state: &Arc<AppState>,
+    session_id: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    max_tokens: u32,
+    temperature: f32,
+    timeout_secs: u64,
+    bypass_cooldown: bool,
+) -> Result<String, String> {
+    let prio = if bypass_cooldown {
+        LlmPriority::CriticalAlert
+    } else {
+        LlmPriority::Background
+    };
+    chat_local_text(
+        state,
+        prio,
+        session_id,
+        true,
+        system_prompt,
+        user_prompt,
+        max_tokens,
+        temperature,
+        timeout_secs,
+    )
+    .await
+}
+
 pub async fn chat_local_vision(
     state: &Arc<AppState>,
     priority: LlmPriority,

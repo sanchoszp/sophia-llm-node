@@ -1853,6 +1853,7 @@ class SophiaChatActivity : Activity() {
                     .build()
 
                 activeAudioTrack = track
+                AudioFocusHelper.requestDuck(this)
                 track.play()
                 var off = 0
                 while (off < pcm24k.size && activeAudioTrack === track) {
@@ -1868,6 +1869,7 @@ class SophiaChatActivity : Activity() {
                 if (activeAudioTrack === track) activeAudioTrack = null
             } catch (_: Exception) {
             } finally {
+                AudioFocusHelper.abandon(this)
                 handler.post {
                     if (!isSending && !isRecording.get()) {
                         tvSubtitle.text = baseStatusSubtitle

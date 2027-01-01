@@ -177,74 +177,27 @@ fn detect_context_hint(win_title: &str) -> &'static str {
 
 /// Calls free local AI Edge Gallery v5 Vision (:8770/v1/chat/completions) on OnePlus Ace 2 Pro.
 async fn call_gallery_e4b_vision(
-    client: &reqwest::Client,
-    cfg: &crate::config::AppConfig,
+    state: &Arc<AppState>,
+    priority: crate::llm_router::LlmPriority,
     instruction: &str,
     jpg_b64: &str,
 ) -> Result<String, String> {
-    let raw_url = cfg.gallery_llm_url.trim().trim_end_matches('/');
-    if raw_url.is_empty() {
-        return Err("gallery_llm_url empty".to_string());
-    }
-    let url = format!("{}/v1/chat/completions", raw_url);
-    let model = if cfg.gallery_llm_model.trim().is_empty() {
-        "default"
-    } else {
-        cfg.gallery_llm_model.trim()
-    };
-
-    let mut body = json!({
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": "Ты — София, 18-летняя девушка-компаньон (о себе СТРОГО женский род). Твой пользователь — парень Саша (обращайся к нему на «ты» СТРОГО в мужском роде). Отвечай по-русски ОДНОЙ короткой живой фразой (8-18 слов) без канцеляризмов и без рассуждений вслух."
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": { "url": format!("data:image/jpeg;base64,{}", jpg_b64) }
-                    },
-                    {
-                        "type": "text",
-                        "text": instruction
-                    }
-                ]
-            }
-        ],
-        "session_id": "bg_worker",
-        "ephemeral": true,
-        "reset_session": true,
-        "enable_thinking": false,
-        "thinking_budget": 0,
-        "temperature": 0.8,
-        "max_tokens": 96
-    });
-    cfg.apply_gallery_params(&mut body, true);
-
-    let resp = crate::config::apply_bearer_auth(
-        client.post(&url),
-        &cfg.gallery_llm_api_key,
+    let full_prompt = format!(
+        "Ты — София, 18-летняя девушка-компаньон (о себе СТРОГО женский род). Обращайся к Саше на «ты» в мужском роде. Отвечай по-русски ОДНОЙ короткой живой фразой (8-18 слов).\n{}",
+        instruction
+    );
+    crate::llm_router::chat_local_vision(
+        state,
+        priority,
+        "watch_vision",
+        &full_prompt,
+        jpg_b64,
+        "image/jpeg",
+        110,
+        45,
     )
-        .json(&body)
-        .timeout(std::time::Duration::from_secs(28))
-        .send()
-        .await
-        .map_err(|e| format!("Gallery E4B Vision network error: {}", e))?;
-
-    if !resp.status().is_success() {
-        let st = resp.status();
-        let txt = resp.text().await.unwrap_or_default();
-        return Err(format!("Gallery E4B Vision HTTP {}: {}", st, txt));
-    }
-
-    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let raw = v["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("");
-    Ok(strip_thought_tags(raw))
+    .await
+    .map(|s| crate::config::strip_bg_thinking_tags(&s))
 }
 
 /// Fallback to Gemini cloud Vision only if local Gallery E4B is unavailable and API key is set.
@@ -308,8 +261,8 @@ pub async fn run_watch_together_once(state: Arc<AppState>, force: bool) -> Resul
         Ok(Ok(p)) => p,
         _ => return Ok(None),
     };
-    let _wt_guard = crate::state::BackgroundLlmGuard::enter(state.clone());
-    let (reply, backend) = match call_gallery_e4b_vision(&client, &cfg, &instruction, &jpg_b64).await {
+    drop(_wt_permit);
+    let (reply, backend) = match call_gallery_e4b_vision(&state, crate::llm_router::LlmPriority::Background, &instruction, &jpg_b64).await {
         Ok(r) if !r.is_empty() => (r, "E4B Vision"),
         Err(e4b_err) => {
             warn!("Watch-Together E4B Vision unavailable ({}), trying Gemini fallback", e4b_err);
@@ -465,8 +418,7 @@ pub async fn analyze_device_camera_local_gemma(
         "Это живой кадр с твоей камеры ESP32-P4 (OV02C10) на столе у Саши. Опиши коротко, живо и естественно (1-2 фразы по-русски), что или кого ты видишь перед собой в комнате.".to_string()
     };
 
-    let client = state.http_lan.clone();
-    let reply = call_gallery_e4b_vision(&client, &cfg, &instruction, &jpg_b64).await?;
+    let reply = call_gallery_e4b_vision(&state, crate::llm_router::LlmPriority::Interactive, &instruction, &jpg_b64).await?;
     if reply.is_empty() {
         return Err("Локальная Gemma Vision вернула пустой ответ".to_string());
     }

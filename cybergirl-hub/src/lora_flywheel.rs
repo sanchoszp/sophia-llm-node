@@ -393,28 +393,20 @@ pub async fn run_regression_eval(state: Arc<AppState>, limit: usize) -> Value {
             .iter()
             .map(|t| json!({ "role": t.role, "content": t.content }))
             .collect();
-        let mut req = state
-            .http_lan
-            .post(&endpoint)
-            .timeout(std::time::Duration::from_secs(45))
-            .json(&json!({
-                "model": model,
-                "messages": msgs,
-                "temperature": 0.2,
-                "max_tokens": 256,
-                "stream": false
-            }));
-        if !cfg.gallery_llm_api_key.trim().is_empty() {
-            req = req.bearer_auth(cfg.gallery_llm_api_key.trim());
-        }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                let body: Value = resp.json().await.unwrap_or(Value::Null);
-                let reply = body["choices"][0]["message"]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+        let _ = (&endpoint, &model, &cfg);
+        match crate::llm_router::chat_local_messages(
+            &state,
+            crate::llm_router::LlmPriority::CriticalAlert,
+            "lora_eval",
+            true,
+            Value::Array(msgs),
+            256,
+            0.2,
+            45,
+        )
+        .await
+        {
+            Ok(reply) => {
                 let chosen_sim = token_overlap_score(&c.chosen, &reply);
                 let rejected_sim = if c.rejected.is_empty() {
                     0.0
@@ -431,14 +423,6 @@ pub async fn run_regression_eval(state: Arc<AppState>, limit: usize) -> Value {
                     "chosen_score": (chosen_sim * 100.0).round() / 100.0,
                     "rejected_score": (rejected_sim * 100.0).round() / 100.0,
                     "reply_preview": reply.chars().take(160).collect::<String>(),
-                }));
-            }
-            Ok(resp) => {
-                warn!("[LoRA Eval] HTTP {} for case {}", resp.status(), c.id);
-                results.push(json!({
-                    "id": c.id,
-                    "pass": false,
-                    "error": format!("HTTP {}", resp.status())
                 }));
             }
             Err(e) => {

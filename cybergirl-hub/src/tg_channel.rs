@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use serde_json::{json, Value};
 use tracing::{info, warn};
 use futures_util::{SinkExt, StreamExt};
@@ -9,6 +9,124 @@ use crate::state::AppState;
 
 const MAX_CACHE_PER_CHANNEL: usize = 250;
 const MAX_REPLY_CHAIN_DEPTH: usize = 8;
+
+/// Active threat state persisted across posts in RAM (25 min TTL, cleared on all-clear)
+/// so short non-reply updates never lose the weapon type and duplicate critical alerts don't spam voice.
+#[derive(Default)]
+struct ActiveThreatState {
+    threat_type: Option<(&'static str, &'static str)>,
+    zone: String,
+    updated_at: i64,
+    last_critical_key: String,
+    last_critical_at: i64,
+}
+
+static ACTIVE_THREAT: OnceLock<std::sync::Mutex<ActiveThreatState>> = OnceLock::new();
+
+fn active_threat_lock() -> &'static std::sync::Mutex<ActiveThreatState> {
+    ACTIVE_THREAT.get_or_init(|| std::sync::Mutex::new(ActiveThreatState::default()))
+}
+
+fn get_active_threat_type() -> Option<(&'static str, &'static str)> {
+    let now = chrono::Utc::now().timestamp();
+    let g = active_threat_lock().lock().ok()?;
+    if g.updated_at > 0 && now.saturating_sub(g.updated_at) <= 25 * 60 {
+        g.threat_type
+    } else {
+        None
+    }
+}
+
+fn update_active_threat_state(sev: &str, threat_type: Option<(&'static str, &'static str)>, zone: &str) {
+    let now = chrono::Utc::now().timestamp();
+    if let Ok(mut g) = active_threat_lock().lock() {
+        if sev == "clear" {
+            g.threat_type = None;
+            g.zone.clear();
+            g.updated_at = 0;
+            g.last_critical_key.clear();
+            g.last_critical_at = 0;
+        } else {
+            if let Some(t) = threat_type {
+                g.threat_type = Some(t);
+            }
+            if !zone.is_empty() {
+                g.zone = zone.to_string();
+            }
+            g.updated_at = now;
+        }
+    }
+}
+
+fn should_suppress_duplicate_critical_voice(zone: &str, threat_kind: &str) -> bool {
+    let now = chrono::Utc::now().timestamp();
+    let key = format!("{}|{}", zone.trim().to_lowercase(), threat_kind.trim().to_lowercase());
+    if let Ok(mut g) = active_threat_lock().lock() {
+        if g.last_critical_key == key && g.last_critical_at > 0 && now.saturating_sub(g.last_critical_at) < 75 {
+            return true;
+        }
+        g.last_critical_key = key;
+        g.last_critical_at = now;
+    }
+    false
+}
+
+/// Hot-reloaded external toponym dictionary (`/sdcard/SophiaHub/toponyms_ru.json`)
+/// so the user can add local villages/districts without rebuilding the APK.
+struct ExternalToponymsCache {
+    mtime: Option<std::time::SystemTime>,
+    pairs: Vec<(String, String)>,
+}
+
+static EXTERNAL_TOPONYMS: OnceLock<std::sync::Mutex<ExternalToponymsCache>> = OnceLock::new();
+
+fn load_external_toponyms() -> Vec<(String, String)> {
+    let cache = EXTERNAL_TOPONYMS.get_or_init(|| {
+        std::sync::Mutex::new(ExternalToponymsCache {
+            mtime: None,
+            pairs: Vec::new(),
+        })
+    });
+    let path = crate::config::data_dir().join("toponyms_ru.json");
+    if !path.exists() {
+        let default_json = serde_json::json!({
+            "_comment": "Пользовательский словарь замен (украинский/сленг -> чистый русский для озвучки). Применяется автоматически без перезапуска.",
+            "Першотравневого": "посёлка Первомайский",
+            "Першотравневому": "посёлку Первомайский",
+            "Першотравневе": "посёлок Первомайский",
+            "Второмайського": "посёлка Второмайский",
+            "Второмайському": "посёлку Второмайский",
+            "Второмайський": "посёлок Второмайский",
+            "Мирного": "посёлка Мирный",
+            "Мирному": "посёлку Мирный",
+            "Мирне": "посёлок Мирный"
+        });
+        if let Ok(s) = serde_json::to_string_pretty(&default_json) {
+            let _ = std::fs::write(&path, s);
+        }
+    }
+    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    if let Ok(mut g) = cache.lock() {
+        if g.mtime == mtime && !g.pairs.is_empty() {
+            return g.pairs.clone();
+        }
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(map) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) {
+                let mut pairs: Vec<(String, String)> = map
+                    .into_iter()
+                    .filter(|(k, _)| !k.starts_with('_') && !k.trim().is_empty())
+                    .filter_map(|(k, v)| v.as_str().map(|vs| (k, vs.to_string())))
+                    .collect();
+                pairs.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
+                g.mtime = mtime;
+                g.pairs = pairs.clone();
+                return pairs;
+            }
+        }
+        return g.pairs.clone();
+    }
+    Vec::new()
+}
 
 #[derive(Debug, Clone)]
 pub struct ChannelPost {
@@ -626,6 +744,9 @@ pub fn resolve_post_thread(post: &ChannelPost, cache: &HashMap<u64, ChannelPost>
                 threat_type = detect_explicit_threat_type(&sanitize_channel_text(q));
             }
         }
+    }
+    if threat_type.is_none() && !is_all_clear_boundary(&cur_sanitized) && looks_like_implicit_followup(&cur_sanitized) {
+        threat_type = get_active_threat_type();
     }
 
     // 2. Determine count walking newest -> oldest -> oldest.reply_quote
@@ -1479,6 +1600,11 @@ async fn classify_threat_post(
 /// pronounce threat alerts naturally without stumbling on Ukrainian characters or acronyms.
 pub fn normalize_threat_text_ru_tts(input: &str) -> String {
     let mut s = input.to_string();
+    for (src, dst) in load_external_toponyms() {
+        if s.contains(&src) {
+            s = s.replace(&src, &dst);
+        }
+    }
     const PAIRS: &[(&str, &str)] = &[
         ("Запорізької області", "Запорожской области"),
         ("Запорізькій області", "Запорожской области"),
@@ -1665,6 +1791,9 @@ pub fn normalize_threat_text_ru_tts(input: &str) -> String {
 
 async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &ClassifiedThreat) {
     let sev = threat.severity.as_str();
+    let detected_for_tracker = detect_explicit_threat_type(&threat.threat_label)
+        .or_else(|| detect_explicit_threat_type(&threat.summary));
+    update_active_threat_state(sev, detected_for_tracker, &threat.zone);
     match sev {
         "clear" => {
             info!("Sky-Watch CLEAR (@{} | {}): {}", channel, threat.zone, threat.summary);
@@ -1749,6 +1878,10 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 )
                 .await;
 
+            if should_suppress_duplicate_critical_voice(&threat.zone, &threat.threat_kind) {
+                info!("Sky-Watch: suppressed duplicate critical voice within 75s ({} / {})", threat.zone, threat.threat_kind);
+                return;
+            }
             let ru_zone = normalize_threat_text_ru_tts(&threat.zone);
             let ru_summary = normalize_threat_text_ru_tts(&threat.summary);
             let ru_label = normalize_threat_text_ru_tts(&threat.threat_label);
