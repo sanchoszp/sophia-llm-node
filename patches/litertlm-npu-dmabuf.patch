@@ -1,0 +1,170 @@
+diff --git a/runtime/executor/llm_litert_npu_compiled_model_executor.cc b/runtime/executor/llm_litert_npu_compiled_model_executor.cc
+index 20be0e7..623c215 100644
+--- a/runtime/executor/llm_litert_npu_compiled_model_executor.cc
++++ b/runtime/executor/llm_litert_npu_compiled_model_executor.cc
+@@ -366,7 +366,8 @@ LlmLiteRtNpuCompiledModelExecutor::AllocateTextDecoderBuffers(
+         absl::StartsWith(output_name, kv_cache_slice_v_root_name) ||
+         absl::StartsWith(output_name, kv_cache_slice_c_root_name)) {
+       LITERT_ASSIGN_OR_RETURN(auto slice_buf,
+-                              text_decoder_compiled_model.CreateOutputBuffer(
++                              CreateCpuReadableOutputBuffer(
++                                  env, text_decoder_compiled_model,
+                                   decode_signature, output_name));
+       decode_output_kv_cache_slice_buffers.insert_or_assign(
+           output_name, std::move(slice_buf));
+@@ -389,7 +390,8 @@ LlmLiteRtNpuCompiledModelExecutor::AllocateTextDecoderBuffers(
+           absl::StartsWith(output_name, kv_cache_slice_v_root_name) ||
+           absl::StartsWith(output_name, kv_cache_slice_c_root_name)) {
+         LITERT_ASSIGN_OR_RETURN(auto slice_buf,
+-                                text_decoder_compiled_model.CreateOutputBuffer(
++                                CreateCpuReadableOutputBuffer(
++                                    env, text_decoder_compiled_model,
+                                     verify_signature, output_name));
+         verify_output_kv_cache_slice_buffers.insert_or_assign(
+             output_name, std::move(slice_buf));
+@@ -543,15 +545,16 @@ LlmLiteRtNpuCompiledModelExecutor::CreateTextDecoderInferenceContext(
+       if (name == TextDecoderSignatures::kDecodeLogitsOutput) {
+         LITERT_ASSIGN_OR_RETURN(
+             auto out_buf,
+-            text_decoder_compiled_model.CreateOutputBuffer(
+-                decode_signature, TextDecoderSignatures::kDecodeLogitsOutput));
++            CreateCpuReadableOutputBuffer(
++                env, text_decoder_compiled_model, decode_signature,
++                TextDecoderSignatures::kDecodeLogitsOutput));
+         decode_output_buffers.insert_or_assign(
+             TextDecoderSignatures::kDecodeLogitsOutput, std::move(out_buf));
+       } else if (name == TextDecoderSignatures::kLastLayerActivationsOutput) {
+         LITERT_ASSIGN_OR_RETURN(
+             auto out_buf,
+-            text_decoder_compiled_model.CreateOutputBuffer(
+-                decode_signature,
++            CreateCpuReadableOutputBuffer(
++                env, text_decoder_compiled_model, decode_signature,
+                 TextDecoderSignatures::kLastLayerActivationsOutput));
+         decode_output_buffers.insert_or_assign(
+             TextDecoderSignatures::kLastLayerActivationsOutput,
+@@ -595,15 +598,16 @@ LlmLiteRtNpuCompiledModelExecutor::CreateTextDecoderInferenceContext(
+       if (name == TextDecoderSignatures::kDecodeLogitsOutput) {
+         LITERT_ASSIGN_OR_RETURN(
+             auto out_buf,
+-            text_decoder_compiled_model.CreateOutputBuffer(
+-                verify_signature, TextDecoderSignatures::kDecodeLogitsOutput));
++            CreateCpuReadableOutputBuffer(
++                env, text_decoder_compiled_model, verify_signature,
++                TextDecoderSignatures::kDecodeLogitsOutput));
+         verify_output_buffers.insert_or_assign(
+             TextDecoderSignatures::kDecodeLogitsOutput, std::move(out_buf));
+       } else if (name == TextDecoderSignatures::kLastLayerActivationsOutput) {
+         LITERT_ASSIGN_OR_RETURN(
+             auto out_buf,
+-            text_decoder_compiled_model.CreateOutputBuffer(
+-                verify_signature,
++            CreateCpuReadableOutputBuffer(
++                env, text_decoder_compiled_model, verify_signature,
+                 TextDecoderSignatures::kLastLayerActivationsOutput));
+         verify_output_buffers.insert_or_assign(
+             TextDecoderSignatures::kLastLayerActivationsOutput,
+diff --git a/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.cc b/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.cc
+index ccea295..2530767 100644
+--- a/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.cc
++++ b/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.cc
+@@ -729,7 +729,7 @@ absl::StatusOr<DrafterContext> DrafterContext::Create(
+       auto mtp_compiled_model,
+       CompiledModelWrapper::Create(env, mtp_drafter_model.Get(),
+                                    litert::HwAccelerators::kCpu));
+-  return CreateWithCompiledModel(std::move(mtp_compiled_model),
++  return CreateWithCompiledModel(env, std::move(mtp_compiled_model),
+                                  mtp_drafter_model, context_groups);
+ }
+ 
+@@ -744,12 +744,12 @@ absl::StatusOr<DrafterContext> DrafterContext::Create(
+   LITERT_ASSIGN_OR_RETURN(
+       auto mtp_compiled_model,
+       CompiledModelWrapper::Create(env, mtp_drafter_model.Get(), options));
+-  return CreateWithCompiledModel(std::move(mtp_compiled_model),
++  return CreateWithCompiledModel(env, std::move(mtp_compiled_model),
+                                  mtp_drafter_model, context_groups);
+ }
+ 
+ absl::StatusOr<DrafterContext> DrafterContext::CreateWithCompiledModel(
+-    ::litert::CompiledModel mtp_compiled_model,
++    ::litert::Environment& env, ::litert::CompiledModel mtp_compiled_model,
+     const litert::Model& mtp_drafter_model,
+     absl::Span<const NpuContextGroup> context_groups) {
+   // Input buffers are shared between context groups whenever the input has
+@@ -832,8 +832,11 @@ absl::StatusOr<DrafterContext> DrafterContext::CreateWithCompiledModel(
+       auto output_names,
+       mtp_compiled_model.GetSignatureOutputNames(first_signature));
+   for (absl::string_view output_name : output_names) {
+-    LITERT_ASSIGN_OR_RETURN(auto out_buf, mtp_compiled_model.CreateOutputBuffer(
+-                                              first_signature, output_name));
++    // The drafter's outputs (logits, activations) are read on the CPU after
++    // every drafter step.
++    LITERT_ASSIGN_OR_RETURN(
++        auto out_buf, CreateCpuReadableOutputBuffer(env, mtp_compiled_model,
++                                                     first_signature, output_name));
+     mtp_output_buffers.insert_or_assign(output_name, std::move(out_buf));
+   }
+ 
+diff --git a/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.h b/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.h
+index 57f9fcc..966c61d 100644
+--- a/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.h
++++ b/runtime/executor/npu/llm_litert_npu_compiled_model_executor_utils.h
+@@ -391,6 +391,48 @@ int FindMaxIndexSse2Int16(const int16_t* data, int size);
+ int FindMaxIndexSse2Int8(const int8_t* data, int size);
+ #endif
+ 
++// Creates an output buffer that the CPU reads after every inference (logits,
++// last-layer activations, KV cache slices, drafter outputs).
++//
++// On Google Tensor the default output buffer type maps to uncached device
++// memory, so every CPU read of e.g. the 262k-entry logits row costs several
++// milliseconds. When the model reports kDmaBuf as a supported output type, a
++// managed (CPU-cached) DMA-BUF of the required size is created instead. Falls
++// back to the default buffer if DMA-BUF is not supported or allocation fails,
++// so behavior on other accelerators is unchanged.
++inline ::litert::Expected<::litert::TensorBuffer> CreateCpuReadableOutputBuffer(
++    ::litert::Environment& env, ::litert::CompiledModel& model,
++    absl::string_view signature, absl::string_view output_name) {
++  LITERT_ASSIGN_OR_RETURN(auto buffer,
++                          model.CreateOutputBuffer(signature, output_name));
++  auto requirements = model.GetOutputBufferRequirements(signature, output_name);
++  if (!requirements) return buffer;
++  auto supported = requirements->SupportedTypes();
++  if (!supported ||
++      std::find(supported->begin(), supported->end(),
++                ::litert::TensorBufferType::kDmaBuf) == supported->end()) {
++    ABSL_LOG_FIRST_N(INFO, 6)
++        << "[NPU-DMA-BUF] " << output_name
++        << ": kDmaBuf not listed in supported output types, using default buffer";
++    return buffer;
++  }
++  LITERT_ASSIGN_OR_RETURN(auto tensor_type, buffer.TensorType());
++  LITERT_ASSIGN_OR_RETURN(size_t size, requirements->BufferSize());
++  auto cached = ::litert::TensorBuffer::CreateManaged(
++      env, ::litert::TensorBufferType::kDmaBuf, tensor_type, size);
++  if (!cached) {
++    ABSL_LOG_FIRST_N(INFO, 6)
++        << "[NPU-DMA-BUF] " << output_name
++        << ": kDmaBuf CreateManaged failed (size=" << size
++        << "), falling back to default buffer";
++    return buffer;
++  }
++  ABSL_LOG_FIRST_N(INFO, 6)
++      << "[NPU-DMA-BUF] " << output_name
++      << ": allocated CPU-cached kDmaBuf (size=" << size << ")";
++  return std::move(*cached);
++}
++
+ // Generic function to find the index of the maximum value in a TensorBuffer.
+ // Uses NEON optimizations if available.
+ template <typename T>
+@@ -629,7 +671,7 @@ struct DrafterContext {
+ 
+  private:
+   static absl::StatusOr<DrafterContext> CreateWithCompiledModel(
+-      ::litert::CompiledModel mtp_compiled_model,
++      ::litert::Environment& env, ::litert::CompiledModel mtp_compiled_model,
+       const litert::Model& mtp_drafter_model,
+       absl::Span<const NpuContextGroup> context_groups);
+ };
