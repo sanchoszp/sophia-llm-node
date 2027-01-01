@@ -544,8 +544,18 @@ impl AppConfig {
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
-                return cfg;
+            match serde_json::from_str::<AppConfig>(&text) {
+                Ok(cfg) => return cfg,
+                Err(e) => {
+                    let ts = chrono::Utc::now().timestamp();
+                    let bak = path.with_file_name(format!("config.json.corrupt.{}.bak", ts));
+                    let _ = std::fs::write(&bak, &text);
+                    tracing::error!(
+                        "Failed to parse config.json ({}); backed up corrupt file to {:?} before restoring defaults",
+                        e,
+                        bak
+                    );
+                }
             }
         }
         let cfg = AppConfig::default();

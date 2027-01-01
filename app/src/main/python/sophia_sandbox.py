@@ -1,6 +1,9 @@
 import io
 import json
 import os
+import sys
+import threading
+import time
 import traceback
 import urllib.request
 import urllib.error
@@ -175,31 +178,48 @@ def resolve_youtube_audio(query: str) -> str:
         return json.dumps({"ok": False, "error": f"yt-dlp error: {e}"})
 
 
-def exec_sandbox(code: str, sandbox_dir: str) -> str:
-    """Execute Python code inside Sophia's dedicated sandbox directory and capture stdout/stderr."""
+_SANDBOX_LOCK = threading.Lock()
+
+
+def exec_sandbox(code: str, sandbox_dir: str, timeout_sec: float = 15.0) -> str:
+    """Execute Python code inside Sophia's dedicated sandbox directory with a hard wall-clock deadline."""
     os.makedirs(sandbox_dir, exist_ok=True)
-    prev_cwd = os.getcwd()
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
     ok = True
     err_msg = ""
 
-    try:
-        os.chdir(sandbox_dir)
-        env = {
-            "__name__": "__main__",
-            "SANDBOX_DIR": sandbox_dir,
-        }
-        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-            exec(compile(code, "<sophia_sandbox>", "exec"), env, env)
-    except Exception:
-        ok = False
-        err_msg = traceback.format_exc()
-    finally:
+    deadline = time.monotonic() + max(1.0, float(timeout_sec))
+
+    def _trace_deadline(frame, event, arg):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"Sandbox execution timed out after {timeout_sec:.0f}s")
+        return _trace_deadline
+
+    with _SANDBOX_LOCK:
+        prev_cwd = os.getcwd()
+        prev_trace = sys.gettrace()
         try:
-            os.chdir(prev_cwd)
+            os.chdir(sandbox_dir)
+            env = {
+                "__name__": "__main__",
+                "SANDBOX_DIR": sandbox_dir,
+            }
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                sys.settrace(_trace_deadline)
+                try:
+                    exec(compile(code, "<sophia_sandbox>", "exec"), env, env)
+                finally:
+                    sys.settrace(prev_trace)
         except Exception:
-            pass
+            ok = False
+            err_msg = traceback.format_exc()
+        finally:
+            sys.settrace(prev_trace)
+            try:
+                os.chdir(prev_cwd)
+            except Exception:
+                pass
 
     try:
         files = sorted(

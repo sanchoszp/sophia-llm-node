@@ -46,7 +46,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -79,13 +79,13 @@ class LanApiServer(
   private var serverSocket: ServerSocket? = null
   private val running = AtomicBoolean(false)
 
-  // Dynamic worker pool so idle HTTP Keep-Alive sockets never starve /health, /cancel, or /audio/*
+  // Dynamic worker pool (SynchronousQueue) so idle HTTP Keep-Alive sockets never starve /health, /cancel, or /audio/*
   private val workers = ThreadPoolExecutor(
     4,
-    32,
+    48,
     60L,
     TimeUnit.SECONDS,
-    ArrayBlockingQueue(64),
+    SynchronousQueue(),
     { r -> Thread(r, "gallery-api-worker").apply { isDaemon = true } },
     ThreadPoolExecutor.CallerRunsPolicy(),
   )
@@ -242,27 +242,44 @@ class LanApiServer(
     return "http://$ip:$port"
   }
 
-  private fun discoverModels(): List<File> {
-    val roots = listOfNotNull(
-      File("/sdcard/SophiaModels"),
-      File("/sdcard/Download"),
-      ctx.getExternalFilesDir(null),
-      ctx.filesDir,
-    )
-    val found = ArrayList<File>()
-    for (root in roots) {
-      if (!root.exists()) continue
-      root.walkTopDown()
-        .maxDepth(6)
-        .filter { f ->
-          f.isFile &&
-            f.length() > 10_000_000L &&
-            (f.name.endsWith(".litertlm", ignoreCase = true) ||
-              f.name.endsWith(".task", ignoreCase = true))
-        }
-        .forEach { found.add(it) }
+  private val modelsCacheLock = Any()
+  @Volatile private var cachedModelsList: List<File> = emptyList()
+  @Volatile private var cachedModelsAtMs: Long = 0L
+
+  private fun discoverModels(forceRefresh: Boolean = false): List<File> {
+    val now = System.currentTimeMillis()
+    if (!forceRefresh && cachedModelsList.isNotEmpty() && (now - cachedModelsAtMs) < 20_000L) {
+      return cachedModelsList
     }
-    return found.distinctBy { it.absolutePath }.sortedBy { it.name.lowercase(Locale.US) }
+    synchronized(modelsCacheLock) {
+      val now2 = System.currentTimeMillis()
+      if (!forceRefresh && cachedModelsList.isNotEmpty() && (now2 - cachedModelsAtMs) < 20_000L) {
+        return cachedModelsList
+      }
+      val roots = listOfNotNull(
+        File("/sdcard/SophiaModels"),
+        File("/sdcard/Download"),
+        ctx.getExternalFilesDir(null),
+        ctx.filesDir,
+      )
+      val found = ArrayList<File>()
+      for (root in roots) {
+        if (!root.exists()) continue
+        root.walkTopDown()
+          .maxDepth(6)
+          .filter { f ->
+            f.isFile &&
+              f.length() > 10_000_000L &&
+              (f.name.endsWith(".litertlm", ignoreCase = true) ||
+                f.name.endsWith(".task", ignoreCase = true))
+          }
+          .forEach { found.add(it) }
+      }
+      val sorted = found.distinctBy { it.absolutePath }.sortedBy { it.name.lowercase(Locale.US) }
+      cachedModelsList = sorted
+      cachedModelsAtMs = System.currentTimeMillis()
+      return sorted
+    }
   }
 
   private fun isNpuModelFile(f: File): Boolean {

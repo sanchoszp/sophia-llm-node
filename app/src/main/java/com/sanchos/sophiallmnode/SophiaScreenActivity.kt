@@ -1066,6 +1066,7 @@ class SophiaScreenActivity : Activity(), SensorEventListener {
                                     val c = (URL("http://127.0.0.1:8770/v1/audio/music/pause").openConnection() as HttpURLConnection).apply {
                                         requestMethod = "POST"
                                         connectTimeout = 800
+                                        readTimeout = 1500
                                     }
                                     c.responseCode
                                     c.disconnect()
