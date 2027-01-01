@@ -159,16 +159,48 @@ pub struct ClassifiedThreat {
 }
 
 fn decode_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#039;", "'")
-        .replace("&nbsp;", " ")
+    let pre = s
         .replace("<br/>", "\n")
         .replace("<br>", "\n")
         .replace("<br />", "\n")
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&laquo;", "«")
+        .replace("&raquo;", "»")
+        .replace("&hellip;", "…")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    // Decode generic numeric HTML entities: &#33; (!), &#39; ('), &#x21;, etc.
+    let bytes = pre.as_bytes();
+    let mut out = String::with_capacity(pre.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' && i + 3 < bytes.len() && bytes[i + 1] == b'#' {
+            if let Some(rel_semi) = bytes[i + 2..].iter().position(|&b| b == b';') {
+                if rel_semi > 0 && rel_semi <= 8 {
+                    let body = &pre[i + 2..i + 2 + rel_semi];
+                    let cp_opt = if let Some(hex) = body.strip_prefix('x').or_else(|| body.strip_prefix('X')) {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        body.parse::<u32>().ok()
+                    };
+                    if let Some(ch) = cp_opt.and_then(char::from_u32) {
+                        out.push(ch);
+                        i += 2 + rel_semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = pre[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn strip_html(raw: &str) -> String {
@@ -587,6 +619,9 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         || low.contains("су-57")
         || low.contains("активність авіац")
         || low.contains("активность авиац")
+        || has_word_token(&low, "сучк", &["а", "и", "у", "ою", "ой"])
+        || has_word_token(&low, "сушк", &["а", "и", "у", "ой"])
+        || has_word_token(&low, "борт", &["и", "ы", "ів", "ов", "у"])
     {
         return Some(("aviation", "Тактическая авиация"));
     }
@@ -1382,7 +1417,7 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
 
     // Compact static prefix (~105 tokens) — translation is already done deterministically in Rust.
     let static_prefix = format!(
-        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"кратко\",\"summary\":\"1 фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. ОБЯЗАТЕЛЬНО назови ВСЕ указанные цели и районы, ничего не пропускай и НЕ меняй тип.",
+        "Фильтр ПВО ({}).\nТОЛЬКО JSON: {{\"notify\":true/false,\"severity\":\"critical\"|\"warning\"|\"clear\",\"zone\":\"ТОЛЬКО город или район\",\"summary\":\"1 короткая фраза по-русски для голоса\"}}.\ncritical=г.Запорожье/районы/КАБ/баллистика на город; warning=область/транзит/разведчик; clear=отбой/чисто/минус; notify=false=реклама/другие области. В zone пиши ТОЛЬКО географию (НЕ пиши КАБ/БПЛА/ракета в zone и не пиши «направлена на КАБ»). ОБЯЗАТЕЛЬНО переведи сленг на чистый русский без слов «Оченята»/«Сучка».",
         truncate_chars(&normalize_threat_text_ru_tts(region), 70)
     );
     if ctx_compact.is_empty() {
@@ -1432,7 +1467,7 @@ pub fn enforce_summary_weapon_lock(
                 }
                 Some(_) => {
                     // LLM substituted a conflicting weapon type — override cleanly using the verified post text
-                    let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&thread.current_body), 140);
+                    let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)), 160);
                     let safe_summary = if detect_explicit_threat_type(&fallback_body).is_some() {
                         format!("{}: {}", expected_label, fallback_body)
                     } else {
@@ -1448,7 +1483,7 @@ pub fn enforce_summary_weapon_lock(
             }
             if detect_explicit_threat_type(trimmed).is_some() {
                 // LLM invented a specific weapon type that was never in the channel thread
-                let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&thread.current_body), 140);
+                let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)), 160);
                 (
                     format!("Воздушная цель: {}", fallback_body),
                     "air_target",
@@ -1580,7 +1615,14 @@ async fn classify_threat_post(
             } else {
                 rule_sev.to_string()
             };
-            let final_zone = if !llm_zone.is_empty() && final_sev == llm_sev {
+            let llm_zone_low = llm_zone.to_lowercase();
+            let zone_has_weapon = [
+                "каб", "фаб", "уаб", "бпла", "шахед", "дрон", "ракет", "фпв", "fpv",
+                "рсзв", "рсзо", "молния", "су-34", "сучк", "авиабомб", "баллист",
+            ]
+            .iter()
+            .any(|w| llm_zone_low.contains(w));
+            let final_zone = if !llm_zone.is_empty() && !zone_has_weapon && final_sev == llm_sev {
                 llm_zone
             } else {
                 rule_zone.to_string()
@@ -1589,6 +1631,10 @@ async fn classify_threat_post(
             let (summary, threat_kind, threat_label) =
                 enforce_summary_weapon_lock(&summary_raw, &final_sev, thread);
 
+            let summary = normalize_threat_text_ru_tts(&decode_entities(&summary))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             return Some(ClassifiedThreat {
                 severity: final_sev,
                 zone: final_zone,
@@ -1849,6 +1895,31 @@ pub fn normalize_threat_text_ru_tts(input: &str) -> String {
         ("Мирному", "посёлку Мирный"),
         ("Мирнім", "посёлке Мирный"),
         ("Мирне", "посёлок Мирный"),
+        ("Оченята,", ""),
+        ("оченята,", ""),
+        ("Оченята!", ""),
+        ("оченята!", ""),
+        ("Оченята", ""),
+        ("оченята", ""),
+        ("ще одна СУчка", "ещё один Су-34"),
+        ("ще одна сучка", "ещё один Су-34"),
+        ("Ще одна Сучка", "Ещё один Су-34"),
+        ("Ще одна сучка", "Ещё один Су-34"),
+        ("СУчка", "Су-34"),
+        ("Сучка", "Су-34"),
+        ("сучка", "Су-34"),
+        ("сучки", "Су-34"),
+        ("з Ростовщини", "из Ростовской области"),
+        ("з Донеччини", "из Донецкой области"),
+        ("з Херсонщини", "из Херсонской области"),
+        ("з Харківщини", "из Харьковской области"),
+        ("пре на", "движется на"),
+        ("рушить на пускові під", "идёт на пусковые рубежи под"),
+        ("рушить на пускові", "идёт на пусковые рубежи"),
+        ("максимальна увага по КАБ", "максимальная угроза авиабомб"),
+        ("та район", "и район"),
+        ("ще один", "ещё один"),
+        ("ще одна", "ещё одна"),
         ("у напрямку", "в направлении"),
         ("в напрямку", "в направлении"),
         ("напрямок", "направление"),

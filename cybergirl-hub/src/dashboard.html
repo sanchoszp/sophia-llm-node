@@ -1585,7 +1585,8 @@ async function pollStatus() {
     if (sb && s.latest_threat && s.latest_threat.id > 0) {
       const sev = s.latest_threat.severity || 'critical';
       const z = s.latest_threat.zone || '';
-      const sum = (s.latest_threat.summary || '').slice(0, 110);
+      const rawSum = String(s.latest_threat.summary || '').trim();
+      const sum = rawSum.length <= 240 ? rawSum : (rawSum.slice(0, 240).replace(/\s+\S*$/, '') + '…');
       if (sev === 'clear') {
         sb.style.color = '#64f5a8';
         sb.style.background = 'rgba(40,180,100,0.14)';
