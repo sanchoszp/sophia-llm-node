@@ -2404,14 +2404,81 @@ async fn api_local_chat_media(Path(name): Path<String>) -> impl IntoResponse {
     }
 }
 
-async fn api_local_chat_voice(body: Bytes) -> Json<Value> {
+async fn api_local_chat_voice(State(state): State<Arc<AppState>>, body: Bytes) -> Json<Value> {
     if body.len() < 1600 {
         return Json(json!({ "ok": false, "error": "Запись слишком короткая" }));
     }
     let raw = body.to_vec();
-    match tokio::task::spawn_blocking(move || crate::gigaam_stt::transcribe_pcm16k(&raw)).await {
-        Ok(Ok(transcript)) => Json(json!({ "ok": true, "transcript": transcript.trim() })),
-        Ok(Err(e)) => Json(json!({ "ok": false, "error": e })),
+    let pcm_slice: &[u8] = if raw.len() > 44 && &raw[0..4] == b"RIFF" {
+        &raw[44..]
+    } else {
+        &raw[..]
+    };
+
+    // v2.13.2: Wire on-device VoiceGuard directly to Galaxy S25 local chat mic (raw 16kHz PCM, zero ffmpeg)
+    let mut vg_enrolled_now = false;
+    let mut vg_samples: u32 = 0;
+    let mut vg_note: Option<String> = None;
+    let cfg_now = state.config.read().await.clone();
+
+    if crate::voice_guard::take_enroll_armed() {
+        match crate::voice_guard::enroll_pcm16k(pcm_slice) {
+            Ok(vp) => {
+                vg_enrolled_now = true;
+                vg_samples = vp.samples_count;
+                info!(
+                    "[LocalChat Voice] 🛡 VoiceGuard: enrolled owner voiceprint from phone mic (samples={})",
+                    vp.samples_count
+                );
+                state
+                    .push_log(
+                        "system",
+                        format!(
+                            "🛡 VoiceGuard: голос владельца записан с микрофона телефона (сэмплов: {})",
+                            vp.samples_count
+                        ),
+                    )
+                    .await;
+            }
+            Err(e) => {
+                warn!("[LocalChat Voice] VoiceGuard enroll failed: {}", e);
+                state
+                    .push_log("system", format!("🛡 VoiceGuard: ошибка записи отпечатка ({})", e))
+                    .await;
+            }
+        }
+    } else if cfg_now.speaker_guard_enabled {
+        let chk = crate::voice_guard::verify_speaker_pcm16k(pcm_slice, cfg_now.speaker_guard_threshold);
+        if chk.enrolled && !chk.is_owner {
+            info!(
+                "[LocalChat Voice] 🛡 VoiceGuard: non-owner voice on phone mic (sim={:.2})",
+                chk.similarity
+            );
+            vg_note = Some(format!("чужой голос ({:.0}%)", chk.similarity * 100.0));
+        }
+    }
+
+    let ac = crate::voice_guard::analyze_voice_acoustics_pcm16k(pcm_slice);
+    if let Some(tag) = ac.tone_tag {
+        state.memory_db.record_voice_acoustic(tag);
+    }
+
+    let raw_for_stt = pcm_slice.to_vec();
+    match tokio::task::spawn_blocking(move || crate::gigaam_stt::transcribe_pcm16k(&raw_for_stt)).await {
+        Ok(Ok(transcript)) => Json(json!({
+            "ok": true,
+            "transcript": transcript.trim(),
+            "voice_guard_enrolled": vg_enrolled_now,
+            "voice_guard_samples": vg_samples,
+            "voice_guard_note": vg_note,
+            "acoustic": ac.tone_tag,
+        })),
+        Ok(Err(e)) => Json(json!({
+            "ok": false,
+            "error": e,
+            "voice_guard_enrolled": vg_enrolled_now,
+            "voice_guard_samples": vg_samples,
+        })),
         Err(e) => Json(json!({ "ok": false, "error": format!("stt task join: {}", e) })),
     }
 }
