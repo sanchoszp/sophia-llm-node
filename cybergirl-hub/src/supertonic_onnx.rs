@@ -928,6 +928,110 @@ fn num_to_ru_words(n: u64) -> String {
 /// (e.g. "25" -> "двадцать пять"), while preserving `<tag>` expression markers.
 /// Transliterate common tech terms & alphanumeric combos (3D, Wi-Fi, Fastboot, CPU, etc.)
 /// into natural Russian pronunciation BEFORE number expansion, while preserving `<tags>`.
+/// Phonetic fallback transliterator so ZERO raw Latin/English letters ever reach
+/// Supertonic 3 Russian TTS (handles both short uppercase acronyms and normal English words).
+fn transliterate_latin_to_ru(word: &str) -> String {
+    let letters: Vec<char> = word.chars().collect();
+    let ascii_letters: Vec<char> = letters.iter().copied().filter(|c| c.is_ascii_alphabetic()).collect();
+    // Short 2-4 letter ALL-CAPS acronym without vowels (e.g. "MLRS", "SDR", "PCB") -> spell letters
+    let is_acronym = ascii_letters.len() >= 2
+        && ascii_letters.len() <= 4
+        && !ascii_letters.iter().any(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y'));
+    if is_acronym {
+        let mut parts: Vec<&str> = Vec::with_capacity(letters.len());
+        for ch in &letters {
+            let s = match ch.to_ascii_lowercase() {
+                'b' => "би",
+                'c' => "си",
+                'd' => "ди",
+                'f' => "эф",
+                'g' => "джи",
+                'h' => "эйч",
+                'j' => "джей",
+                'k' => "кей",
+                'l' => "эл",
+                'm' => "эм",
+                'n' => "эн",
+                'p' => "пи",
+                'q' => "кью",
+                'r' => "эр",
+                's' => "эс",
+                't' => "ти",
+                'v' => "ви",
+                'w' => "дабл ю",
+                'x' => "икс",
+                'y' => "вай",
+                'z' => "зет",
+                _ => continue,
+            };
+            parts.push(s);
+        }
+        if !parts.is_empty() {
+            return parts.join(" ");
+        }
+    }
+
+    let low: Vec<char> = word.to_lowercase().chars().collect();
+    let mut out = String::with_capacity(word.len() * 2);
+    let mut i = 0;
+    while i < low.len() {
+        let c = low[i];
+        let next = low.get(i + 1).copied();
+        match (c, next) {
+            ('s', Some('h')) => { out.push_str("ш"); i += 2; }
+            ('c', Some('h')) => { out.push_str("ч"); i += 2; }
+            ('z', Some('h')) => { out.push_str("ж"); i += 2; }
+            ('t', Some('h')) => { out.push_str("з"); i += 2; }
+            ('p', Some('h')) => { out.push_str("ф"); i += 2; }
+            ('c', Some('k')) => { out.push_str("к"); i += 2; }
+            ('q', Some('u')) => { out.push_str("кв"); i += 2; }
+            ('e', Some('e')) | ('e', Some('a')) => { out.push_str("и"); i += 2; }
+            ('o', Some('o')) => { out.push_str("у"); i += 2; }
+            ('y', Some('a')) => { out.push_str("я"); i += 2; }
+            ('y', Some('u')) => { out.push_str("ю"); i += 2; }
+            ('y', Some('o')) => { out.push_str("ё"); i += 2; }
+            _ => {
+                match c {
+                    'a' => out.push('а'),
+                    'b' => out.push('б'),
+                    'c' => {
+                        if matches!(next, Some('e' | 'i' | 'y')) {
+                            out.push('с');
+                        } else {
+                            out.push('к');
+                        }
+                    }
+                    'd' => out.push('д'),
+                    'e' => out.push('е'),
+                    'f' => out.push('ф'),
+                    'g' => out.push('г'),
+                    'h' => out.push('х'),
+                    'i' => out.push('и'),
+                    'j' => out.push_str("дж"),
+                    'k' => out.push('к'),
+                    'l' => out.push('л'),
+                    'm' => out.push('м'),
+                    'n' => out.push('н'),
+                    'o' => out.push('о'),
+                    'p' => out.push('п'),
+                    'q' => out.push('к'),
+                    'r' => out.push('р'),
+                    's' => out.push('с'),
+                    't' => out.push('т'),
+                    'u' => out.push('у'),
+                    'v' | 'w' => out.push('в'),
+                    'x' => out.push_str("кс"),
+                    'y' => out.push('и'),
+                    'z' => out.push('з'),
+                    other => out.push(other),
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 fn normalize_ru_tech_terms(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 32);
     let mut tok = String::new();
@@ -970,10 +1074,34 @@ fn normalize_ru_tech_terms(text: &str) -> String {
             "ram" => Some("рам"),
             "vpn" => Some("ви пи эн"),
             "fps" => Some("эф пи эс"),
+            "fpv" => Some("эф пи ви"),
+            "shahed" => Some("шахед"),
+            "uav" => Some("беспилотник"),
+            "gps" => Some("джи пи эс"),
+            "gemma" => Some("гемма"),
+            "qwen" => Some("квен"),
+            "sophia" => Some("софия"),
+            "supertonic" => Some("супертоник"),
+            "gemini" => Some("джемини"),
+            "samsung" => Some("самсунг"),
+            "galaxy" => Some("гэлэкси"),
+            "iphone" => Some("айфон"),
+            "google" => Some("гугл"),
+            "chrome" => Some("хром"),
+            "ok" => Some("окей"),
+            "okay" => Some("окей"),
+            "api" => Some("апи"),
+            "apk" => Some("а пэ ка"),
+            "adb" => Some("а дэ бэ"),
+            "ssh" => Some("эс эс эйч"),
+            "http" => Some("эйч ти ти пи"),
+            "https" => Some("эйч ти ти пи эс"),
             _ => None,
         };
         if let Some(r) = repl {
             dst.push_str(r);
+        } else if t.chars().any(|c| c.is_ascii_alphabetic()) {
+            dst.push_str(&transliterate_latin_to_ru(t));
         } else {
             dst.push_str(t);
         }
@@ -1896,7 +2024,15 @@ pub fn synthesize_pcm24k(text: &str, speaker: &str) -> Result<Vec<u8>, String> {
     let lang = detect_language(&cleaned);
     let tts_ready = if lang == "ru" {
         let with_tech = normalize_ru_tech_terms(&cleaned);
-        let with_nums = expand_ru_numbers(&with_tech);
+        let with_nums = expand_ru_numbers(&with_tech)
+            .replace('і', "и")
+            .replace('І', "И")
+            .replace('ї', "и")
+            .replace('Ї', "И")
+            .replace('є', "е")
+            .replace('Є', "Е")
+            .replace('ґ', "г")
+            .replace('Ґ', "Г");
         apply_ru_phonetics(&with_nums)
     } else {
         cleaned.clone()
