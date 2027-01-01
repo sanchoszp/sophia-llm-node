@@ -432,15 +432,19 @@ async fn download_stream_to_cache(cache_key: &str, stream_url: &str) -> Option<s
 
 
 fn extract_youtube_id(s: &str) -> Option<String> {
-    if let Some(idx) = s.find("v=") {
-        let rest = &s[idx + 2..];
+    let trimmed = s.trim();
+    if let Some(idx) = trimmed.find("v=") {
+        let rest = &trimmed[idx + 2..];
         let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
         if id.len() == 11 { return Some(id); }
     }
-    if let Some(idx) = s.find("youtu.be/") {
-        let rest = &s[idx + 9..];
+    if let Some(idx) = trimmed.find("youtu.be/") {
+        let rest = &trimmed[idx + 9..];
         let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
         if id.len() == 11 { return Some(id); }
+    }
+    if trimmed.len() == 11 && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Some(trimmed.to_string());
     }
     None
 }
@@ -486,15 +490,14 @@ async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String
         .build()
         .map_err(|e| format!("InnerTube HTTP client error: {}", e))?;
 
-    let mut queued: Vec<(String, String)> = Vec::new();
-    let video_id = if let Some(vid) = extract_youtube_id(query_or_url) {
-        vid
+    let candidates: Vec<String> = if let Some(vid) = extract_youtube_id(query_or_url) {
+        vec![vid]
     } else {
         let search_body = serde_json::json!({
             "context": {
                 "client": {
                     "clientName": "WEB",
-                    "clientVersion": "2.20250101.00.00",
+                    "clientVersion": "2.20260101.00.00",
                     "hl": "ru",
                     "gl": "UA"
                 }
@@ -503,6 +506,10 @@ async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String
         });
         let resp = client
             .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header(
+                reqwest::header::USER_AGENT,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            )
             .json(&search_body)
             .send()
             .await
@@ -529,102 +536,126 @@ async fn resolve_youtube_innertube(query_or_url: &str) -> Result<(String, String
         if found.is_empty() {
             return Err(format!("Трек '{}' не найден через YouTube InnerTube", query_or_url));
         }
-        let first = found.remove(0);
-        for id in found.into_iter().take(10) {
-            queued.push((format!("https://www.youtube.com/watch?v={}", id), id));
-        }
-        first
+        found
     };
 
-    let webpage_url = format!("https://www.youtube.com/watch?v={}", video_id);
-    let clients = [
+    let clients: [(&str, &str, serde_json::Value); 4] = [
         (
             "ANDROID_VR",
-            "1.60.19",
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; Quest 3; Build/SQ3A.220605.009.A1) gzip",
             serde_json::json!({
                 "clientName": "ANDROID_VR",
-                "clientVersion": "1.60.19",
+                "clientVersion": "1.65.10",
                 "deviceMake": "Oculus",
                 "deviceModel": "Quest 3",
                 "osName": "Android",
                 "osVersion": "12L",
                 "androidSdkVersion": 32,
-                "hl": "en"
+                "hl": "en",
+                "gl": "US"
             }),
         ),
         (
             "IOS",
-            "19.29.1",
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             serde_json::json!({
                 "clientName": "IOS",
-                "clientVersion": "19.29.1",
+                "clientVersion": "20.10.4",
                 "deviceMake": "Apple",
                 "deviceModel": "iPhone16,2",
                 "osName": "iPhone",
-                "osVersion": "17.5.1.21F90",
-                "hl": "en"
+                "osVersion": "18.3.2.22D82",
+                "hl": "en",
+                "gl": "US"
             }),
         ),
         (
             "ANDROID",
-            "19.29.37",
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
             serde_json::json!({
                 "clientName": "ANDROID",
-                "clientVersion": "19.29.37",
+                "clientVersion": "20.10.38",
                 "androidSdkVersion": 34,
-                "hl": "en"
+                "hl": "en",
+                "gl": "US"
+            }),
+        ),
+        (
+            "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            serde_json::json!({
+                "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                "clientVersion": "2.0",
+                "hl": "en",
+                "gl": "US"
             }),
         ),
     ];
 
     let mut last_err = String::from("no playable audio format");
-    for (cname, _cver, ctx) in clients {
-        let body = serde_json::json!({
-            "context": { "client": ctx },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        let Ok(resp) = client
-            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .json(&body)
-            .send()
-            .await
-        else {
-            continue;
-        };
-        let Ok(val) = resp.json::<serde_json::Value>().await else {
-            continue;
-        };
-        let title = val
-            .pointer("/videoDetails/title")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&video_id)
-            .to_string();
-        if let Some(formats) = val.pointer("/streamingData/adaptiveFormats").and_then(|v| v.as_array()) {
-            // Prefer audio/mp4 (AAC M4A, natively playable by Android MediaPlayer) then any audio/*
-            let best_m4a = formats
-                .iter()
-                .filter(|f| {
-                    f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/mp4")
-                        && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
-                })
-                .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
-            let best_any = formats
-                .iter()
-                .filter(|f| {
-                    f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/")
-                        && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
-                })
-                .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
-            if let Some(picked) = best_m4a.or(best_any) {
-                if let Some(u) = picked.get("url").and_then(|x| x.as_str()) {
-                    info!("YouTube InnerTube ({}) resolved '{}' -> audio stream", cname, title);
-                    return Ok((title, webpage_url, u.to_string(), queued));
+    // Try up to 4 search candidates so a single restricted/age-gated top result never kills playback
+    for (cand_idx, video_id) in candidates.iter().take(4).enumerate() {
+        let webpage_url = format!("https://www.youtube.com/watch?v={}", video_id);
+        for (cname, ua, ctx) in &clients {
+            let body = serde_json::json!({
+                "context": { "client": ctx },
+                "videoId": video_id,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            });
+            let Ok(resp) = client
+                .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .header(reqwest::header::USER_AGENT, *ua)
+                .json(&body)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let Ok(val) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let title = val
+                .pointer("/videoDetails/title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(video_id)
+                .to_string();
+            if let Some(formats) = val.pointer("/streamingData/adaptiveFormats").and_then(|v| v.as_array()) {
+                // Prefer audio/mp4 (AAC M4A, natively playable by Android MediaPlayer) then any audio/*
+                let best_m4a = formats
+                    .iter()
+                    .filter(|f| {
+                        f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/mp4")
+                            && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                    })
+                    .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
+                let best_any = formats
+                    .iter()
+                    .filter(|f| {
+                        f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("").starts_with("audio/")
+                            && f.get("url").and_then(|u| u.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                    })
+                    .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0));
+                if let Some(picked) = best_m4a.or(best_any) {
+                    if let Some(u) = picked.get("url").and_then(|x| x.as_str()) {
+                        info!("YouTube InnerTube ({}) resolved '{}' -> audio stream", cname, title);
+                        let mut queued: Vec<(String, String)> = Vec::new();
+                        for next_id in candidates.iter().skip(cand_idx + 1).take(10) {
+                            let full_url = format!("https://www.youtube.com/watch?v={}", next_id);
+                            queued.push((full_url.clone(), full_url));
+                        }
+                        return Ok((title, webpage_url, u.to_string(), queued));
+                    }
                 }
             }
+            last_err = format!(
+                "{}: {}",
+                cname,
+                val.pointer("/playabilityStatus/reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("no audio url")
+            );
         }
-        last_err = format!("{}: {}", cname, val.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()).unwrap_or("no audio url"));
     }
     Err(format!("YouTube InnerTube error: {}", last_err))
 }
@@ -638,7 +669,12 @@ async fn resolve_single_track(yt_dlp_bin: &str, url: &str) -> Option<(String, St
             .to_string();
         return Some((name, url.to_string()));
     }
-    let out = Command::new(yt_dlp_bin)
+    let normalized_url = if let Some(vid) = extract_youtube_id(url) {
+        format!("https://www.youtube.com/watch?v={}", vid)
+    } else {
+        url.to_string()
+    };
+    if let Ok(out) = Command::new(yt_dlp_bin)
         .args([
             "-f",
             "bestaudio[ext=m4a]/bestaudio/best",
@@ -649,20 +685,26 @@ async fn resolve_single_track(yt_dlp_bin: &str, url: &str) -> Option<(String, St
             "title",
             "--print",
             "url",
-            url,
+            &normalized_url,
         ])
         .output()
         .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+            if lines.len() >= 2 {
+                return Some((lines[0].trim().to_string(), lines[1].trim().to_string()));
+            }
+        }
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.len() >= 2 {
-        Some((lines[0].trim().to_string(), lines[1].trim().to_string()))
-    } else {
-        None
+    // v2.13.3: On Android there is no system yt-dlp binary — fall back to Chaquopy + Rust InnerTube!
+    match resolve_youtube_innertube(&normalized_url).await {
+        Ok((title, _webpage, stream_url, _q)) => Some((title, stream_url)),
+        Err(e) => {
+            warn!("[Music] InnerTube fallback failed for queued track {}: {}", normalized_url, e);
+            None
+        }
     }
 }
 
@@ -2222,5 +2264,27 @@ mod music_query_tests {
             sanitize_music_query("что-нибудь под настроение, милый!"),
             "популярная музыка хиты"
         );
+    }
+}
+
+#[cfg(test)]
+mod music_v2133_tests {
+    use super::*;
+
+    #[test]
+    fn extract_youtube_id_handles_urls_and_bare_ids() {
+        assert_eq!(
+            extract_youtube_id("https://www.youtube.com/watch?v=2WOx450fopI&t=10"),
+            Some("2WOx450fopI".to_string())
+        );
+        assert_eq!(
+            extract_youtube_id("https://youtu.be/tE4jIDLQoWc"),
+            Some("tE4jIDLQoWc".to_string())
+        );
+        assert_eq!(
+            extract_youtube_id("-TQ4xnkICp0"),
+            Some("-TQ4xnkICp0".to_string())
+        );
+        assert_eq!(extract_youtube_id("atlantida project лучшие песни"), None);
     }
 }
