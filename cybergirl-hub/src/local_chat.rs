@@ -801,8 +801,8 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     };
     let skin_block = crate::nightmare::active_skin_prompt_block(&cfg);
     let sys_prompt = format!(
-        "{}{}\n[CHANNEL] Offline phone messenger. Reply in natural Russian (feminine gender). If an image or document is attached, analyze it carefully.\n{}{}{}{}",
-        base_prompt, skin_block, unified_mem, living_block, custom_tools_block, wiki_block
+        "{}{}{}\n[CHANNEL] Offline phone messenger. If an image or document is attached, analyze it carefully.\n{}{}{}{}",
+        base_prompt, crate::conversation::SOPHIA_DIALOGUE_STYLE_RULES_EN, skin_block, unified_mem, living_block, custom_tools_block, wiki_block
     );
 
     let mut messages: Vec<Value> = Vec::with_capacity(18);
@@ -820,7 +820,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
     if let Some(ref prev) = req.reply_preview {
         let p = prev.trim();
         if !p.is_empty() {
-            effective_user_text.push_str(&format!("[В ответ на сообщение: «{}»]\n", p));
+            effective_user_text.push_str(&format!("[Replying to: \"{}\"]\n", p));
         }
     }
     if let Some(ref doc_raw) = req.document_text {
@@ -828,7 +828,7 @@ pub async fn handle_send(state: Arc<AppState>, req: LocalChatSendReq) -> Value {
         if !doc_trimmed.is_empty() {
             let doc_label = att_name.as_deref().unwrap_or("документ");
             effective_user_text.push_str(&format!(
-                "[Прикреплённый файл: {}]\n---\n{}\n---\n\n",
+                "[Attached file: {}]\n---\n{}\n---\n\n",
                 doc_label, doc_trimmed
             ));
         }

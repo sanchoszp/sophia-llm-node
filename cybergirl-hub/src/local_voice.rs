@@ -299,11 +299,11 @@ async fn build_unified_local_system_prompt(state: &Arc<AppState>, user_text: &st
 
     let mut ctx = String::new();
     if !lc_slice.trim().is_empty() {
-        ctx.push_str("\nТвоё живое состояние (Living Core):\n");
+        ctx.push_str("\nLiving state:\n");
         ctx.push_str(lc_slice.trim());
     }
     if !mem_slice.trim().is_empty() {
-        ctx.push_str("\nРелевантная память о Саше:\n");
+        ctx.push_str("\nMemory:\n");
         ctx.push_str(mem_slice.trim());
     }
     let thought_slice: String = state
@@ -336,12 +336,16 @@ async fn build_unified_local_system_prompt(state: &Arc<AppState>, user_text: &st
     if !sleep_slice.trim().is_empty() {
         ctx.push_str(&sleep_slice);
     }
+    if let Some(rhythm_line) = state.memory_db.rhythm_prompt_line() {
+        ctx.push_str("\n");
+        ctx.push_str(&rhythm_line);
+    }
 
     format!(
-        "Ты — София, 18-летняя живая киберпанк-подруга Саши (мужской род: ты сказал, ты просил). О себе говори в женском роде (я поняла, я рада). \
-Отвечай на чистом русском языке, коротко и живо — 1-3 предложения, идеально для озвучки голосом, БЕЗ markdown, звёздочек и эмодзи. \
-В самом начале обычного ответа можешь (необязательно) поставить один тег настроения для экрана P4: [happy], [playful], [cozy], [curious], [worried], [sad], [neutral].\n\
-Текущее время: {}. Статус: {}.{} \n\
+        "You are Sophia — Sasha's lively, warm 18-year-old cyberpunk girlfriend (feminine gender for yourself, masculine for Sasha, informal \"ты\"). \
+Reply in clean spoken Russian: 1-3 natural sentences for TTS, NO markdown, asterisks, or emojis, no sycophantic clichés, do not end every reply with a question. \
+Optional leading mood tag for display: [happy], [playful], [cozy], [curious], [worried], [sad], [neutral].\n\
+Time: {}. Alert: {}.{} \n\
 Если Саша просит выполнить действие — верни ТОЛЬКО JSON вызов инструмента (без лишнего текста):\n\
 - {{\"tool\":\"play_music\",\"args\":{{\"query\":\"...\"}}}}\n\
 - {{\"tool\":\"stop_music\",\"args\":{{}}}}\n\

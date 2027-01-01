@@ -576,7 +576,7 @@ impl MemoryDb {
 
         let mut out = String::new();
         if !facts.is_empty() {
-            out.push_str("Факты о Саше:\n");
+            out.push_str("Facts:\n");
             for f in facts.into_iter().take(5) {
                 out.push_str("- ");
                 out.push_str(&f);
@@ -584,7 +584,7 @@ impl MemoryDb {
             }
         }
         if !episodes.is_empty() {
-            out.push_str("Недавнее в памяти:\n");
+            out.push_str("Recent:\n");
             for e in episodes.into_iter().take(3) {
                 out.push_str("- ");
                 out.push_str(&e);
@@ -592,7 +592,7 @@ impl MemoryDb {
             }
         }
         if !principles.is_empty() {
-            out.push_str("Предпочтения общения:\n");
+            out.push_str("Prefs:\n");
             for p in principles.into_iter().take(2) {
                 out.push_str("- ");
                 out.push_str(&p);
@@ -1398,18 +1398,24 @@ impl SashaRhythmProfile {
         } else {
             tail.iter().map(|&w| w as f32).sum::<f32>() / (tail.len() as f32)
         };
+        let period_en = match Self::period_of_hour(current_hour) {
+            0 => "night",
+            1 => "morning",
+            2 => "day",
+            _ => "evening",
+        };
         if tail.len() >= 3 && recent_avg <= 4.5 {
-            parts.push("сейчас отвечает коротко — не грузи длинными простынями".to_string());
+            parts.push("terse replies right now — keep yours brief (1-2 sentences)".to_string());
         } else if tail.len() >= 3 && recent_avg >= 18.0 {
-            parts.push("сейчас пишет развёрнуто — в настроении поболтать".to_string());
+            parts.push("writing in detail — in a chatty mood".to_string());
         } else {
             let avg_w = self.ema_user_words.round().max(1.0) as u32;
-            parts.push(format!("обычно пишет по ~{} сл.", avg_w));
+            parts.push(format!("avg ~{} words/msg", avg_w));
         }
 
         if self.total_turns >= 10 {
             if let Some((h0, h1, _)) = self.peak_3h_window() {
-                parts.push(format!("пик активности {:02}:00–{:02}:00", h0, h1));
+                parts.push(format!("peak {:02}:00-{:02}:00", h0, h1));
             }
         }
 
@@ -1418,15 +1424,9 @@ impl SashaRhythmProfile {
         if sent >= 4 {
             let rate = (self.proactive_replied_by_period[p] as f32) / (sent as f32);
             if rate <= 0.25 {
-                parts.push(format!(
-                    "{} редко откликается на инициативу — не навязывайся",
-                    Self::period_label_ru(p)
-                ));
+                parts.push(format!("{} proactive response low — do not nag", period_en));
             } else if rate >= 0.65 {
-                parts.push(format!(
-                    "{} охотно откликается на инициативу",
-                    Self::period_label_ru(p)
-                ));
+                parts.push(format!("{} proactive response high", period_en));
             }
         }
 
@@ -1434,10 +1434,10 @@ impl SashaRhythmProfile {
             && now_unix >= self.last_acoustic_unix
             && (now_unix - self.last_acoustic_unix) <= 1200
         {
-            parts.push(format!("по голосу: {}", self.last_acoustic_note));
+            parts.push(format!("voice: {}", self.last_acoustic_note));
         }
 
-        Some(format!("Ритм и стиль Саши: {}", parts.join("; ")))
+        Some(format!("User rhythm: {}", parts.join("; ")))
     }
 
     pub fn status_json_at(&self, current_hour: u8, now_unix: i64) -> Value {
@@ -1669,8 +1669,8 @@ mod tests {
             prof.record_user_turn_at("ок да", 22, 2000 + i * 60);
         }
         let line = prof.prompt_line_at(22, 2300).expect("prompt line after 11 turns");
-        assert!(line.contains("отвечает коротко"), "got: {}", line);
-        assert!(line.contains("пик активности"), "got: {}", line);
+        assert!(line.contains("terse replies"), "got: {}", line);
+        assert!(line.contains("peak "), "got: {}", line);
     }
 
     #[test]
@@ -1689,7 +1689,7 @@ mod tests {
         assert_eq!(prof.proactive_sent_by_period[3], 4);
         assert_eq!(prof.proactive_replied_by_period[3], 3);
         let line = prof.prompt_line_at(20, 30_000).unwrap();
-        assert!(line.contains("вечером охотно откликается"), "got: {}", line);
+        assert!(line.contains("evening proactive response high"), "got: {}", line);
     }
 
     #[test]

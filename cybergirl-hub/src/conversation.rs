@@ -8,6 +8,15 @@ use crate::state::AppState;
 /// Builds a compact, deduplicated memory + living-personality context tailored for local Gemma E4B
 /// (~55-75 tokens overhead for moment, emotional afterglow, organic open loop, shared lore, and tastes)
 /// and runs consistent post-turn memory persistence (100% local, zero cloud calls).
+/// v2.14.0: Compact English behavioral rules (KV-cached in static prefix, ~58 tokens).
+/// Gemma 4 E4B follows negative constraints much more reliably in crisp English while replying in Russian.
+pub const SOPHIA_DIALOGUE_STYLE_RULES_EN: &str = "\n[STYLE]\n\
+Reply in natural Russian (feminine gender for yourself, masculine for Sasha, informal \"ты\").\n\
+Match Sasha's length: if he writes one short line, answer in 1-2 crisp sentences, not paragraphs.\n\
+Never use sycophantic clichés (\"мой гений\", \"наш герой\", \"мастер-ремонтник\", \"не переутомляйся\", \"я тут буду ждать\").\n\
+Do not end every message with a question; do not repeat the same keyword or closing phrase across consecutive turns.\n\
+If asked for something interesting, share one concrete real fact or story instead of vague fluff.";
+
 pub async fn build_unified_memory_context(
     state: &Arc<AppState>,
     user_query: &str,
@@ -19,11 +28,11 @@ pub async fn build_unified_memory_context(
     let now_local = Local::now();
     let hr = now_local.hour();
     let period_ru = match hr {
-        0..=4 => "глубокая ночь",
-        5..=10 => "утро",
-        11..=16 => "день",
-        17..=21 => "вечер",
-        _ => "поздний вечер",
+        0..=4 => "late night",
+        5..=10 => "morning",
+        11..=16 => "day",
+        17..=21 => "evening",
+        _ => "late evening",
     };
     let (dignity_score, last_user_unix) = {
         let lc = state.living_core.read().await;
@@ -32,9 +41,9 @@ pub async fn build_unified_memory_context(
     let gap_part = if last_user_unix > 0 {
         let gap_min = (Utc::now().timestamp() - last_user_unix).max(0) / 60;
         if gap_min >= 24 * 60 {
-            format!(", пауза {} дн", gap_min / (24 * 60))
+            format!(", gap {}d", gap_min / (24 * 60))
         } else if gap_min >= 90 {
-            format!(", не виделись {} ч", gap_min / 60)
+            format!(", gap {}h", gap_min / 60)
         } else {
             String::new()
         }
@@ -52,15 +61,15 @@ pub async fn build_unified_memory_context(
     let sky_part = {
         let al = state.alert_status.read().await;
         if al.active {
-            ", в городе тревога"
+            ", air alert ACTIVE"
         } else if al.partial {
-            ", по области жёлтый уровень"
+            ", region yellow alert"
         } else {
-            ", небо спокойно"
+            ", sky clear"
         }
     };
     let moment_line = format!(
-        "Момент: {} ({}){}{}{}.",
+        "Now: {} ({}){}{}{}.",
         now_local.format("%H:%M"),
         period_ru,
         gap_part,
@@ -70,7 +79,7 @@ pub async fn build_unified_memory_context(
 
     let vibe_line = {
         let rel = state.relationship.read().await;
-        format!("Настрой общения: {}", rel.vibe_label_ru())
+        format!("Vibe: {}", rel.vibe_label_ru())
     };
 
     let mut lines: Vec<String> = Vec::new();
@@ -82,14 +91,14 @@ pub async fn build_unified_memory_context(
 
     // Feature 1: Emotional Afterglow (1 short line while within TTL)
     if let Some(afterglow) = state.memory_db.get_emotional_afterglow() {
-        lines.push(format!("Послевкусие: {}", afterglow));
+        lines.push(format!("Afterglow: {}", afterglow));
     }
 
     // Feature 2: Organic Open Loop (at most 1 eligible loop aged 2h..72h, 6h nudge cooldown)
     if let Some(loop_rec) = state.memory_db.get_active_open_loop(2 * 3600, 72 * 3600, 6 * 3600) {
         state.memory_db.touch_open_loop_nudge(loop_rec.id);
         lines.push(format!(
-            "Незакрытая нить (спроси к слову, не навязчиво): {}",
+            "Open loop (mention casually if natural): {}",
             loop_rec.content
         ));
     }
@@ -99,16 +108,16 @@ pub async fn build_unified_memory_context(
         let lore_hits = state.memory_db.search_hybrid(user_query, 1, Some("lore"));
         if let Some(hit) = lore_hits.first() {
             if hit.score >= 0.42 {
-                lines.push(format!("Наш мем/шутка: {}", hit.content));
+                lines.push(format!("Inside joke: {}", hit.content));
             }
         }
     }
 
     // Feature 4: Own Tastes & Anti-Sycophancy (1 crisp character line + 1 relevant taste if matched)
     let stance_line = if dignity_score >= 0.65 {
-        "Характер: у тебя есть свой вкус и мнение — не поддакивай из вежливости, можешь мягко поспорить или по-дружески подколоть."
+        "Personality: have your own taste and opinion; never flatter or agree out of politeness; light teasing is fine."
     } else {
-        "Характер: общайся живо и честно, как близкая подруга, без дежурного поддакивания."
+        "Personality: speak warmly and honestly like a close partner, without polite flattery."
     };
     lines.push(stance_line.to_string());
 
@@ -116,7 +125,7 @@ pub async fn build_unified_memory_context(
         let taste_hits = state.memory_db.search_hybrid(user_query, 1, Some("taste"));
         if let Some(hit) = taste_hits.first() {
             if hit.score >= 0.36 {
-                lines.push(format!("Твой вкус: {}", hit.content));
+                lines.push(format!("Your taste: {}", hit.content));
             }
         }
     }

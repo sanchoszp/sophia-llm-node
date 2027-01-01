@@ -2778,8 +2778,9 @@ async fn call_gemini_telegram(
         };
         let style_lessons_block = state.sleep_memrl.read().await.style_lessons_static_block();
         let gallery_static = format!(
-            "{}{}\nChannel: Telegram chat with Sasha.",
+            "{}{}{}\nChannel: Telegram chat with Sasha.",
             short_base,
+            crate::conversation::SOPHIA_DIALOGUE_STYLE_RULES_EN,
             style_lessons_block
         );
         let q_wiki = last_q.clone();
@@ -2805,7 +2806,7 @@ async fn call_gemini_telegram(
         }
         let sqlite_mem = state.memory_db.as_prompt_block(&last_q, 900);
         if !sqlite_mem.is_empty() {
-            gallery_dynamic.insert_str(0, &format!("[Единая память SQLite]\n{}\n\n", sqlite_mem));
+            gallery_dynamic.insert_str(0, &format!("[Memory]\n{}\n\n", sqlite_mem));
         }
         if let Some(rhythm_line) = state.memory_db.rhythm_prompt_line() {
             gallery_dynamic.push_str(&format!("\n{}\n", rhythm_line));
