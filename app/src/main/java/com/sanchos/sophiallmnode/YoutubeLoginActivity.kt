@@ -13,12 +13,12 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
+import android.app.Activity
 
 /**
  * Simple one-time YouTube Premium login screen sharing CookieManager with YoutubeWebViewPlayer.
  */
-class YoutubeLoginActivity : AppCompatActivity() {
+class YoutubeLoginActivity : Activity() {
 
     private var loginWebView: WebView? = null
 
