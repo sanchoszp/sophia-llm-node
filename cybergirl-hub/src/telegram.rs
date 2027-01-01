@@ -4796,7 +4796,14 @@ async fn call_gallery_local_telegram(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if ctx_try == 0 && (finish_reason.eq_ignore_ascii_case("length") || finish_reason.eq_ignore_ascii_case("cancelled")) {
+            let looks_cut_mid_sentence = {
+                let t = raw_content.trim();
+                t.chars().count() >= 18
+                    && !t.contains("<tool>")
+                    && !t.starts_with('{')
+                    && t.chars().last().map(|c| c.is_alphabetic() || matches!(c, ',' | ':' | ';' | '-' | '—')).unwrap_or(false)
+            };
+            if ctx_try == 0 && (finish_reason.eq_ignore_ascii_case("length") || finish_reason.eq_ignore_ascii_case("cancelled") || looks_cut_mid_sentence) {
                 warn!(
                     "[Gallery GPU] Reply truncated (finish_reason={}, chars={}), resetting session & retrying...",
                     finish_reason,
@@ -5031,19 +5038,34 @@ async fn call_gallery_local_telegram(
             .replace("`capture_pc_screen`", "")
             .replace("`generate_image`", "");
         let mut reply = sanitize_model_reply(&cleaned);
-        // v53.179: Auto-break verbatim KV-cache repetition loop on 4B model
-        if !did_repeat_retry && round < 3 && !prev_assistant_txt.trim().is_empty() {
+        // v53.179 + v2.15.3: Auto-break verbatim KV-cache repetition loop across last 6 assistant turns
+        if !did_repeat_retry && round < 3 {
             let cur_norm = reply.trim().to_lowercase();
+            let cur_head: String = cur_norm.chars().take(34).collect();
+            let mut recent_asst: Vec<String> = messages
+                .iter()
+                .rev()
+                .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"))
+                .filter_map(|m| m.get("content").and_then(|v| v.as_str()).map(|x| x.trim().to_lowercase()))
+                .filter(|x| !x.is_empty())
+                .take(6)
+                .collect();
             let prev_norm = prev_assistant_txt.trim().to_lowercase();
-            let cur_head: String = cur_norm.chars().take(36).collect();
-            let prev_head: String = prev_norm.chars().take(36).collect();
-            let is_repeat = !cur_norm.is_empty()
-                && (cur_norm == prev_norm || (cur_head.chars().count() >= 30 && cur_head == prev_head));
+            if !prev_norm.is_empty() && !recent_asst.iter().any(|x| x == &prev_norm) {
+                recent_asst.push(prev_norm);
+            }
+            let is_repeat = !cur_norm.is_empty() && recent_asst.iter().any(|p| {
+                if cur_norm == *p {
+                    return true;
+                }
+                let p_head: String = p.chars().take(34).collect();
+                cur_head.chars().count() >= 28 && cur_head == p_head
+            });
             if is_repeat {
                 if let Some(mid) = streamed_msg_id.take() {
                     delete_telegram_message(client, tg_token, chat_id, mid).await;
                 }
-                warn!("[Gallery GPU] Verbatim repeat detected — resetting KV-cache & retrying with temp=0.85");
+                warn!("[Gallery GPU] Verbatim repeat of recent turn detected — resetting KV-cache & retrying");
                 did_repeat_retry = true;
                 force_reset_session = true;
                 continue;

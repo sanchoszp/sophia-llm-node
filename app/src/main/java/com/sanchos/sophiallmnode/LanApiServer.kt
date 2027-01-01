@@ -1621,8 +1621,13 @@ class LanApiServer(
           clearCachedSessionLocked()
         }
 
+        // Conservative Cyrillic-aware token estimator for systemInstruction + initialMessages
+        // (LiteRT-LM benchmark prefillTokens only reflects the last sendMessageAsync call, not initialMessages!)
+        val initialChars = systemText.length + turns.sumOf { it.text.length }
+        val initialContextTokens = ((initialChars * 2) / 3) + 128
+
         // Reserve sufficient KV-cache headroom so LiteRT-LM never hits maxNumTokens mid-sentence
-        val minReplyHeadroom = if (activeMaxTokens in 1..4096) 768 else 1280
+        val minReplyHeadroom = if (activeMaxTokens in 1..4096) 960 else 1280
         val hasKvHeadroom = activeMaxTokens <= 0 || (cachedTokensUsed + minReplyHeadroom < activeMaxTokens)
 
         val canReuseCached = wantReuse &&
@@ -1645,8 +1650,15 @@ class LanApiServer(
 
         fun estimateTurnTokens(res: InferenceRunResult): Int {
           val measured = res.prefillTokens + res.decodeTokens
-          if (measured > 0) return measured
-          return ((lastTurn.text.length + res.replyText.length + res.thoughtText.length) / 2) + 64
+          val charEst = (((lastTurn.text.length + res.replyText.length + res.thoughtText.length) * 2) / 3) + 64
+          return maxOf(measured, charEst)
+        }
+
+        fun looksTruncatedMidSentence(txt: String): Boolean {
+          val t = txt.trim()
+          if (t.length < 18 || t.contains("<tool>") || t.startsWith("{") || t.startsWith("[")) return false
+          val lastCh = t.last()
+          return lastCh.isLetter() || lastCh == ',' || lastCh == ':' || lastCh == ';' || lastCh == '-' || lastCh == '—'
         }
 
         var result: InferenceRunResult
@@ -1668,9 +1680,10 @@ class LanApiServer(
             responseFormat = responseFormat,
           )
           val projectedUsed = cachedTokensUsed + estimateTurnTokens(result)
-          val cachedOverflow = activeMaxTokens > 0 && projectedUsed >= activeMaxTokens - 24
+          val truncatedReply = looksTruncatedMidSentence(result.replyText)
+          val cachedOverflow = (activeMaxTokens > 0 && projectedUsed >= activeMaxTokens - 48) || truncatedReply
           if ((result.error != null || cachedOverflow) && !result.wasCancelled && !result.clientDisconnected && !stream) {
-            Log.w(TAG, "Cached session [$sessionId] ${if (cachedOverflow) "hit KV ceiling ($projectedUsed/$activeMaxTokens tok)" else "failed (${result.error?.message})"}, rebuilding fresh conversation")
+            Log.w(TAG, "Cached session [$sessionId] ${if (truncatedReply) "truncated mid-sentence" else if (cachedOverflow) "hit KV ceiling ($projectedUsed/$activeMaxTokens tok)" else "failed (${result.error?.message})"}, rebuilding fresh conversation")
             clearCachedSessionLocked()
             kvHit = false
             val fresh = createFreshConversation()
@@ -1687,8 +1700,8 @@ class LanApiServer(
               t0 = t0,
               responseFormat = responseFormat,
             )
-            val freshUsed = estimateTurnTokens(result)
-            hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
+            val freshUsed = initialContextTokens + estimateTurnTokens(result)
+            hitContextCeiling = (activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 48) || looksTruncatedMidSentence(result.replyText)
             if (result.error == null && !result.wasCancelled && !result.clientDisconnected && !hitContextCeiling) {
               cachedConv = fresh
               cachedSessionId = sessionId
@@ -1721,8 +1734,8 @@ class LanApiServer(
             t0 = t0,
             responseFormat = responseFormat,
           )
-          val freshUsed = estimateTurnTokens(result)
-          hitContextCeiling = activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 24
+          val freshUsed = initialContextTokens + estimateTurnTokens(result)
+          hitContextCeiling = (activeMaxTokens > 0 && freshUsed >= activeMaxTokens - 48) || looksTruncatedMidSentence(result.replyText)
           if (wantReuse && result.error == null && !result.wasCancelled && !result.clientDisconnected && !hitContextCeiling) {
             clearCachedSessionLocked()
             cachedConv = fresh
