@@ -423,7 +423,7 @@ class LanApiServer(
       null -> if (autoTrySpeculative) listOf(true, false) else listOf(false)
     }
 
-    val cacheDir = ctx.getExternalFilesDir(null)?.absolutePath ?: ctx.cacheDir.absolutePath
+    val cacheDir = ctx.cacheDir.absolutePath
     val nativeLibDir = ctx.applicationInfo.nativeLibraryDir
 
     // For AOT Qualcomm NPU models (e.g. ctx4096), compiled KV-cache length is fixed;
