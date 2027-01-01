@@ -71,63 +71,6 @@ fn should_suppress_duplicate_critical_voice(zone: &str, threat_kind: &str) -> bo
     false
 }
 
-/// Hot-reloaded external toponym dictionary (`/sdcard/SophiaHub/toponyms_ru.json`)
-/// so the user can add local villages/districts without rebuilding the APK.
-struct ExternalToponymsCache {
-    mtime: Option<std::time::SystemTime>,
-    pairs: Vec<(String, String)>,
-}
-
-static EXTERNAL_TOPONYMS: OnceLock<std::sync::Mutex<ExternalToponymsCache>> = OnceLock::new();
-
-fn load_external_toponyms() -> Vec<(String, String)> {
-    let cache = EXTERNAL_TOPONYMS.get_or_init(|| {
-        std::sync::Mutex::new(ExternalToponymsCache {
-            mtime: None,
-            pairs: Vec::new(),
-        })
-    });
-    let path = crate::config::data_dir().join("toponyms_ru.json");
-    if !path.exists() {
-        let default_json = serde_json::json!({
-            "_comment": "Пользовательский словарь замен (украинский/сленг -> чистый русский для озвучки). Применяется автоматически без перезапуска.",
-            "Першотравневого": "посёлка Первомайский",
-            "Першотравневому": "посёлку Первомайский",
-            "Першотравневе": "посёлок Первомайский",
-            "Второмайського": "посёлка Второмайский",
-            "Второмайському": "посёлку Второмайский",
-            "Второмайський": "посёлок Второмайский",
-            "Мирного": "посёлка Мирный",
-            "Мирному": "посёлку Мирный",
-            "Мирне": "посёлок Мирный"
-        });
-        if let Ok(s) = serde_json::to_string_pretty(&default_json) {
-            let _ = std::fs::write(&path, s);
-        }
-    }
-    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-    if let Ok(mut g) = cache.lock() {
-        if g.mtime == mtime && !g.pairs.is_empty() {
-            return g.pairs.clone();
-        }
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(map) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) {
-                let mut pairs: Vec<(String, String)> = map
-                    .into_iter()
-                    .filter(|(k, _)| !k.starts_with('_') && !k.trim().is_empty())
-                    .filter_map(|(k, v)| v.as_str().map(|vs| (k, vs.to_string())))
-                    .collect();
-                pairs.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
-                g.mtime = mtime;
-                g.pairs = pairs.clone();
-                return pairs;
-            }
-        }
-        return g.pairs.clone();
-    }
-    Vec::new()
-}
-
 #[derive(Debug, Clone)]
 pub struct ChannelPost {
     pub id: u64,
@@ -534,7 +477,7 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
             && !low.contains("торнадо")
             && !has_word_token(&low, "град", &["и", "ы", "ів", "ов", "ом", "ами"]))
     {
-        return Some(("shahed_jet", "Реактивный Шахед"));
+        return Some(("shahed_jet", "Реактивний Шахед"));
     }
     if low.contains("рсзв")
         || low.contains("рсзо")
@@ -546,7 +489,7 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         return Some(("mlrs", "РСЗВ"));
     }
     if low.contains("молнія") || low.contains("молния") || low.contains("блискавк") {
-        return Some(("molniya", "БПЛА Молния"));
+        return Some(("molniya", "БПЛА Молнія"));
     }
     if has_word_token(&low, "фпв", &["шка", "шки", "шек"])
         || has_word_token(&low, "fpv", &[])
@@ -583,7 +526,7 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         || low.contains("швидкісн")
         || low.contains("скоростн")
     {
-        return Some(("ballistic", "Баллистика"));
+        return Some(("ballistic", "Балістика"));
     }
     if low.contains("крилат")
         || low.contains("крылат")
@@ -603,10 +546,10 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         || low.contains("ракетоносі")
         || low.contains("ракетоноси")
     {
-        return Some(("cruise", "Крылатая ракета"));
+        return Some(("cruise", "Крилата ракета"));
     }
     if low.contains("ракет") || text.contains('🚀') {
-        return Some(("missile", "Ракетная угроза"));
+        return Some(("missile", "Ракетна загроза"));
     }
     if low.contains("тактична авіац")
         || low.contains("тактичної авіац")
@@ -623,7 +566,7 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         || has_word_token(&low, "сушк", &["а", "и", "у", "ой"])
         || has_word_token(&low, "борт", &["и", "ы", "ів", "ов", "у"])
     {
-        return Some(("aviation", "Тактическая авиация"));
+        return Some(("aviation", "Тактична авіація"));
     }
     if low.contains("шахед")
         || low.contains("shahed")
@@ -660,7 +603,7 @@ pub fn detect_explicit_threat_type(text: &str) -> Option<(&'static str, &'static
         || low.contains("ворожого крила")
         || low.contains("вражеское крыло")
     {
-        return Some(("recon", "БПЛА-разведчик"));
+        return Some(("recon", "БПЛА-розвідник"));
     }
     if low.contains("бпла")
         || low.contains("беспилотник")
@@ -920,7 +863,7 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
         "комунарськ", "коммунарск", "балабин", "кушугум", "малокатерин", "олександрівськ", "вознесенівськ",
     ];
     if HOME_ZONE_KW.iter().any(|k| low.contains(k)) {
-        return Some(("critical", "Запорожье • Південний / Космос"));
+        return Some(("critical", "Запоріжжя • Південний / Космос"));
     }
 
     // City districts, direct vectors to Zaporizhzhia city, ballistic / urgent shelter
@@ -936,12 +879,12 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
         "укритт", "укрыт", "приліт", "прилет", "прилёт", "вибух у запоріжж", "взрыв в запорож",
     ];
     if CRITICAL_CITY_KW.iter().any(|k| low.contains(k)) {
-        return Some(("critical", "Запорожье (город)"));
+        return Some(("critical", "Запоріжжя (місто)"));
     }
 
     const RECON_KW: &[&str] = &["розвід", "развед", "суперкам", "supercam", "зала", "zala", "орлан"];
     if RECON_KW.iter().any(|k| low.contains(k)) {
-        return Some(("warning", "Область • разведчик"));
+        return Some(("warning", "Область • розвідник"));
     }
 
     const OBLAST_KW: &[&str] = &[
@@ -952,7 +895,7 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
         "мирн", "першотравн", "первомай", "второмай", "другомай",
     ];
     if OBLAST_KW.iter().any(|k| low.contains(k)) {
-        return Some(("warning", "Запорожская обл. / транзит"));
+        return Some(("warning", "Запорізька обл. / транзит"));
     }
 
     if (low.contains("запоріж") || low.contains("запорож"))
@@ -963,7 +906,7 @@ fn match_zone_in_text(low: &str) -> Option<(&'static str, &'static str)> {
             || low.contains("вибух")
             || low.contains("взрыв"))
     {
-        return Some(("critical", "Запорожье (город)"));
+        return Some(("critical", "Запоріжжя (місто)"));
     }
 
     None
@@ -994,7 +937,7 @@ pub fn classify_zone_and_severity_thread(
     ];
     let has_new_target = NEW_ACTIVE_TARGET.iter().any(|k| focus_now.contains(k));
     if CLEAR_KW.iter().any(|k| focus_now.contains(k)) && !has_new_target {
-        return ("clear", "Отбой / чисто");
+        return ("clear", "Відбій / чисто");
     }
 
     if let Some(hit) = match_zone_in_text(&focus_now) {
@@ -1009,7 +952,7 @@ pub fn classify_zone_and_severity_thread(
         }
     }
 
-    ("warning", "Запорожская обл. / транзит")
+    ("warning", "Запорізька обл. / транзит")
 }
 
 /// Calls local AI Edge Gallery (:8770) as zero-cost fallback classifier when Gemini key is absent/unavailable.
@@ -1385,11 +1328,11 @@ pub fn build_local_4k_threat_prompt(region: &str, thread: &ResolvedThread) -> St
     let all_types = detect_all_threat_types(&thread.current_body);
     let weapon_line = if all_types.len() > 1 {
         let labels: Vec<&str> = all_types.iter().map(|(_, l)| *l).collect();
-        format!("Цели (ВСЕ обязательно перечисли): {}", labels.join(", "))
+        format!("Цілі (УСІ обов'язково перелічи): {}", labels.join(", "))
     } else {
         match thread.threat_type {
-            Some((_, label)) => format!("Цель (точно): {}", label),
-            None => "Цель: не указана (пиши «воздушная цель», НЕ выдумывай тип)".to_string(),
+            Some((_, label)) => format!("Ціль (точно): {}", label),
+            None => "Ціль: не вказана (пиши «повітряна ціль», НЕ вигадуй тип)".to_string(),
         }
     };
     // v2.16.0: Keep authentic Ukrainian toponyms/text (Supertonic 3 speaks native <uk> in Sophia's voice),
@@ -1449,7 +1392,7 @@ pub fn enforce_summary_weapon_lock(
                     .any(|(bk, _)| !sum_types.iter().any(|(sk, _)| sk == bk));
                 if missing_any {
                     let full_norm = truncate_chars(
-                        &normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)),
+                        &normalize_threat_text_uk_tts(&sanitize_channel_text(&thread.current_body)),
                         200,
                     );
                     return (full_norm, expected_kind, expected_label);
@@ -1467,7 +1410,7 @@ pub fn enforce_summary_weapon_lock(
                 }
                 Some(_) => {
                     // LLM substituted a conflicting weapon type — override cleanly using the verified post text
-                    let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)), 160);
+                    let fallback_body = truncate_chars(&normalize_threat_text_uk_tts(&sanitize_channel_text(&thread.current_body)), 160);
                     let safe_summary = if detect_explicit_threat_type(&fallback_body).is_some() {
                         format!("{}: {}", expected_label, fallback_body)
                     } else {
@@ -1479,18 +1422,18 @@ pub fn enforce_summary_weapon_lock(
         }
         None => {
             if final_sev == "clear" {
-                return (trimmed.to_string(), "air_target", "Воздушная цель");
+                return (trimmed.to_string(), "air_target", "Повітряна ціль");
             }
             if detect_explicit_threat_type(trimmed).is_some() {
                 // LLM invented a specific weapon type that was never in the channel thread
-                let fallback_body = truncate_chars(&normalize_threat_text_ru_tts(&sanitize_channel_text(&thread.current_body)), 160);
+                let fallback_body = truncate_chars(&normalize_threat_text_uk_tts(&sanitize_channel_text(&thread.current_body)), 160);
                 (
-                    format!("Воздушная цель: {}", fallback_body),
+                    format!("Повітряна ціль: {}", fallback_body),
                     "air_target",
-                    "Воздушная цель",
+                    "Повітряна ціль",
                 )
             } else {
-                (trimmed.to_string(), "air_target", "Воздушная цель")
+                (trimmed.to_string(), "air_target", "Повітряна ціль")
             }
         }
     }
@@ -1501,7 +1444,7 @@ pub fn enforce_summary_weapon_lock(
 async fn classify_threat_post(
     _client: &reqwest::Client,
     state: &Arc<AppState>,
-    post: &ChannelPost,
+    _post: &ChannelPost,
     thread: &ResolvedThread,
 ) -> Option<ClassifiedThreat> {
     let cfg = state.config.read().await.clone();
@@ -1511,48 +1454,14 @@ async fn classify_threat_post(
         cfg.tg_channel_region_filter.trim().to_string()
     };
 
-    let llm_mode = match cfg.tg_channel_llm_mode.trim().to_lowercase().as_str() {
-        "local" => "local",
-        "cloud" => "cloud",
-        _ => "auto",
-    };
-
-    let weapon_hint = match thread.threat_type {
-        Some((_, label)) => format!(
-            "ТОЧНЫЙ ТИП ЦЕЛИ ПО ЦЕПОЧКЕ ОТВЕТОВ: «{}».\n\
-             СТРОГОЕ ПРАВИЛО: в поле summary ОБЯЗАТЕЛЬНО укажи именно «{}» (не путай КАБ, Шахед/БПЛА, Реактивный Шахед, РСЗВ и ракету; если в последнем обновлении написано только «підлітає»/«ще 2»/«курс той же»/«мінус» — это относится именно к «{}»!).",
-            label, label, label
-        ),
-        None => "Если тип цели явно не указан в цепочке — пиши просто «воздушная цель», НЕ выдумывай «КАБ» или «ракету».".to_string(),
-    };
-
-    let cloud_prompt = format!(
-        "Ты умный фильтр «Дежурный по небу» из мониторингового Telegram-канала @{}.\n\
-         Локация пользователя: {}.\n\
-         Цепочка сообщений канала (от начала ветки к последнему обновлению):\n\"{}\"\n\n\
-         {}\n\n\
-         Верни СТРОГО JSON вида {{\"notify\": true/false, \"severity\": \"critical\"|\"warning\"|\"clear\", \"zone\": \"...\", \"summary\": \"...\"}}:\n\
-         - notify = true если ПОСЛЕДНЕЕ обновление сообщает об АКТУАЛЬНОЙ угрозе прямо сейчас ИЛИ об отбое/«локаційно чисто»/«дорозвідка»/«мінус» для Запорожья/области.\n\
-         - notify = false если это реклама, сбор донатов, мем, статистика за прошлую ночь, политическая новость, обсуждение или угроза далеко в другом конце страны (Львов/Одесса/Киев), не касающаяся Запорожья.\n\
-         - severity:\n\
-           * \"critical\" — прямая угроза городу Запорожье или его районам (Південний/Піски, Космос, Комунарський, Хортицкий, Правый берег, Центр, Шевченковский, Кушугум, Балабино и т.д.), либо баллистика / КАБ / РСЗВ на город / призыв в укрытие.\n\
-           * \"warning\" — угроза по Запорожской области, транзит мимо города, БПЛА-разведчик, соседние районы (Вольнянск, Камышеваха, Орехов, Гуляйполе, Днепр и т.д.).\n\
-           * \"clear\" — отбой тревоги, «чисто», «локаційно чисто», «дорозвідка», цель сбита («мінус») или ушла.\n\
-         - ВАЖНО ПО ТЕРМИНАМ: слово «реактивний» / «реактивні» означает РЕАКТИВНЫЙ ШАХЕД (БПЛА), а НЕ ракету, если прямо не написано «ракета»/«балістика»/«Іскандер»/«Калібр»/«РСЗВ».\n\
-         - zone: короткая зона (например «Запорожье • Південний», «Запорожье (город)», «Область / транзит», «Отбой / чисто»).\n\
-         - summary: 1–2 очень короткие, чёткие фразы по-русски (ОБЯЗАТЕЛЬНО: тип цели из цепочки + что происходит именно в АКТУАЛЬНОМ ОБНОВЛЕНИИ, где и куда).",
-        post.channel, region, thread.chain_text, weapon_hint
-    );
-
-    // v2.9.0 All-Local: always classify via local Gemma E4B (:8770) at CriticalAlert priority
-    let _ = (&llm_mode, &cloud_prompt);
+    // v2.16.1 All-Local Ukrainian: classify via local Gemma E4B (:8770) at CriticalAlert priority
     let compact_prompt = build_local_4k_threat_prompt(&region, thread);
     let raw_opt: Option<String> = crate::llm_router::chat_local_text(
         state,
         crate::llm_router::LlmPriority::CriticalAlert,
         "skywatch_alert",
         true,
-        "Ты — классификатор угроз ПВО. Отвечай строго валидным JSON без пояснений.",
+        "Ти — класифікатор загроз ППО. Відповідай суворо валідним JSON без пояснень.",
         &compact_prompt,
         180,
         0.1,
@@ -1618,7 +1527,7 @@ async fn classify_threat_post(
             let llm_zone_low = llm_zone.to_lowercase();
             let zone_has_weapon = [
                 "каб", "фаб", "уаб", "бпла", "шахед", "дрон", "ракет", "фпв", "fpv",
-                "рсзв", "рсзо", "молния", "су-34", "сучк", "авиабомб", "баллист",
+                "рсзв", "рсзо", "молния", "молнія", "су-34", "сучк", "авиабомб", "авіабомб", "баллист", "баліст", "розвідник",
             ]
             .iter()
             .any(|w| llm_zone_low.contains(w));
@@ -1652,13 +1561,13 @@ async fn classify_threat_post(
         &thread.ancestor_text,
         "",
     );
-    let short: String = thread.current_body.chars().take(150).collect();
+    let short: String = truncate_chars(&normalize_threat_text_uk_tts(&sanitize_channel_text(&thread.current_body)), 160);
     if short.trim().is_empty() {
         return None;
     }
     let (threat_kind, threat_label) = thread
         .threat_type
-        .unwrap_or(("air_target", "Воздушная цель"));
+        .unwrap_or(("air_target", "Повітряна ціль"));
     let summary = if rule_sev != "clear"
         && thread.threat_type.is_some()
         && detect_explicit_threat_type(&short).is_none()
@@ -1681,160 +1590,6 @@ async fn classify_threat_post(
 /// - "critical" (Red): urgent voice alert + red AiKoder emotion + full PVO animation & red bubble on sophia-pet
 /// - "warning" (Yellow): calm yellow bubble/badge on sophia-pet + log, NO panic voice spam
 /// - "clear" (Green): calm all-clear green bubble + auto-reset of active alert state
-/// Deterministically translates common Ukrainian Zaporizhzhia / air-raid channel terms &
-/// abbreviations into clean spoken Russian so both local Silero v5 RU TTS and cloud Gemini Live
-/// pronounce threat alerts naturally without stumbling on Ukrainian characters or acronyms.
-const ZAPORIZHZHIA_TOPONYMS_JSON: &str = include_str!("data/zaporizhzhia_toponyms_uk_ru.json");
-
-fn replace_word_case_insensitive(text: &str, needle_low: &str, replacement: &str) -> String {
-    if needle_low.is_empty() || text.is_empty() {
-        return text.to_string();
-    }
-    let text_chars: Vec<char> = text.chars().collect();
-    let low_chars: Vec<char> = text_chars.iter().flat_map(|c| c.to_lowercase()).collect();
-    // Fast path when 1:1 char-to-lowercase mapping holds (standard Cyrillic/Latin)
-    if low_chars.len() != text_chars.len() {
-        return text.to_string();
-    }
-    let needle_chars: Vec<char> = needle_low.chars().collect();
-    let nlen = needle_chars.len();
-    if nlen == 0 || nlen > text_chars.len() {
-        return text.to_string();
-    }
-
-    let is_word_char = |c: char| c.is_alphanumeric() || c == '\'' || c == '-';
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut i = 0usize;
-    let mut matched_any = false;
-    while i < text_chars.len() {
-        if i + nlen <= text_chars.len() && low_chars[i..i + nlen] == needle_chars[..] {
-            let left_ok = i == 0 || !is_word_char(text_chars[i - 1]);
-            let right_ok = i + nlen == text_chars.len() || !is_word_char(text_chars[i + nlen]);
-            if left_ok && right_ok {
-                matched_any = true;
-                // Preserve lowercase if the original token started with lowercase and replacement isn't multi-word proper phrase
-                let orig_upper = text_chars[i].is_uppercase();
-                if !orig_upper && !replacement.starts_with("посёлок ") && !replacement.starts_with("посёлка ") && !replacement.starts_with("посёлку ") && !replacement.starts_with("посёлке ") {
-                    let mut rc = replacement.chars();
-                    if let Some(first) = rc.next() {
-                        for lc in first.to_lowercase() {
-                            out.push(lc);
-                        }
-                        out.push_str(rc.as_str());
-                    }
-                } else {
-                    out.push_str(replacement);
-                }
-                i += nlen;
-                continue;
-            }
-        }
-        out.push(text_chars[i]);
-        i += 1;
-    }
-    if matched_any { out } else { text.to_string() }
-}
-
-fn expand_uk_ru_inflections(uk: &str, ru: &str, out: &mut Vec<(String, String)>) {
-    let uk_norm = uk.replace('’', "'").replace('ʼ', "'").trim().to_string();
-    let ru_norm = ru.trim().to_string();
-    if uk_norm.is_empty() || ru_norm.is_empty() {
-        return;
-    }
-    let uk_low = uk_norm.to_lowercase();
-    out.push((uk_low.clone(), ru_norm.clone()));
-
-    // Multi-word special inflections (e.g. "Нижня Хортиця" -> "Нижняя Хортица")
-    if let Some((u1, u2)) = uk_low.split_once(' ') {
-        if let Some((r1, r2)) = ru_norm.split_once(' ') {
-            if u1 == "нижня" && r1.eq_ignore_ascii_case("Нижняя") && u2.ends_with('я') && r2.ends_with('а') {
-                let u2s = &u2[..u2.len() - 'я'.len_utf8()];
-                let r2s = &r2[..r2.len() - 'а'.len_utf8()];
-                out.push((format!("нижньої {}і", u2s), format!("Нижней {}ы", r2s)));
-                out.push((format!("нижній {}і", u2s), format!("Нижней {}е", r2s)));
-                out.push((format!("нижню {}ю", u2s), format!("Нижнюю {}у", r2s)));
-            } else if u1 == "верхня" && r1.eq_ignore_ascii_case("Верхняя") && u2.ends_with('я') && r2.ends_with('а') {
-                let u2s = &u2[..u2.len() - 'я'.len_utf8()];
-                let r2s = &r2[..r2.len() - 'а'.len_utf8()];
-                out.push((format!("верхньої {}і", u2s), format!("Верхней {}ы", r2s)));
-                out.push((format!("верхній {}і", u2s), format!("Верхней {}е", r2s)));
-                out.push((format!("верхню {}ю", u2s), format!("Верхнюю {}у", r2s)));
-            }
-        }
-        return;
-    }
-
-    // Single-word automatic Ukrainian -> Russian case expansion
-    if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ка"), ru_norm.strip_suffix("ка")) {
-        out.push((format!("{}ки", us), format!("{}ки", rs)));
-        out.push((format!("{}ці", us), format!("{}ке", rs)));
-        out.push((format!("{}ку", us), format!("{}ку", rs)));
-        out.push((format!("{}кою", us), format!("{}кой", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ха"), ru_norm.strip_suffix("ха")) {
-        out.push((format!("{}хи", us), format!("{}хи", rs)));
-        out.push((format!("{}сі", us), format!("{}хе", rs)));
-        out.push((format!("{}ху", us), format!("{}ху", rs)));
-        out.push((format!("{}хою", us), format!("{}хой", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("га"), ru_norm.strip_suffix("га")) {
-        out.push((format!("{}ги", us), format!("{}ги", rs)));
-        out.push((format!("{}зі", us), format!("{}ге", rs)));
-        out.push((format!("{}гу", us), format!("{}гу", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ське"), ru_norm.strip_suffix("ское")) {
-        out.push((format!("{}ського", us), format!("{}ского", rs)));
-        out.push((format!("{}ському", us), format!("{}скому", rs)));
-        out.push((format!("{}ськім", us), format!("{}ском", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("цьке"), ru_norm.strip_suffix("цкое")) {
-        out.push((format!("{}цького", us), format!("{}цкого", rs)));
-        out.push((format!("{}цькому", us), format!("{}цкому", rs)));
-    } else if let Some(us) = uk_low.strip_suffix("не") {
-        if let Some(rs) = ru_norm.strip_suffix("ное") {
-            out.push((format!("{}ного", us), format!("{}ного", rs)));
-            out.push((format!("{}ному", us), format!("{}ному", rs)));
-            out.push((format!("{}нім", us), format!("{}ном", rs)));
-        } else if ru_norm.ends_with("но") {
-            // Indeclinable Russian -о villages (Балабино): Ukrainian oblique -> Russian Балабино
-            out.push((format!("{}ного", us), ru_norm.clone()));
-            out.push((format!("{}ному", us), ru_norm.clone()));
-            out.push((format!("{}нім", us), ru_norm.clone()));
-        }
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ий"), ru_norm.strip_suffix("ый")) {
-        out.push((format!("{}ого", us), format!("{}ого", rs)));
-        out.push((format!("{}ому", us), format!("{}ому", rs)));
-        out.push((format!("{}им", us), format!("{}ым", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ий"), ru_norm.strip_suffix("ий")) {
-        out.push((format!("{}ого", us), format!("{}ого", rs)));
-        out.push((format!("{}ому", us), format!("{}ому", rs)));
-        out.push((format!("{}им", us), format!("{}им", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ів"), ru_norm.strip_suffix("ов")) {
-        // e.g. Острів -> Остров, Оріхів -> Орехов
-        out.push((format!("{}ова", us), format!("{}ова", rs)));
-        out.push((format!("{}ові", us), format!("{}ове", rs)));
-        out.push((format!("{}ову", us), format!("{}ову", rs)));
-        out.push((format!("{}овом", us), format!("{}овом", rs)));
-    } else if let (Some(us), Some(rs)) = (uk_low.strip_suffix("ки"), ru_norm.strip_suffix("ки")) {
-        // e.g. Піски -> Пески
-        out.push((format!("{}ків", us), format!("{}ков", rs)));
-        out.push((format!("{}ках", us), format!("{}ках", rs)));
-        out.push((format!("{}кам", us), format!("{}кам", rs)));
-    }
-}
-
-fn builtin_zaporizhzhia_toponyms() -> &'static Vec<(String, String)> {
-    static TABLE: OnceLock<Vec<(String, String)>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut expanded: Vec<(String, String)> = Vec::new();
-        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(ZAPORIZHZHIA_TOPONYMS_JSON) {
-            for (uk, ru) in map {
-                expand_uk_ru_inflections(&uk, &ru, &mut expanded);
-            }
-        }
-        // Sort longest-first so multi-word and longer inflections match before shorter stems
-        expanded.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
-        expanded.dedup_by(|a, b| a.0 == b.0);
-        expanded
-    })
-}
-
 /// Cleans Ukrainian Sky-Watch channel text for native Ukrainian (<uk>) Supertonic 3 TTS:
 /// decodes HTML entities, removes channel slang («Оченята», «Сучка» -> «Су-34»),
 /// normalizes «Старе Південне» -> «селище Південне», and preserves authentic Ukrainian toponyms.
@@ -1871,250 +1626,6 @@ pub fn normalize_threat_text_uk_tts(input: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn normalize_threat_text_ru_tts(input: &str) -> String {
-    let mut s = input.replace('’', "'").replace('ʼ', "'");
-    // 1. User hot-reloaded overrides (/sdcard/SophiaHub/toponyms_ru.json) — highest priority
-    for (src, dst) in load_external_toponyms() {
-        let src_low = src.replace('’', "'").replace('ʼ', "'").to_lowercase();
-        s = replace_word_case_insensitive(&s, &src_low, &dst);
-    }
-    // 2. Built-in Zaporizhzhia Oblast + border settlements dictionary (675+ settlements + oblique cases)
-    for (src_low, dst) in builtin_zaporizhzhia_toponyms() {
-        s = replace_word_case_insensitive(&s, src_low, dst);
-    }
-    const PAIRS: &[(&str, &str)] = &[
-        ("Запорізької області", "Запорожской области"),
-        ("Запорізькій області", "Запорожской области"),
-        ("Запорізьку область", "Запорожскую область"),
-        ("Запорізька область", "Запорожская область"),
-        ("Запоріжжя", "Запорожье"),
-        ("Запоріжжю", "Запорожью"),
-        ("Запоріжжі", "Запорожье"),
-        ("Старе Південне", "посёлок Южный"),
-        ("Старого Південного", "посёлка Южный"),
-        ("Старому Південному", "посёлку Южный"),
-        ("Старому Південнім", "посёлке Южный"),
-        ("Старое Южное", "посёлок Южный"),
-        ("Південний", "Южный"),
-        ("південний", "южный"),
-        ("Південного", "Южного"),
-        ("Південному", "Южному"),
-        ("Піски", "Пески"),
-        ("Пісків", "Песков"),
-        ("Балабине", "Балабино"),
-        ("Розумівка", "Розумовка"),
-        ("Розумівки", "Розумовки"),
-        ("Розумівці", "Розумовке"),
-        ("Розумівку", "Розумовку"),
-        ("Розумивка", "Розумовка"),
-        ("Розумивки", "Розумовки"),
-        ("Рощумівка", "Розумовка"),
-        ("Рощумівки", "Розумовки"),
-        ("Рощумивка", "Розумовка"),
-        ("Рощумивки", "Розумовки"),
-        ("Рощумивке", "Розумовке"),
-        ("Леваневського", "Леваневского"),
-        ("Леваневському", "Леваневскому"),
-        ("Леваневський", "Леваневский"),
-        ("Леваневське", "Леваневское"),
-        ("Леванского", "Леваневского"),
-        ("Леванскому", "Леваневскому"),
-        ("Леванский", "Леваневский"),
-        ("Леванское", "Леваневское"),
-        ("Дослідну", "Опытную"),
-        ("Дослідна", "Опытная"),
-        ("Космічний", "Космический"),
-        ("Хортицький", "Хортицкий"),
-        ("Шевченківський", "Шевченковский"),
-        ("Вознесенівський", "Вознесеновский"),
-        ("Олександрівський", "Александровский"),
-        ("Заводський", "Заводской"),
-        ("Дніпровський", "Днепровский"),
-        ("Вільнянськ", "Вольнянск"),
-        ("Комишуваха", "Комышеваха"),
-        ("Степногірськ", "Степногорск"),
-        ("Малокатеринівка", "Малокатериновка"),
-        ("Першотравневого", "посёлка Первомайский"),
-        ("Першотравневому", "посёлку Первомайский"),
-        ("Першотравневім", "посёлке Первомайский"),
-        ("Першотравневе", "посёлок Первомайский"),
-        ("Первомайського", "посёлка Первомайский"),
-        ("Первомайському", "посёлку Первомайский"),
-        ("Первомайський", "посёлок Первомайский"),
-        ("Первомайське", "посёлок Первомайский"),
-        ("Второмайського", "посёлка Второмайский"),
-        ("Второмайському", "посёлку Второмайский"),
-        ("Второмайський", "посёлок Второмайский"),
-        ("Второмайське", "посёлок Второмайский"),
-        ("Мирного", "посёлка Мирный"),
-        ("Мирному", "посёлку Мирный"),
-        ("Мирнім", "посёлке Мирный"),
-        ("Мирне", "посёлок Мирный"),
-        ("Оченята,", ""),
-        ("оченята,", ""),
-        ("Оченята!", ""),
-        ("оченята!", ""),
-        ("Оченята", ""),
-        ("оченята", ""),
-        ("ще одна СУчка", "ещё один Су-34"),
-        ("ще одна сучка", "ещё один Су-34"),
-        ("Ще одна Сучка", "Ещё один Су-34"),
-        ("Ще одна сучка", "Ещё один Су-34"),
-        ("СУчка", "Су-34"),
-        ("Сучка", "Су-34"),
-        ("сучка", "Су-34"),
-        ("сучки", "Су-34"),
-        ("з Ростовщини", "из Ростовской области"),
-        ("з Донеччини", "из Донецкой области"),
-        ("з Херсонщини", "из Херсонской области"),
-        ("з Харківщини", "из Харьковской области"),
-        ("пре на", "движется на"),
-        ("рушить на пускові під", "идёт на пусковые рубежи под"),
-        ("рушить на пускові", "идёт на пусковые рубежи"),
-        ("максимальна увага по КАБ", "максимальная угроза авиабомб"),
-        ("та район", "и район"),
-        ("ще один", "ещё один"),
-        ("ще одна", "ещё одна"),
-        ("у напрямку", "в направлении"),
-        ("в напрямку", "в направлении"),
-        ("напрямок", "направление"),
-        ("Далі на", "Далее на"),
-        ("далі на", "далее на"),
-        ("локаційно чисто", "локационно чисто"),
-        ("відбій", "отбой"),
-        ("Відбій", "Отбой"),
-        ("тривога", "тревога"),
-        ("Тривога", "Тревога"),
-        ("загроза", "угроза"),
-        ("Загроза", "Угроза"),
-        ("вибухи", "взрывы"),
-        ("вибух", "взрыв"),
-        ("Шахеди", "Шахеды"),
-        ("Шахедів", "Шахедов"),
-        ("шахеди", "шахеды"),
-        ("шахедів", "шахедов"),
-        (" та ", " и "),
-        ("північ", "север"),
-        ("південь", "юг"),
-        ("схід", "восток"),
-        ("захід", "запад"),
-        ("БПЛА", "беспилотник"),
-        ("КАБи", "авиабомбы"),
-        ("КАБ", "авиабомба"),
-        ("ППО", "ПВО"),
-        ("РСЗВ", "РСЗО"),
-        ("р-н", "район"),
-        ("н.п.", "населённый пункт"),
-        // Expanded Zaporizhzhia districts & landmarks
-        ("Комунарський", "Коммунарский"),
-        ("Комунарському", "Коммунарском"),
-        ("Бородинський", "Бородинский"),
-        ("Осипенківський", "Осипенковский"),
-        ("Павло-Кічкас", "Павло-Кичкас"),
-        ("Зелений Яр", "Зелёный Яр"),
-        ("Правий берег", "Правый берег"),
-        ("Правого берега", "Правого берега"),
-        ("Лівий берег", "Левый берег"),
-        ("Лівого берега", "Левого берега"),
-        ("Набережна", "Набережная"),
-        ("Хортиця", "Хортица"),
-        ("Хортиці", "Хортице"),
-        ("Дніпрогес", "Днепрогэс"),
-        ("ДніпроГЕС", "Днепрогэс"),
-        ("Оріхів", "Орехов"),
-        ("Оріхова", "Орехова"),
-        ("Оріхову", "Орехову"),
-        ("Оріхові", "Орехове"),
-        ("Військове містечко", "Военный городок"),
-        // Common Ukrainian air-defense channel vocabulary
-        ("укриття", "укрытие"),
-        ("в укриття", "в укрытие"),
-        ("Укриття", "Укрытие"),
-        ("небезпека", "опасность"),
-        ("Небезпека", "Опасность"),
-        ("ракетна", "ракетная"),
-        ("Ракетна", "Ракетная"),
-        ("ракетної", "ракетной"),
-        ("балістика", "баллистика"),
-        ("Балістика", "Баллистика"),
-        ("балістична", "баллистическая"),
-        ("розвідник", "разведчик"),
-        ("ударний", "ударный"),
-        ("ударні", "ударные"),
-        ("рухається", "движется"),
-        ("рухаються", "движутся"),
-        ("летить", "летит"),
-        ("летять", "летят"),
-        ("обережно", "осторожно"),
-        ("Обережно", "Осторожно"),
-        ("дорозвідка", "доразведка"),
-        ("Дорозвідка", "Доразведка"),
-        ("збито", "сбито"),
-        ("Збито", "Сбито"),
-        ("мінус", "минус"),
-        ("Мінус", "Минус"),
-        ("молнія", "молния"),
-        ("Молнія", "Молния"),
-        ("триває", "продолжается"),
-        ("повторний", "повторный"),
-        ("виліт", "вылет"),
-        ("Виліт", "Вылет"),
-        ("авіація", "авиация"),
-        ("борти", "борты"),
-        ("бортів", "бортов"),
-        ("ціль", "цель"),
-        ("цілі", "цели"),
-        ("поруч", "рядом"),
-        ("біля", "возле"),
-        ("над містом", "над городом"),
-        ("місто", "город"),
-        ("місті", "городе"),
-        ("міста", "города"),
-        ("селище", "посёлок"),
-        ("увага", "внимание"),
-        ("Увага", "Внимание"),
-        ("терміново", "срочно"),
-        ("Терміново", "Срочно"),
-        ("можливо", "возможно"),
-        ("ймовірно", "вероятно"),
-        ("працює", "работает"),
-        ("зафіксовано", "зафиксировано"),
-        ("помічено", "замечено"),
-        ("знищено", "уничтожено"),
-        ("перебувайте", "находитесь"),
-        ("безпечному місці", "безопасном месте"),
-        ("Україна", "Украина"),
-        ("України", "Украины"),
-        ("Україні", "Украине"),
-        // Military / channel English terms -> clean Russian
-        ("FPV", "эф пи ви"),
-        ("fpv", "эф пи ви"),
-        ("Shahed", "шахед"),
-        ("shahed", "шахед"),
-        ("SHAHED", "шахед"),
-        ("UAV", "беспилотник"),
-        ("uav", "беспилотник"),
-        ("MLRS", "РСЗО"),
-        ("KAB", "авиабомба"),
-        ("FAB", "авиабомба"),
-        ("GPS", "джи пи эс"),
-    ];
-    for (ua, ru) in PAIRS {
-        if s.contains(ua) {
-            s = s.replace(ua, ru);
-        }
-    }
-    // Clean any remaining stray Ukrainian-only letters so RU TTS engines never stutter
-    s.replace('і', "и")
-        .replace('І', "И")
-        .replace('ї', "и")
-        .replace('Ї', "И")
-        .replace('є', "е")
-        .replace('Є', "Е")
-        .replace('ґ', "г")
-        .replace('Ґ', "Г")
-}
-
 async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &ClassifiedThreat) {
     let sev = threat.severity.as_str();
     let detected_for_tracker = detect_explicit_threat_type(&threat.threat_label)
@@ -2138,7 +1649,7 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
             };
             state.send_device_json(&json!({ "type": "emotion", "emotion": "happy" }));
             state
-                .emit_threat_visual_ex("clear", "Отбой / чисто", &threat.summary, 1, "clear", &threat.zone)
+                .emit_threat_visual_ex("clear", "Відбій / чисто", &threat.summary, 1, "clear", &threat.zone)
                 .await;
             if was_active {
                 state.memory_db.set_emotional_afterglow(
@@ -2318,9 +1829,9 @@ pub fn spawn_channel_monitor(state: Arc<AppState>) {
                                 let mut seen_norm: Vec<String> = Vec::new();
                                 let mut unique_parts: Vec<String> = Vec::new();
                                 let mut top_sev = "clear".to_string();
-                                let mut top_zone = "Отбой / чисто".to_string();
+                                let mut top_zone = "Відбій / чисто".to_string();
                                 let mut top_kind = "air_target".to_string();
-                                let mut top_label = "Воздушная цель".to_string();
+                                let mut top_label = "Повітряна ціль".to_string();
                                 let mut top_count = 1u32;
                                 for it in items {
                                     if severity_rank(&it.severity) >= severity_rank(&top_sev) {
@@ -2465,7 +1976,7 @@ mod tests {
         assert!(looks_like_threat_candidate(&thread.current_body, &thread.combined_text));
         assert_eq!(
             classify_zone_and_severity_thread(&thread.current_body, &thread.ancestor_text, ""),
-            ("critical", "Запорожье • Південний / Космос")
+            ("critical", "Запоріжжя • Південний / Космос")
         );
     }
 
@@ -2498,7 +2009,7 @@ mod tests {
         assert_eq!(thread.threat_type, Some(("shahed", "Шахед")));
         assert_eq!(
             classify_zone_and_severity_thread(&thread.current_body, &thread.ancestor_text, ""),
-            ("clear", "Отбой / чисто")
+            ("clear", "Відбій / чисто")
         );
     }
 
@@ -2517,7 +2028,7 @@ mod tests {
         update_channel_cache(&mut cache, &posts);
         let thread = resolve_post_thread(&posts[0], &cache);
 
-        assert_eq!(thread.threat_type, Some(("shahed_jet", "Реактивный Шахед")));
+        assert_eq!(thread.threat_type, Some(("shahed_jet", "Реактивний Шахед")));
         assert_eq!(detect_explicit_threat_type("Пошкоджено кабель у кабінеті"), None);
         assert_eq!(detect_explicit_threat_type("Пуски КАБів на місто"), Some(("kab", "КАБ")));
     }
@@ -2550,13 +2061,13 @@ mod tests {
         assert_eq!(detect_explicit_threat_type("Пуски РСЗВ по передмістю"), Some(("mlrs", "РСЗВ")));
         assert_eq!(detect_explicit_threat_type("Працює Град, в укриття"), Some(("mlrs", "РСЗВ")));
         assert_eq!(detect_explicit_threat_type("На вулиці +5 градусів, нагорода"), None);
-        assert_eq!(detect_explicit_threat_type("Активність Су-34 на сході"), Some(("aviation", "Тактическая авиация")));
-        assert_eq!(detect_explicit_threat_type("Зліт МіГ-31К"), Some(("ballistic", "Баллистика")));
-        assert_eq!(detect_explicit_threat_type("Ракетна небезпека по області"), Some(("missile", "Ракетная угроза")));
-        assert_eq!(detect_explicit_threat_type("🚀 курс на Запоріжжя"), Some(("missile", "Ракетная угроза")));
+        assert_eq!(detect_explicit_threat_type("Активність Су-34 на сході"), Some(("aviation", "Тактична авіація")));
+        assert_eq!(detect_explicit_threat_type("Зліт МіГ-31К"), Some(("ballistic", "Балістика")));
+        assert_eq!(detect_explicit_threat_type("Ракетна небезпека по області"), Some(("missile", "Ракетна загроза")));
+        assert_eq!(detect_explicit_threat_type("🚀 курс на Запоріжжя"), Some(("missile", "Ракетна загроза")));
         assert_eq!(detect_explicit_threat_type("🛵 над Космосом"), Some(("shahed", "Шахед")));
         assert_eq!(detect_explicit_threat_type("💣 в бік Південного"), Some(("kab", "КАБ")));
-        assert_eq!(detect_explicit_threat_type("Вороже крило над містом"), Some(("recon", "БПЛА-разведчик")));
+        assert_eq!(detect_explicit_threat_type("Вороже крило над містом"), Some(("recon", "БПЛА-розвідник")));
         assert_eq!(detect_explicit_threat_type("Обережно, мавік зі скидом"), Some(("fpv", "FPV-дрон")));
     }
 
@@ -2626,7 +2137,7 @@ mod tests {
 
         let prompt = build_local_4k_threat_prompt("Запоріжжя", &th);
         assert!(prompt.chars().count() < 1200);
-        assert!(prompt.contains("Цель (точно): Шахед"));
+        assert!(prompt.contains("Ціль (точно): Шахед"));
 
         // Weapon lock blocks LLM from turning Шахед into КАБ
         let (locked, kind, label) = enforce_summary_weapon_lock("Пуск КАБ на Запорожье", "critical", &th);
@@ -2645,8 +2156,8 @@ mod tests {
         let th_none = resolve_post_thread(&unknown_post, &HashMap::new());
         let (locked2, kind2, label2) = enforce_summary_weapon_lock("Прилёт КАБ по городу", "critical", &th_none);
         assert_eq!(kind2, "air_target");
-        assert_eq!(label2, "Воздушная цель");
-        assert!(locked2.starts_with("Воздушная цель:"));
+        assert_eq!(label2, "Повітряна ціль");
+        assert!(locked2.starts_with("Повітряна ціль:"));
 
         // Gemini 4 Live model path normalization
         assert_eq!(normalize_gemini_live_channel_model(""), "models/gemini-4-live");
@@ -2698,7 +2209,7 @@ mod tests {
         assert!(all.iter().any(|(k, _)| *k == "molniya"), "must detect molniya: {:?}", all);
 
         let prompt = build_local_4k_threat_prompt("Запорожье", &thread);
-        assert!(prompt.contains("FPV-дрон") && prompt.contains("БПЛА Молния"), "prompt: {}", prompt);
+        assert!(prompt.contains("FPV-дрон") && prompt.contains("БПЛА Молнія"), "prompt: {}", prompt);
 
         // Simulate Gemma dropping "Фпв ЗАЗ" and returning only "Обнаружен БПЛА Молния в районе Розумовки"
         let (locked, _, _) = enforce_summary_weapon_lock(
@@ -2707,40 +2218,21 @@ mod tests {
             &thread,
         );
         assert!(locked.contains("ЗАЗ"), "must restore dropped FPV ZAZ: {}", locked);
-        assert!(locked.contains("Розумовка"), "must keep Rozumovka: {}", locked);
+        assert!(locked.contains("Розумівка"), "must keep Rozumivka: {}", locked);
     }
 
     #[test]
-    fn v298_zaporizhzhia_oblast_toponym_dictionary_and_inflections() {
-        let sample = "БПЛА у напрямку Піски, Комишуваха, Острів, Наталівка, Малий, Розумівка, Новоолександрівка, Балабине, Мар’ївка, Степне, Нижня Хортиця, Канівське";
-        let out = normalize_threat_text_ru_tts(sample);
-        for expected in [
-            "Пески", "Комышеваха", "Остров", "Натальевка", "Малый", "Розумовка",
-            "Новоалександровка", "Балабино", "Марьевка", "Степное", "Нижняя Хортица", "Каневское",
-        ] {
-            assert!(out.contains(expected), "expected '{}' in '{}'", expected, out);
-        }
-
-        // Oblique cases & lowercase
-        let oblique = "летить біля Комишувасі, повз Наталівки, на піски, біля Нижньої Хортиці та Канівського і Балабиного";
-        let out2 = normalize_threat_text_ru_tts(oblique);
-        assert!(out2.contains("Комышевахе"), "got: {}", out2);
-        assert!(out2.contains("Натальевки"), "got: {}", out2);
-        assert!(out2.contains("пески"), "got: {}", out2);
-        assert!(out2.contains("Нижней Хортицы"), "got: {}", out2);
-        assert!(out2.contains("Каневского"), "got: {}", out2);
-        assert!(out2.contains("Балабино"), "got: {}", out2);
-        // Zero leaked Ukrainian-only letters
-        assert!(!out2.contains('і') && !out2.contains('ї') && !out2.contains('є') && !out2.contains('ґ'));
-    }
-
-    #[test]
-    fn v294_local_villages_and_implicit_weapon_inheritance() {
-        let ru = normalize_threat_text_ru_tts("Мирне, Першотравневе та Второмайський — уважно! Біля Мирного БПЛА");
-        assert!(ru.contains("посёлок Мирный"), "got: {}", ru);
-        assert!(ru.contains("посёлок Первомайский"), "got: {}", ru);
-        assert!(ru.contains("посёлок Второмайский"), "got: {}", ru);
-        assert!(ru.contains("посёлка Мирный"), "got: {}", ru);
+    fn v2161_native_uk_tts_normalizer_and_implicit_weapon_inheritance() {
+        let cleaned = normalize_threat_text_uk_tts(
+            "Оченята, ще одна СУчка з Ростовщини пре на Старе Південне &#33; FPV над Розумівкою та Леваневського"
+        );
+        assert!(!cleaned.contains("Оченята"), "must strip slang: {}", cleaned);
+        assert!(!cleaned.contains("СУчка"), "must map slang to Su-34: {}", cleaned);
+        assert!(cleaned.contains("Су-34"), "got: {}", cleaned);
+        assert!(cleaned.contains("селище Південне"), "got: {}", cleaned);
+        assert!(cleaned.contains("еф-пі-ві"), "got: {}", cleaned);
+        assert!(cleaned.contains("Розумівкою") && cleaned.contains("Леваневського"), "must preserve authentic UK toponyms: {}", cleaned);
+        assert!(!cleaned.contains("&#33;"), "must decode numeric HTML entities: {}", cleaned);
 
         assert_eq!(detect_explicit_threat_type("Беспилотник летит на юг").map(|x| x.0), Some("shahed"));
         assert_eq!(detect_explicit_threat_type("Эф-пи-ви дрон над трассой").map(|x| x.0), Some("fpv"));
@@ -2763,7 +2255,6 @@ mod tests {
         let th = resolve_post_thread(&follow, &cache);
         assert_eq!(th.threat_type.map(|x| x.0), Some("kab"));
         let prompt = build_local_4k_threat_prompt("Запоріжжя", &th);
-        assert!(prompt.contains("посёлок Мирный"));
-        assert!(prompt.contains("посёлок Первомайский"));
+        assert!(prompt.contains("Мирне") && prompt.contains("Першотравневе"), "got: {}", prompt);
     }
 }

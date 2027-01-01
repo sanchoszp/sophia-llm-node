@@ -133,8 +133,8 @@ pub async fn trigger_alert_notification(state: Arc<AppState>, active: bool, regi
         state.music.resume_after_voice().await;
     }
 
-    // 3. Voice announcement prompt (normalized to clean Russian for TTS)
-    let ru_region = crate::tg_channel::normalize_threat_text_ru_tts(region);
+    // 3. Voice announcement prompt (Gemma speaks natural Russian directly from the region name)
+    let ru_region = region.trim();
     let prompt = if active {
         format!(
             "Только что включили воздушную тревогу ({}). \
