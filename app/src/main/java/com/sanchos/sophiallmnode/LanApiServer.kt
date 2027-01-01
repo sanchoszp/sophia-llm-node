@@ -161,7 +161,7 @@ class LanApiServer(
   ) {
     Thread({
       try {
-        val modelFile = pickModelFile(requestedModel)
+        val modelFile = pickModelFile(requestedModel, activationPref)
         if (modelFile == null) {
           Log.i(TAG, "Warmup skipped: no downloaded .litertlm/.task model found")
           return@Thread
@@ -217,6 +217,8 @@ class LanApiServer(
     }
   }
 
+  fun isEngineLoaded(): Boolean = activeEngine != null
+
   fun unloadEngine() {
     cancelInFlight()
     synchronized(engineLock) {
@@ -263,17 +265,56 @@ class LanApiServer(
     return found.distinctBy { it.absolutePath }.sortedBy { it.name.lowercase(Locale.US) }
   }
 
-  private fun pickModelFile(requested: String?): File? {
+  private fun isNpuModelFile(f: File): Boolean {
+    val low = f.name.lowercase(Locale.US)
+    return low.contains("npu") ||
+      low.contains("qnn") ||
+      low.contains("sm8550") ||
+      low.contains("sm8650") ||
+      low.contains("sm8750") ||
+      low.contains("sm8850") ||
+      low.contains("qualcomm") ||
+      low.contains("htp")
+  }
+
+  private fun pickBestCandidate(candidates: List<File>, wantNpu: Boolean): File {
+    if (wantNpu) {
+      candidates.firstOrNull { isNpuModelFile(it) }?.let { return it }
+    }
+    val curPath = activeModelPath
+    if (curPath != null) {
+      candidates.firstOrNull { it.absolutePath == curPath }?.let { return it }
+    }
+    candidates.firstOrNull { isNpuModelFile(it) }?.let { return it }
+    return candidates.first()
+  }
+
+  private fun pickModelFile(requested: String?, activationPref: String? = null): File? {
     val models = discoverModels()
     if (models.isEmpty()) return null
     val q = requested?.trim()?.lowercase(Locale.US).orEmpty()
-    if (q.isNotEmpty() && q != "default" && q != "auto") {
+    val wantNpu = activationPref?.trim()?.equals("npu", ignoreCase = true) == true ||
+      q == "npu" || q == "qualcomm" || q == "qnn"
+
+    if (q.isNotEmpty() && q != "default" && q != "auto" && q != "npu" && q != "qualcomm" && q != "qnn") {
       models.firstOrNull { it.name.lowercase(Locale.US) == q }?.let { return it }
-      models.firstOrNull { it.name.lowercase(Locale.US).contains(q) }?.let { return it }
+      val subMatches = models.filter { it.name.lowercase(Locale.US).contains(q) }
+      if (subMatches.isNotEmpty()) return pickBestCandidate(subMatches, wantNpu)
       val normQ = q.replace("_", "-")
-      models.firstOrNull { it.name.lowercase(Locale.US).replace("_", "-").contains(normQ) }
-        ?.let { return it }
+      val normMatches = models.filter { it.name.lowercase(Locale.US).replace("_", "-").contains(normQ) }
+      if (normMatches.isNotEmpty()) return pickBestCandidate(normMatches, wantNpu)
     }
+
+    if (wantNpu) {
+      models.firstOrNull { isNpuModelFile(it) && it.name.lowercase(Locale.US).contains("gemma-4") }?.let { return it }
+      models.firstOrNull { isNpuModelFile(it) }?.let { return it }
+    }
+    val curPath = activeModelPath
+    if (curPath != null) {
+      models.firstOrNull { it.absolutePath == curPath }?.let { return it }
+    }
+    models.firstOrNull { isNpuModelFile(it) && it.name.lowercase(Locale.US).contains("gemma-4") }?.let { return it }
+    models.firstOrNull { isNpuModelFile(it) }?.let { return it }
     return models.firstOrNull { it.name.lowercase(Locale.US).contains("gemma-4-e4b") }
       ?: models.firstOrNull { it.name.lowercase(Locale.US).contains("e4b") }
       ?: models.firstOrNull { it.name.lowercase(Locale.US).contains("gemma-4") }
@@ -1426,7 +1467,8 @@ class LanApiServer(
     }
 
     val requestedModel = req.optString("model", "")
-    val modelFile = pickModelFile(requestedModel)
+    val requestedActivationEarly = req.optString("activation", "").trim().ifEmpty { null }
+    val modelFile = pickModelFile(requestedModel, requestedActivationEarly)
     if (modelFile == null) {
       writeJson(
         out,

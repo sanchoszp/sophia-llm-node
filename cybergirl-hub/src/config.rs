@@ -1033,6 +1033,7 @@ impl AppConfig {
 
     pub fn effective_gallery_activation(&self) -> Option<&'static str> {
         match self.gallery_activation.trim().to_ascii_lowercase().as_str() {
+            "npu" => Some("npu"),
             "fp32" => Some("fp32"),
             "fp16" => Some("fp16"),
             _ => None,

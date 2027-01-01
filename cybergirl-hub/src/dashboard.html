@@ -292,9 +292,10 @@
           <div style="flex:1;">
             <label>Активации GPU</label>
             <select id="galleryActivation">
-              <option value="default">По умолчанию (FP16 на телефоне)</option>
-              <option value="fp16">FP16 (меньше RAM)</option>
-              <option value="fp32">FP32 (для 16 ГБ)</option>
+              <option value="default">По умолчанию (авто NPU/FP16)</option>
+              <option value="npu">NPU (Qualcomm Hexagon / SM8750)</option>
+              <option value="fp16">FP16 GPU (меньше RAM)</option>
+              <option value="fp32">FP32 GPU (для 16 ГБ)</option>
             </select>
           </div>
         </div>

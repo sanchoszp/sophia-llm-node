@@ -252,6 +252,10 @@ pub async fn chat_local_messages_with_format(
     if let Some(rf) = response_format {
         body["response_format"] = rf;
     }
+    {
+        let cfg = state.config.read().await;
+        cfg.apply_gallery_params(&mut body, true);
+    }
 
     let mut req = state
         .http_lan
@@ -298,7 +302,8 @@ pub async fn chat_local_messages_with_format(
         Err(e) => {
             let err = format!("Local Gemma connect error: {}", e);
             let streak = state.llm_router.record_error(&err);
-            if streak >= 3 {
+            let fg_active = state.llm_foreground_count.load(Ordering::Acquire) > 0;
+            if streak >= 5 && !fg_active {
                 state.llm_router.consecutive_failures.store(0, Ordering::Relaxed);
                 state.llm_router.self_heals.fetch_add(1, Ordering::Relaxed);
                 let base_url = endpoint
@@ -306,8 +311,8 @@ pub async fn chat_local_messages_with_format(
                     .trim_end_matches("/chat/completions")
                     .trim_end_matches('/');
                 let unload_url = format!("{}/v1/unload", base_url);
-                warn!("[Watchdog] 3 consecutive LLM failures -> triggering self-heal POST {}", unload_url);
-                append_watchdog_log(&format!("LLM self-heal triggered after 3 failures ({}) -> POST {}", err, unload_url));
+                warn!("[Watchdog] 5 consecutive LLM failures -> triggering self-heal POST {}", unload_url);
+                append_watchdog_log(&format!("LLM self-heal triggered after 5 failures ({}) -> POST {}", err, unload_url));
                 let http = state.http_lan.clone();
                 let key = api_key.clone();
                 tokio::spawn(async move {

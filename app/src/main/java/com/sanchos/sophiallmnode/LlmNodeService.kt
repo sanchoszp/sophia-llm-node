@@ -133,7 +133,10 @@ class LlmNodeService : Service() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+        // Note: TRIM_MEMORY_RUNNING_CRITICAL = 15, while TRIM_MEMORY_UI_HIDDEN = 20,
+        // TRIM_MEMORY_BACKGROUND = 40, TRIM_MEMORY_MODERATE = 60, TRIM_MEMORY_COMPLETE = 80.
+        // Only unload on genuine critical memory pressure (15 or >= 80), never on UI_HIDDEN/BACKGROUND/MODERATE.
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
             Log.w(TAG, "onTrimMemory(level=$level): unloading Gemma LLM engine to protect Hub :8787 from OOM")
             runCatching { server?.unloadEngine() }
             updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
@@ -162,6 +165,7 @@ class LlmNodeService : Service() {
         if (watchdogThread?.isAlive == true) return
         val t = Thread({
             var healthFailStreak = 0
+            var hubOfflineStreak = 0
             while (isRunning) {
                 try {
                     Thread.sleep(30_000L)
@@ -173,7 +177,7 @@ class LlmNodeService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val pm = getSystemService(PowerManager::class.java)
                     val th = pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
-                    if (th >= PowerManager.THERMAL_STATUS_SEVERE) {
+                    if (th >= PowerManager.THERMAL_STATUS_SEVERE && server?.isEngineLoaded() == true) {
                         logWatchdog("Thermal status=$th (>= SEVERE) -> unloading Gemma engine to cool down")
                         runCatching { server?.unloadEngine() }
                         updateNotification("Thermal guard (LLM paused) · ${HubProcessManager.lastStatus}")
@@ -182,8 +186,8 @@ class LlmNodeService : Service() {
 
                 val healthOk = runCatching {
                     val conn = java.net.URL("http://127.0.0.1:8770/health").openConnection() as java.net.HttpURLConnection
-                    conn.connectTimeout = 4000
-                    conn.readTimeout = 4000
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
                     val code = conn.responseCode
                     conn.disconnect()
                     code == 200
@@ -193,17 +197,25 @@ class LlmNodeService : Service() {
                     healthFailStreak = 0
                 } else {
                     healthFailStreak++
-                    if (healthFailStreak >= 3) {
+                    if (healthFailStreak >= 4) {
                         healthFailStreak = 0
-                        logWatchdog(":8770/health failed 3x -> self-heal unloadEngine + refresh WakeLock/WifiLock")
-                        runCatching { server?.unloadEngine() }
+                        if (server?.isEngineLoaded() == true) {
+                            logWatchdog(":8770/health failed 4x -> self-heal unloadEngine + refresh WakeLock/WifiLock")
+                            runCatching { server?.unloadEngine() }
+                        }
                         runCatching { acquireWakeLock() }
                     }
                 }
 
                 if (!HubProcessManager.isHubRunning && hubManager != null) {
-                    logWatchdog("Hub :8787 reported offline -> triggering hubManager.restart()")
-                    runCatching { hubManager?.restart() }
+                    hubOfflineStreak++
+                    if (hubOfflineStreak >= 2) {
+                        hubOfflineStreak = 0
+                        logWatchdog("Hub :8787 offline for 60s -> triggering hubManager.restart()")
+                        runCatching { hubManager?.restart() }
+                    }
+                } else {
+                    hubOfflineStreak = 0
                 }
             }
         }, "sophia-node-watchdog")
