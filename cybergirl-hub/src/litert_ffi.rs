@@ -757,32 +757,25 @@ unsafe fn ensure_engine_locked(
                 backend: "npu",
                 vision: Some("gpu"),
                 audio: Some("cpu"),
-                max_images: 1,
+                max_images: 4,
+            },
+            Attempt {
+                label: "NPU+NPU-vision+CPU-audio",
+                backend: "npu",
+                vision: Some("npu"),
+                audio: Some("cpu"),
+                max_images: 4,
             },
             Attempt {
                 label: "NPU+GPU-vision",
                 backend: "npu",
                 vision: Some("gpu"),
                 audio: None,
-                max_images: 1,
+                max_images: 4,
             },
             Attempt {
                 label: "NPU-text-only",
                 backend: "npu",
-                vision: None,
-                audio: None,
-                max_images: 0,
-            },
-            Attempt {
-                label: "GPU-fallback",
-                backend: "gpu",
-                vision: Some("gpu"),
-                audio: None,
-                max_images: 1,
-            },
-            Attempt {
-                label: "CPU-fallback",
-                backend: "cpu",
                 vision: None,
                 audio: None,
                 max_images: 0,
@@ -821,7 +814,7 @@ unsafe fn ensure_engine_locked(
         .as_deref()
         .and_then(|d| CString::new(d).ok());
 
-    let mut last_err = String::new();
+    let mut all_errs: Vec<String> = Vec::new();
     for att in &attempts {
         let t0 = Instant::now();
         info!(
@@ -845,7 +838,7 @@ unsafe fn ensure_engine_locked(
             &mut settings,
         );
         if let Err(e) = api.check(rc, "engine_settings_create") {
-            last_err = e;
+            all_errs.push(format!("[{}] {}", att.label, e));
             continue;
         }
 
@@ -888,17 +881,18 @@ unsafe fn ensure_engine_locked(
                 return Ok(engine);
             }
             Ok(()) => {
-                last_err = format!("engine_create [{}] returned NULL", att.label);
+                all_errs.push(format!("[{}] engine_create returned NULL", att.label));
             }
             Err(e) => {
                 warn!("[LiteRT-FFI] Attempt [{}] failed: {}", att.label, e);
-                last_err = e;
+                all_errs.push(format!("[{}] {}", att.label, e));
             }
         }
     }
 
-    st.last_init_error = Some(last_err.clone());
-    Err(format!("All LiteRT-LM FFI backends failed: {}", last_err))
+    let summary = all_errs.join(" | ");
+    st.last_init_error = Some(summary.clone());
+    Err(format!("All LiteRT-LM FFI backends failed: {}", summary))
 }
 
 /// Releases the native NPU/GPU engine and frees ~3.85 GB RAM immediately.

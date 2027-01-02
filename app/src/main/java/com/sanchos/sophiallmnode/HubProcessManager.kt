@@ -67,6 +67,9 @@ class HubProcessManager(
                         environment()["HOME"] = dataDir.absolutePath
                         val nativeDir = context.applicationInfo.nativeLibraryDir
                         environment()["SOPHIA_NATIVE_LIB_DIR"] = nativeDir
+                        val prevLd = environment()["LD_LIBRARY_PATH"]
+                        environment()["LD_LIBRARY_PATH"] = if (prevLd.isNullOrBlank()) nativeDir else "$nativeDir:$prevLd"
+                        environment()["ADSP_LIBRARY_PATH"] = "$nativeDir;/system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp"
                         environment()["SOPHIA_CACHE_DIR"] = context.cacheDir.absolutePath
                         environment()["SOPHIA_LITERT_NATIVE"] = if (File(nativeDir, "liblitert-lm.so").exists()) "1" else "0"
                     }
