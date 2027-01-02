@@ -1631,7 +1631,7 @@ async fn classify_threat_post(
             .iter()
             .any(|w| llm_zone_low.contains(w));
             let final_zone = if !llm_zone.is_empty() && !zone_has_weapon && final_sev == llm_sev {
-                llm_zone
+                llm_zone.clone()
             } else {
                 rule_zone.to_string()
             };
