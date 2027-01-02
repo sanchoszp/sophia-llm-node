@@ -477,12 +477,35 @@ async fn api_gallery_health(State(state): State<Arc<AppState>>) -> Json<Value> {
             if r.status().is_success() {
                 if let Ok(v) = r.json::<Value>().await {
                     if let (Some(dst), Some(src_obj)) = (h.as_object_mut(), v.as_object()) {
-                        for k in ["battery_pct", "charging", "thermal_status", "mem_avail_mb", "mem_total_mb", "app_pss_mb"] {
+                        for k in [
+                            "battery_pct",
+                            "charging",
+                            "thermal_status",
+                            "avail_ram_mb",
+                            "total_ram_mb",
+                            "low_memory",
+                            "app_pss_mb",
+                        ] {
                             if let Some(val) = src_obj.get(k) {
                                 dst.insert(k.to_string(), val.clone());
                             }
                         }
                     }
+                }
+            }
+        }
+        // Report actual cybergirl-hub process RSS (now holds LiteRT-LM NPU engine in-process)
+        if let Ok(status_txt) = std::fs::read_to_string("/proc/self/status") {
+            for line in status_txt.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    if let Some(kb_str) = rest.split_whitespace().next() {
+                        if let Ok(kb) = kb_str.parse::<u64>() {
+                            if let Some(dst) = h.as_object_mut() {
+                                dst.insert("app_pss_mb".to_string(), json!(kb / 1024));
+                            }
+                        }
+                    }
+                    break;
                 }
             }
         }

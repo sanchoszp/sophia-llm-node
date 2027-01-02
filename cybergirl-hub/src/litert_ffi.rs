@@ -1638,7 +1638,15 @@ fn execute_chat_sync(req: Value) -> Result<Value, String> {
 
     let (reply, thought, finish_reason, ttft_ms, pre_toks, pre_tps, dec_toks, dec_tps) = send_res?;
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let eff_ttft = if ttft_ms > 0 { ttft_ms } else { elapsed_ms };
+    let eff_ttft = if kv_hit && pre_toks > 0 && pre_tps > 0.0 {
+        let prefill_ms = (pre_toks as f64 / pre_tps) * 1000.0;
+        let first_dec_ms = if dec_tps > 0.0 { 1000.0 / dec_tps } else { 0.0 };
+        ((prefill_ms + first_dec_ms).round() as u64).min(elapsed_ms).max(1)
+    } else if ttft_ms > 0 {
+        ttft_ms
+    } else {
+        elapsed_ms
+    };
 
     record_run_metric(
         eff_ttft,
@@ -1950,7 +1958,9 @@ pub fn chat_completions_stream(
             let elapsed_ms = t0.elapsed().as_millis() as u64;
             let ttft_ms = {
                 let cb_t = cb_ctx.ttft_ms.load(Ordering::Relaxed);
-                if bi_ttft > 0 {
+                if kv_hit && cb_t > 0 {
+                    cb_t
+                } else if bi_ttft > 0 {
                     bi_ttft
                 } else if cb_t > 0 {
                     cb_t
@@ -2072,13 +2082,15 @@ pub fn health_json() -> Value {
     let last_run = runs.last();
     let runs_json: Vec<Value> = runs
         .iter()
+        .rev()
         .map(|r| {
             json!({
+                "ts": r.ts_ms,
                 "ts_ms": r.ts_ms,
                 "prefill_tokens": r.prefill_tokens,
-                "prefill_tps": r.prefill_tps,
+                "prefill_tps": (r.prefill_tps * 100.0).round() / 100.0,
                 "decode_tokens": r.decode_tokens,
-                "decode_tps": r.decode_tps,
+                "decode_tps": (r.decode_tps * 100.0).round() / 100.0,
                 "ttft_ms": r.ttft_ms,
                 "elapsed_ms": r.elapsed_ms,
                 "kv_hit": r.kv_hit,
@@ -2089,7 +2101,7 @@ pub fn health_json() -> Value {
     json!({
         "ok": available,
         "ffi_mode": "rust_c_api",
-        "api_version": "v2.17.2-rust-ffi",
+        "api_version": "v2.17.3-rust-ffi",
         "engine_loaded": loaded,
         "engine_busy": busy,
         "loaded_model": model_name,
