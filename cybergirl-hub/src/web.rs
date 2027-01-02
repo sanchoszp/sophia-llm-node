@@ -19,7 +19,6 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::alerts::trigger_alert_notification;
 use crate::config::AppConfig;
 use crate::gemini::{run_gemini_session, GeminiInbound};
 use crate::state::{AppState, DeviceInfo};
@@ -58,7 +57,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tg_mtproto/send_code", post(api_tg_mtproto_send_code))
         .route("/api/tg_mtproto/sign_in", post(api_tg_mtproto_sign_in))
         .route("/api/tg_mtproto/sync_xlsx", post(api_tg_mtproto_sync_xlsx))
-        .route("/api/alert/test", post(api_alert_test))
         .route("/api/device/emotion", post(api_device_emotion))
         .route("/api/device/display", post(api_device_display))
         .route("/api/device/skin", post(api_device_skin))
@@ -305,23 +303,6 @@ async fn api_music_stop(State(state): State<Arc<AppState>>) -> Json<Value> {
     state.music.stop().await;
     state.send_device_json(&json!({ "type": "clear_audio" }));
     state.push_log("system", "Музыка остановлена").await;
-    Json(json!({ "ok": true }))
-}
-
-#[derive(Deserialize)]
-struct AlertTestReq {
-    active: bool,
-}
-
-async fn api_alert_test(
-    State(state): State<Arc<AppState>>,
-    Json(req): Json<AlertTestReq>,
-) -> Json<Value> {
-    let region = state.alert_status.read().await.region.clone();
-    let st = state.clone();
-    tokio::spawn(async move {
-        trigger_alert_notification(st, req.active, &region).await;
-    });
     Json(json!({ "ok": true }))
 }
 
@@ -841,7 +822,7 @@ async fn handle_device_socket(socket: WebSocket, addr: SocketAddr, state: Arc<Ap
                         continue;
                     }
                     let low_p = prompt.to_lowercase();
-                    let is_urgent = low_p.contains("угроз")
+                    let is_air_threat = low_p.contains("угроз")
                         || low_p.contains("тревог")
                         || low_p.contains("тривог")
                         || low_p.contains("відбій")
@@ -850,6 +831,8 @@ async fn handle_device_socket(socket: WebSocket, addr: SocketAddr, state: Arc<Ap
                         || low_p.contains("шахед")
                         || low_p.contains("каб")
                         || low_p.contains("ракет") || low_p.contains("обновление из канала") || low_p.contains("бпла") || low_p.contains("реактив");
+                    let is_userside_task = low_p.contains("новая заявка в юзерсайд");
+                    let is_urgent = is_air_threat || is_userside_task;
                     let active = gemini_tx.as_ref().map(|t| !t.is_closed()).unwrap_or(false);
                     let in_threat_cooldown = last_urgent_at
                         .map(|t| t.elapsed() < std::time::Duration::from_secs(180))
@@ -858,7 +841,7 @@ async fn handle_device_socket(socket: WebSocket, addr: SocketAddr, state: Arc<Ap
                     if !is_urgent && (active || state.is_voice_speaking_now() || in_threat_cooldown) {
                         info!("Skipped non-urgent proactive prompt (active={}, speaking={}, threat_cooldown={})", active, state.is_voice_speaking_now(), in_threat_cooldown);
                     } else {
-                        if is_urgent {
+                        if is_air_threat {
                             last_urgent_at = Some(std::time::Instant::now());
                         }
                         if active {

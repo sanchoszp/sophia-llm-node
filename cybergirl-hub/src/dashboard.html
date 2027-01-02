@@ -53,7 +53,7 @@
 <div style="max-width:1360px;margin:0 auto;">
   <h1>
     CyberGirl Hub <span id="hubSubtitle" style="font-size:13px;color:var(--muted);font-weight:400;">v2.9 · 100% Локальная Gemma E4B + SQLite Memory + Supertonic 3</span>
-    <span id="alertBadge" class="badge ok">Тревога: проверка...</span>
+    <span id="alertBadge" class="badge ok">🟢 Небо чисто</span>
     <span id="devBadge" class="badge ok">Устройств: 0</span>
     <span id="telBadge" class="badge" style="background:rgba(8,145,178,0.18);color:#22d3ee;border:1px solid rgba(34,211,238,0.35);">⚡ LLM: — мс · KV: —% · Fast: 0</span>
     <span id="npuBadge" class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(52,211,153,0.35);">🚀 NPU: — t/s · RAM: — ГБ</span>
@@ -137,22 +137,10 @@
       </div>
     </div>
 
-    <!-- Air Raid Alerts -->
+    <!-- Air Raid Alerts (Sky-Watch Telegram Channel) -->
     <div class="card">
-      <h2>Воздушные тревоги и отбои</h2>
-      <div class="chk"><input id="alertsEn" type="checkbox"><span>Мониторинг тревог активен</span></div>
-      <label>Регион (область для режима без токена)</label>
-      <input id="alertOblast" type="text" placeholder="Запорізька область">
-      <label>Токен alerts.in.ua (опционально — без него работает резервный API)</label>
-      <input id="alertToken" type="password" placeholder="Оставь пустым или вставь токен с alerts.in.ua">
-      <label>UID региона alerts.in.ua (564 = м. Запоріжжя, 12 = Запорізька обл.)</label>
-      <input id="alertUid" type="text" placeholder="564">
-      <div id="alertInfo" style="margin-top:10px;font-size:12px;color:var(--muted);"></div>
-      <div class="row">
-        <button class="danger" onclick="testAlert(true)">Тест: ТРИВОГА</button>
-        <button class="sec" onclick="testAlert(false)">Тест: ВІДБІЙ</button>
-      </div>
-      <div class="chk" style="margin-top:12px;"><input id="tgChanEn" type="checkbox" onchange="saveConfig()"><span>Мониторинг Telegram-канала угроз (озвучка)</span></div>
+      <h2>Дежурный по небу (Очі Всюди)</h2>
+      <div class="chk"><input id="tgChanEn" type="checkbox" onchange="saveConfig()"><span>Мониторинг Telegram-канала угроз (озвучка)</span></div>
       <label>Канал(ы) без @ или с @ (через запятую)</label>
       <div class="row">
         <input id="tgChanUser" style="flex:1;" type="text" placeholder="eyes_everywhere_ua" onchange="saveConfig()">
@@ -778,10 +766,6 @@ async function loadConfig() {
   document.getElementById('enSearch').checked = !!cfgCache.enable_google_search;
   document.getElementById('enPc').checked = !!cfgCache.enable_pc_control;
   document.getElementById('idleTimeout').value = cfgCache.session_idle_timeout_secs || 20;
-  document.getElementById('alertsEn').checked = !!cfgCache.alerts_enabled;
-  document.getElementById('alertOblast').value = cfgCache.alerts_oblast_name || '';
-  document.getElementById('alertToken').value = cfgCache.alerts_in_ua_token || '';
-  document.getElementById('alertUid').value = cfgCache.alerts_region_uid || '564';
   document.getElementById('tgChanEn').checked = cfgCache.tg_channel_monitor_enabled !== false;
   document.getElementById('tgChanUser').value = cfgCache.tg_channel_username || 'eyes_everywhere_ua';
   document.getElementById('tgChanReg').value = cfgCache.tg_channel_region_filter || 'Запоріжжя, Запорізька область';
@@ -888,10 +872,6 @@ async function saveConfig() {
   cfgCache.enable_google_search = document.getElementById('enSearch').checked;
   cfgCache.enable_pc_control = document.getElementById('enPc').checked;
   cfgCache.session_idle_timeout_secs = Math.max(5, parseInt(document.getElementById('idleTimeout').value, 10) || 20);
-  cfgCache.alerts_enabled = document.getElementById('alertsEn').checked;
-  cfgCache.alerts_oblast_name = document.getElementById('alertOblast').value.trim();
-  cfgCache.alerts_in_ua_token = document.getElementById('alertToken').value.trim();
-  cfgCache.alerts_region_uid = document.getElementById('alertUid').value.trim();
   cfgCache.tg_channel_monitor_enabled = document.getElementById('tgChanEn').checked;
   cfgCache.tg_channel_username = document.getElementById('tgChanUser').value.trim() || 'eyes_everywhere_ua';
   cfgCache.tg_channel_region_filter = document.getElementById('tgChanReg').value.trim() || 'Запоріжжя, Запорізька область';
@@ -1245,10 +1225,6 @@ async function nextMusic() {
   document.getElementById('nowPlaying').textContent = d.ok ? ('Играет: ' + d.title) : (d.error || '');
 }
 
-async function testAlert(active) {
-  await fetch('/api/alert/test', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({active}) });
-}
-
 async function setEmo(emotion) {
   await fetch('/api/device/emotion', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({emotion}) });
 }
@@ -1440,11 +1416,23 @@ async function pollStatus() {
     const s = await r.json();
 
     const ab = document.getElementById('alertBadge');
-    ab.className = 'badge ' + (s.alert.active ? 'warn' : 'ok');
-    ab.textContent = s.alert.active ? ('ТРИВОГА: ' + s.alert.region) : ('Спокойно: ' + s.alert.region);
-    document.getElementById('alertInfo').textContent =
-      `Источник: ${s.alert.source} | Проверка: ${s.alert.last_check || '—'}` +
-      (s.alert.last_error ? ` | Ошибка: ${s.alert.last_error}` : '');
+    if (ab) {
+      const lt = s.latest_threat;
+      if (lt && lt.id > 0 && lt.severity === 'critical') {
+        ab.className = 'badge warn';
+        ab.textContent = '🔴 ' + (lt.zone || 'Загроза');
+      } else if (lt && lt.id > 0 && lt.severity === 'warning') {
+        ab.className = 'badge';
+        ab.style.background = 'rgba(255,204,48,0.18)';
+        ab.style.color = '#ffe082';
+        ab.textContent = '🟡 ' + (lt.zone || 'Область');
+      } else {
+        ab.className = 'badge ok';
+        ab.style.background = '';
+        ab.style.color = '';
+        ab.textContent = '🟢 Небо чисто';
+      }
+    }
 
     document.getElementById('devBadge').textContent = 'Устройств: ' + s.devices.length;
     document.getElementById('devList').innerHTML = s.devices.length

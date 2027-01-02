@@ -1,4 +1,3 @@
-mod alerts;
 mod audio;
 mod config;
 mod diary;
@@ -107,8 +106,6 @@ async fn main() {
     };
     state.music.set_phone_url(init_phone_url).await;
 
-    // Start background air raid alert monitor
-    alerts::spawn_alert_monitor(state.clone());
     telegram::spawn_telegram_bot(state.clone());
     proactive::spawn_proactive_monitor(state.clone());
     tg_channel::spawn_channel_monitor(state.clone());
@@ -185,6 +182,7 @@ async fn main() {
     web_agent::spawn_web_monitor_loop(state.clone());
     tuya::spawn_tuya_scheduler(state.clone());
     userside::spawn_userside_monitor(state.clone());
+    local_voice::spawn_phone_proactive_speaker(state.clone());
     zoe_power::spawn_zoe_outage_monitor(state.clone());
     living_core::spawn_living_core_loop(state.clone());
     thought_stream::spawn_thought_stream_loop(state.clone());
