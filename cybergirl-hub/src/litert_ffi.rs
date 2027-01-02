@@ -1870,7 +1870,7 @@ pub fn chat_completions_stream(
                     if want_reuse {
                         clear_cached_conv_locked(&api, &mut st);
                     }
-                    let c = create_conversation(
+                    match create_conversation(
                         &api,
                         engine,
                         &prep.system_text,
@@ -1882,15 +1882,19 @@ pub fn chat_completions_stream(
                         prep.enable_thinking,
                         prep.thinking_budget,
                         prep.constraint.is_some(),
-                    )?;
-                    if want_reuse {
-                        st.cached_conv = c;
-                        st.cached_session_id = Some(prep.session_id.clone());
-                        st.cached_session_sig = Some(session_sig);
-                        st.cached_turn_count = 0;
-                        st.cached_tokens_used = prep.initial_context_est;
+                    ) {
+                        Ok(c) => {
+                            if want_reuse {
+                                st.cached_conv = c;
+                                st.cached_session_id = Some(prep.session_id.clone());
+                                st.cached_session_sig = Some(session_sig);
+                                st.cached_turn_count = 0;
+                                st.cached_tokens_used = prep.initial_context_est;
+                            }
+                            Ok(c)
+                        }
+                        Err(e) => Err(e),
                     }
-                    Ok(c)
                 }
             } {
                 Ok(c) => c,
