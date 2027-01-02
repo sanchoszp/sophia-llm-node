@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       use_patched_litertlm_jni:
-        description: "Bundle patched liblitertlm_jni.so from latest build-litertlm-jni artifact"
+        description: "Bundle patched liblitertlm_jni.so + liblitert-lm.so (Rust FFI) from latest build-litertlm-jni artifact"
         required: false
         type: boolean
         default: true
@@ -125,7 +125,7 @@ jobs:
           ls -lh app/src/main/assets/qnnlibs/ || true
           readelf -d app/src/main/jniLibs/arm64-v8a/libstable_diffusion_core.so 2>/dev/null | grep NEEDED || true
 
-      - name: Fetch patched liblitertlm_jni.so from build-litertlm-jni artifact
+      - name: Fetch patched liblitertlm_jni.so + liblitert-lm.so from build-litertlm-jni artifact
         if: ${{ inputs.use_patched_litertlm_jni != false }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,7 +136,7 @@ jobs:
             echo "::warning::No successful build-litertlm-jni.yml run found; using stock liblitertlm_jni.so from Maven AAR."
             exit 0
           fi
-          echo "Downloading patched liblitertlm_jni.so from run #$RUN_ID..."
+          echo "Downloading patched LiteRT-LM libs from run #$RUN_ID..."
           rm -rf /tmp/litertlm_jni_art
           mkdir -p /tmp/litertlm_jni_art app/src/main/jniLibs/arm64-v8a
           if gh run download "$RUN_ID" --repo "${{ github.repository }}" --pattern "litertlm-jni-arm64-v8a-*" -D /tmp/litertlm_jni_art; then
@@ -149,6 +149,17 @@ jobs:
               sha256sum app/src/main/jniLibs/arm64-v8a/liblitertlm_jni.so
             else
               echo "::warning::Artifact from run #$RUN_ID did not contain liblitertlm_jni.so; using stock AAR."
+            fi
+
+            CAPI_FILE="$(find /tmp/litertlm_jni_art -name 'liblitert-lm.so' -type f | head -n 1)"
+            if [ -n "$CAPI_FILE" ]; then
+              cp "$CAPI_FILE" app/src/main/jniLibs/arm64-v8a/liblitert-lm.so
+              chmod 644 app/src/main/jniLibs/arm64-v8a/liblitert-lm.so
+              echo "Bundled patched liblitert-lm.so (Rust native FFI C API):"
+              ls -lh app/src/main/jniLibs/arm64-v8a/liblitert-lm.so
+              sha256sum app/src/main/jniLibs/arm64-v8a/liblitert-lm.so
+            else
+              echo "::warning::Artifact from run #$RUN_ID did not contain liblitert-lm.so; re-run build-litertlm-jni.yml to enable Rust FFI."
             fi
           else
             echo "::warning::Artifact from run #$RUN_ID could not be downloaded (expired?); using stock AAR."
