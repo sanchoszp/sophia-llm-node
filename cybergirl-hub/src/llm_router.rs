@@ -61,6 +61,7 @@ impl LlmRouterStats {
         let thermal = self.thermal_status.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
         json!({
             "mode": "local_only",
+            "rust_ffi_active": crate::litert_ffi::is_available(),
             "interactive_calls": self.interactive_calls.load(Ordering::Relaxed),
             "alert_calls": self.alert_calls.load(Ordering::Relaxed),
             "bg_calls": self.bg_calls.load(Ordering::Relaxed),
@@ -257,16 +258,55 @@ pub async fn chat_local_messages_with_format(
         cfg.apply_gallery_params(&mut body, true);
     }
 
-    let mut req = state
-        .http_lan
-        .post(&endpoint)
-        .timeout(Duration::from_secs(timeout_secs.max(10)))
-        .json(&body);
-    if !api_key.is_empty() {
-        req = req.bearer_auth(&api_key);
-    }
+    let is_local_loopback = endpoint.starts_with("http://127.0.0.1")
+        || endpoint.starts_with("http://localhost")
+        || endpoint.starts_with("http://[::1]");
+    let use_native_ffi = is_local_loopback && crate::litert_ffi::is_available();
 
-    let result = match req.send().await {
+    let result = if use_native_ffi {
+        match crate::litert_ffi::chat_completions_json(body.clone(), timeout_secs).await {
+            Ok(v) => {
+                let content = v["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if content.is_empty() {
+                    let err = "Local Gemma (Rust FFI) returned empty content".to_string();
+                    state.llm_router.record_error(&err);
+                    Err(err)
+                } else {
+                    state.llm_router.record_success();
+                    Ok(content)
+                }
+            }
+            Err(e) => {
+                let err = format!("Local Gemma (Rust FFI) error: {}", e);
+                let streak = state.llm_router.record_error(&err);
+                let fg_active = state.llm_foreground_count.load(Ordering::Acquire) > 0;
+                if streak >= 5 && !fg_active {
+                    state.llm_router.consecutive_failures.store(0, Ordering::Relaxed);
+                    state.llm_router.self_heals.fetch_add(1, Ordering::Relaxed);
+                    warn!("[Watchdog] 5 consecutive Rust FFI LLM failures -> unloading native engine");
+                    append_watchdog_log(&format!("LLM FFI self-heal triggered after 5 failures ({}) -> unload_engine()", err));
+                    tokio::task::spawn_blocking(|| {
+                        crate::litert_ffi::unload_engine();
+                    });
+                }
+                Err(err)
+            }
+        }
+    } else {
+        let mut req = state
+            .http_lan
+            .post(&endpoint)
+            .timeout(Duration::from_secs(timeout_secs.max(10)))
+            .json(&body);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+
+        match req.send().await {
         Ok(resp) => {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -325,6 +365,7 @@ pub async fn chat_local_messages_with_format(
             }
             Err(err)
         }
+    }
     };
 
     // Release foreground/bg tracking cleanly

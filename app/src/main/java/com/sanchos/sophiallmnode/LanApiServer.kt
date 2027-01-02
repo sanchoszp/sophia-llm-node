@@ -168,11 +168,88 @@ class LanApiServer(
     return s.localPort
   }
 
+  fun isRustNativeLlmActive(): Boolean {
+    return File(ctx.applicationInfo.nativeLibraryDir, "liblitert-lm.so").exists()
+  }
+
+  private fun proxyToRustHub(
+    method: String,
+    path: String,
+    bodyBytes: ByteArray,
+    out: OutputStream,
+  ): Boolean {
+    return try {
+      val conn = (java.net.URL("http://127.0.0.1:8787$path").openConnection() as java.net.HttpURLConnection).apply {
+        requestMethod = method
+        connectTimeout = 5_000
+        readTimeout = 200_000
+        doInput = true
+        if (bodyBytes.isNotEmpty() || method == "POST") {
+          doOutput = true
+          setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+      }
+      if (bodyBytes.isNotEmpty()) {
+        conn.outputStream.use { it.write(bodyBytes) }
+      }
+      val status = conn.responseCode
+      val reason = conn.responseMessage ?: "OK"
+      val contentType = conn.contentType ?: "application/json; charset=utf-8"
+      val isSse = contentType.contains("text/event-stream", ignoreCase = true)
+      val inpStream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+      if (isSse) {
+        val hdr = "HTTP/1.1 $status $reason\r\n" +
+          "Content-Type: text/event-stream; charset=utf-8\r\n" +
+          "Cache-Control: no-cache\r\n" +
+          "Connection: close\r\n" +
+          "Access-Control-Allow-Origin: *\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val buf = ByteArray(4096)
+        inpStream?.use { s ->
+          while (true) {
+            val n = s.read(buf)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            out.flush()
+          }
+        }
+      } else {
+        val respBytes = inpStream?.use { it.readBytes() } ?: ByteArray(0)
+        val hdr = "HTTP/1.1 $status $reason\r\n" +
+          "Content-Type: $contentType\r\n" +
+          "Content-Length: ${respBytes.size}\r\n" +
+          "Connection: close\r\n" +
+          "Access-Control-Allow-Origin: *\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.US_ASCII))
+        out.write(respBytes)
+        out.flush()
+      }
+      conn.disconnect()
+      false
+    } catch (e: Exception) {
+      Log.w(TAG, "proxyToRustHub($path) failed: ${e.message}")
+      writeJson(
+        out,
+        502,
+        "Bad Gateway",
+        JSONObject().put("ok", false).put("error", "Rust FFI hub proxy failed: ${e.message}").toString(),
+        false,
+      )
+      false
+    }
+  }
+
   fun warmupAsync(
     requestedModel: String? = null,
     maxNumTokens: Int = DEFAULT_CONTEXT_TOKENS,
     activationPref: String? = null,
   ) {
+    if (isRustNativeLlmActive()) {
+      Log.i(TAG, "Skipping Kotlin LLM warmup (Rust native FFI liblitert-lm.so active)")
+      return
+    }
+
     Thread({
       try {
         val modelFile = pickModelFile(requestedModel, activationPref)
@@ -889,23 +966,39 @@ class LanApiServer(
           writeJson(out, 200, "OK", JSONObject().put("ok", true).put("warming_up", true).put("activation", reqAct ?: "default(fp16)").toString(), keepAlive)
         }
 
-        method == "POST" && path == "/unload" -> {
-          unloadEngine()
-          writeJson(out, 200, "OK", JSONObject().put("ok", true).put("unloaded", true).toString(), keepAlive)
+        method == "POST" && (path == "/unload" || path == "/v1/unload") -> {
+          if (isRustNativeLlmActive()) {
+            keepAlive = proxyToRustHub("POST", "/v1/unload", bodyBytes, out)
+          } else {
+            unloadEngine()
+            writeJson(out, 200, "OK", JSONObject().put("ok", true).put("unloaded", true).toString(), keepAlive)
+          }
         }
 
         method == "POST" && path == "/v1/sessions/reset" -> {
-          resetSession()
-          writeJson(out, 200, "OK", JSONObject().put("ok", true).put("reset", true).toString(), keepAlive)
+          if (isRustNativeLlmActive()) {
+            keepAlive = proxyToRustHub("POST", "/v1/sessions/reset", bodyBytes, out)
+          } else {
+            resetSession()
+            writeJson(out, 200, "OK", JSONObject().put("ok", true).put("reset", true).toString(), keepAlive)
+          }
         }
 
         method == "POST" && path == "/v1/sessions/cancel" -> {
-          val cancelled = cancelInFlight()
-          writeJson(out, 200, "OK", JSONObject().put("ok", true).put("cancelled", cancelled).toString(), keepAlive)
+          if (isRustNativeLlmActive()) {
+            keepAlive = proxyToRustHub("POST", "/v1/sessions/cancel", bodyBytes, out)
+          } else {
+            val cancelled = cancelInFlight()
+            writeJson(out, 200, "OK", JSONObject().put("ok", true).put("cancelled", cancelled).toString(), keepAlive)
+          }
         }
 
         method == "POST" && path == "/v1/chat/completions" -> {
-          keepAlive = handleChatCompletions(bodyBytes, out, keepAlive)
+          keepAlive = if (isRustNativeLlmActive()) {
+            proxyToRustHub("POST", "/v1/chat/completions", bodyBytes, out)
+          } else {
+            handleChatCompletions(bodyBytes, out, keepAlive)
+          }
         }
 
         method == "POST" && path == "/v1/audio/decode" -> {
@@ -1193,6 +1286,7 @@ class LanApiServer(
     val resp = JSONObject().apply {
       put("ok", true)
       put("api_version", API_VERSION)
+      put("rust_native_ffi", isRustNativeLlmActive())
       put("loaded_model", activeModelName ?: JSONObject.NULL)
       put("backend", activeBackendName)
       put("max_context_tokens", activeMaxTokens)

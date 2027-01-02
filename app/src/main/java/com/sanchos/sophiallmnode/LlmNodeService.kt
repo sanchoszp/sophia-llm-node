@@ -36,7 +36,7 @@ class LlmNodeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_UNLOAD -> {
-                server?.unloadEngine()
+                unloadAllEngines()
                 updateNotification("LLM unloaded · ${HubProcessManager.lastStatus}")
                 return START_STICKY
             }
@@ -138,7 +138,7 @@ class LlmNodeService : Service() {
         // Only unload on genuine critical memory pressure (15 or >= 80), never on UI_HIDDEN/BACKGROUND/MODERATE.
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
             Log.w(TAG, "onTrimMemory(level=$level): unloading Gemma LLM engine to protect Hub :8787 from OOM")
-            runCatching { server?.unloadEngine() }
+            runCatching { unloadAllEngines() }
             updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
         }
     }
@@ -146,8 +146,22 @@ class LlmNodeService : Service() {
     override fun onLowMemory() {
         super.onLowMemory()
         Log.w(TAG, "onLowMemory(): unloading Gemma LLM engine to keep Hub :8787 alive")
-        runCatching { server?.unloadEngine() }
+        runCatching { unloadAllEngines() }
         updateNotification("LLM unloaded (low RAM) · ${HubProcessManager.lastStatus}")
+    }
+
+    private fun unloadAllEngines() {
+        runCatching { server?.unloadEngine() }
+        Thread {
+            runCatching {
+                val conn = java.net.URL("http://127.0.0.1:8787/v1/unload").openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 3000
+                conn.readTimeout = 5000
+                conn.responseCode
+                conn.disconnect()
+            }
+        }.start()
     }
 
     private fun logWatchdog(msg: String) {
@@ -177,9 +191,9 @@ class LlmNodeService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val pm = getSystemService(PowerManager::class.java)
                     val th = pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
-                    if (th >= PowerManager.THERMAL_STATUS_SEVERE && server?.isEngineLoaded() == true) {
+                    if (th >= PowerManager.THERMAL_STATUS_SEVERE && (server?.isEngineLoaded() == true || server?.isRustNativeLlmActive() == true)) {
                         logWatchdog("Thermal status=$th (>= SEVERE) -> unloading Gemma engine to cool down")
-                        runCatching { server?.unloadEngine() }
+                        runCatching { unloadAllEngines() }
                         updateNotification("Thermal guard (LLM paused) · ${HubProcessManager.lastStatus}")
                     }
                 }
@@ -201,7 +215,7 @@ class LlmNodeService : Service() {
                         healthFailStreak = 0
                         if (server?.isEngineLoaded() == true) {
                             logWatchdog(":8770/health failed 4x -> self-heal unloadEngine + refresh WakeLock/WifiLock")
-                            runCatching { server?.unloadEngine() }
+                            runCatching { unloadAllEngines() }
                         }
                         runCatching { acquireWakeLock() }
                     }

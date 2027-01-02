@@ -65,6 +65,10 @@ class HubProcessManager(
                         environment()["TMPDIR"] = context.cacheDir.absolutePath
                         environment()["RUST_LOG"] = "cybergirl_hub=info,warn"
                         environment()["HOME"] = dataDir.absolutePath
+                        val nativeDir = context.applicationInfo.nativeLibraryDir
+                        environment()["SOPHIA_NATIVE_LIB_DIR"] = nativeDir
+                        environment()["SOPHIA_CACHE_DIR"] = context.cacheDir.absolutePath
+                        environment()["SOPHIA_LITERT_NATIVE"] = if (File(nativeDir, "liblitert-lm.so").exists()) "1" else "0"
                     }
                     appendLog("Starting cybergirl-hub in ${dataDir.absolutePath} ...")
                     val p = pb.start()

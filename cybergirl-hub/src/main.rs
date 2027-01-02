@@ -46,6 +46,7 @@ mod p4_cmd_center;
 mod led_strip;
 mod tool_runtime;
 mod agi_engine;
+mod litert_ffi;
 mod llm_router;
 mod memory_db;
 mod conversation;
@@ -105,6 +106,13 @@ async fn main() {
         (c.bind_addr.clone(), c.vitals_bind_addr.clone(), c.gallery_llm_url.clone())
     };
     state.music.set_phone_url(init_phone_url).await;
+
+    if litert_ffi::is_available() {
+        info!("LiteRT-LM native Rust FFI active (liblitert-lm.so) — starting background NPU warmup");
+        litert_ffi::warmup_async();
+    } else {
+        info!("LiteRT-LM native Rust FFI not bundled — using HTTP :8770 fallback");
+    }
 
     telegram::spawn_telegram_bot(state.clone());
     proactive::spawn_proactive_monitor(state.clone());

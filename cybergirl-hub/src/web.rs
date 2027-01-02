@@ -73,6 +73,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/nvidia/models", get(api_nvidia_models))
         .route("/api/gallery/health", get(api_gallery_health))
         .route("/api/gallery/unload", post(api_gallery_unload))
+        .route("/api/litert/health", get(api_litert_health))
+        .route("/v1/chat/completions", post(api_litert_chat_completions))
+        .route("/v1/unload", post(api_litert_unload))
+        .route("/v1/sessions/reset", post(api_litert_session_reset))
+        .route("/v1/sessions/cancel", post(api_litert_session_cancel))
         .route("/api/bg_llm/health", get(api_bg_llm_health))
         .route("/api/silero/health", get(api_silero_health))
         .route("/api/supertonic/health", get(api_supertonic_health))
@@ -454,6 +459,35 @@ fn normalized_gallery_url(raw: &str) -> String {
 }
 
 async fn api_gallery_health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    if crate::litert_ffi::is_available() {
+        let mut h = crate::litert_ffi::health_json();
+        // Merge phone battery / thermal / RAM metrics from lightweight Kotlin :8770 /health
+        let (raw_url, api_key) = {
+            let c = state.config.read().await;
+            (c.gallery_llm_url.clone(), c.gallery_llm_api_key.clone())
+        };
+        let base = normalized_gallery_url(&raw_url);
+        if let Ok(r) = crate::config::apply_bearer_auth(
+            state.http_lan.get(format!("{}/health", base)).timeout(std::time::Duration::from_secs(2)),
+            &api_key,
+        )
+        .send()
+        .await
+        {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    if let (Some(dst), Some(src_obj)) = (h.as_object_mut(), v.as_object()) {
+                        for k in ["battery_pct", "charging", "thermal_status", "mem_avail_mb", "mem_total_mb", "app_pss_mb"] {
+                            if let Some(val) = src_obj.get(k) {
+                                dst.insert(k.to_string(), val.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return Json(h);
+    }
     let (raw_url, api_key) = {
         let c = state.config.read().await;
         (c.gallery_llm_url.clone(), c.gallery_llm_api_key.clone())
@@ -647,6 +681,12 @@ async fn api_bg_llm_health(State(state): State<Arc<AppState>>) -> Json<Value> {
 }
 
 async fn api_gallery_unload(State(state): State<Arc<AppState>>) -> Json<Value> {
+    if crate::litert_ffi::is_available() {
+        let unloaded = tokio::task::spawn_blocking(crate::litert_ffi::unload_engine)
+            .await
+            .unwrap_or(false);
+        return Json(json!({ "ok": true, "unloaded": unloaded, "ffi_mode": "rust_c_api" }));
+    }
     let (raw_url, api_key) = {
         let c = state.config.read().await;
         (c.gallery_llm_url.clone(), c.gallery_llm_api_key.clone())
@@ -3049,4 +3089,60 @@ mod backup_zip_tests {
 
 async fn api_rhythm_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(state.memory_db.rhythm_status_json())
+}
+
+
+// ── Native LiteRT-LM Rust FFI Endpoints (direct C API, zero Kotlin/JNI hop) ──
+
+async fn api_litert_health() -> Json<Value> {
+    Json(crate::litert_ffi::health_json())
+}
+
+async fn api_litert_unload() -> Json<Value> {
+    let unloaded = tokio::task::spawn_blocking(crate::litert_ffi::unload_engine)
+        .await
+        .unwrap_or(false);
+    Json(json!({ "ok": true, "unloaded": unloaded, "ffi_mode": "rust_c_api" }))
+}
+
+async fn api_litert_session_reset() -> Json<Value> {
+    let _ = tokio::task::spawn_blocking(crate::litert_ffi::reset_session).await;
+    Json(json!({ "ok": true, "reset": true, "ffi_mode": "rust_c_api" }))
+}
+
+async fn api_litert_session_cancel() -> Json<Value> {
+    let cancelled = crate::litert_ffi::cancel_in_flight();
+    Json(json!({ "ok": true, "cancelled": cancelled, "ffi_mode": "rust_c_api" }))
+}
+
+async fn api_litert_chat_completions(Json(req): Json<Value>) -> axum::response::Response {
+    if !crate::litert_ffi::is_available() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "LiteRT-LM native Rust FFI (liblitert-lm.so) is not available" })),
+        )
+            .into_response();
+    }
+    let stream = req.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
+    if stream {
+        match crate::litert_ffi::chat_completions_stream(req) {
+            Ok(rx) => {
+                let sse_stream = futures_util::stream::unfold(rx, |mut r| async move {
+                    let msg = r.recv().await?;
+                    let ev: Result<axum::response::sse::Event, std::convert::Infallible> =
+                        Ok(axum::response::sse::Event::default().data(msg));
+                    Some((ev, r))
+                });
+                axum::response::sse::Sse::new(sse_stream)
+                    .keep_alive(axum::response::sse::KeepAlive::default())
+                    .into_response()
+            }
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        }
+    } else {
+        match crate::litert_ffi::chat_completions_json(req, 180).await {
+            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        }
+    }
 }
