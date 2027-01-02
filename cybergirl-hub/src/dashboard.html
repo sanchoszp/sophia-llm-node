@@ -153,6 +153,12 @@
         <option value="local" selected>Только локальная Gemma E4B (:8770, приоритет угроз)</option>
       </select>
       <div id="skyLevelBadge" style="font-size:12px;margin-top:6px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.04);color:var(--muted);">🛡️ Дежурный по небу: ожидание</div>
+      <div class="chk" style="margin-top:6px;"><input id="tgChanAuditLog" type="checkbox" onchange="saveConfig();refreshSkyAuditMeta();"><span>📝 Писать аудит-лог угроз (сырые посты + ответы Софии)</span></div>
+      <div class="row" style="margin-top:4px;gap:6px;align-items:center;">
+        <button class="sec" style="padding:4px 8px;font-size:11px;" onclick="window.location.href='/api/channel/audit_log'">⬇ Скачать лог</button>
+        <button class="sec" style="padding:4px 8px;font-size:11px;" onclick="clearSkyAuditLog()">🗑 Очистить</button>
+        <span id="skyAuditMeta" style="font-size:11px;color:var(--muted);"></span>
+      </div>
       <div class="row" style="margin-top:8px;align-items:center;gap:8px;">
         <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;">
           <input id="dailyReflEn" type="checkbox" onchange="saveConfig()"> 🪞 Вечерние итоги дня Софии в Telegram
@@ -767,6 +773,8 @@ async function loadConfig() {
   document.getElementById('enPc').checked = !!cfgCache.enable_pc_control;
   document.getElementById('idleTimeout').value = cfgCache.session_idle_timeout_secs || 20;
   document.getElementById('tgChanEn').checked = cfgCache.tg_channel_monitor_enabled !== false;
+  if (document.getElementById('tgChanAuditLog')) document.getElementById('tgChanAuditLog').checked = cfgCache.tg_channel_audit_log_enabled !== false;
+  refreshSkyAuditMeta();
   document.getElementById('tgChanUser').value = cfgCache.tg_channel_username || 'eyes_everywhere_ua';
   document.getElementById('tgChanReg').value = cfgCache.tg_channel_region_filter || 'Запоріжжя, Запорізька область';
   if (document.getElementById('tgChanLlmMode')) document.getElementById('tgChanLlmMode').value = 'local';
@@ -873,6 +881,7 @@ async function saveConfig() {
   cfgCache.enable_pc_control = document.getElementById('enPc').checked;
   cfgCache.session_idle_timeout_secs = Math.max(5, parseInt(document.getElementById('idleTimeout').value, 10) || 20);
   cfgCache.tg_channel_monitor_enabled = document.getElementById('tgChanEn').checked;
+  if (document.getElementById('tgChanAuditLog')) cfgCache.tg_channel_audit_log_enabled = document.getElementById('tgChanAuditLog').checked;
   cfgCache.tg_channel_username = document.getElementById('tgChanUser').value.trim() || 'eyes_everywhere_ua';
   cfgCache.tg_channel_region_filter = document.getElementById('tgChanReg').value.trim() || 'Запоріжжя, Запорізька область';
   cfgCache.tg_channel_llm_mode = 'local';
@@ -1159,6 +1168,27 @@ async function testChannel() {
   } catch (e) {
     st.textContent = 'Ошибка: ' + e;
   }
+}
+
+async function refreshSkyAuditMeta() {
+  const el = document.getElementById('skyAuditMeta');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/channel/audit_log/meta');
+    const d = await r.json();
+    if (d && d.ok) {
+      const kb = (d.bytes / 1024).toFixed(1);
+      el.textContent = d.exists ? (d.lines + ' зап. · ' + kb + ' KB') : 'пока пуст';
+    }
+  } catch (_) {}
+}
+
+async function clearSkyAuditLog() {
+  if (!confirm('Очистить аудит-лог угроз (sky_watch_audit.jsonl)?')) return;
+  try {
+    await fetch('/api/channel/audit_log/clear', { method: 'POST' });
+    refreshSkyAuditMeta();
+  } catch (_) {}
 }
 
 async function testMorning() {

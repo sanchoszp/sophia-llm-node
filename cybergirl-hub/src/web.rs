@@ -98,6 +98,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/nightmare/test", get(api_nightmare_test))
         .route("/api/llmhub_video/test", get(api_llmhub_video_test))
         .route("/api/channel/test", post(api_test_channel))
+        .route("/api/channel/audit_log", get(api_channel_audit_log_download))
+        .route("/api/channel/audit_log/meta", get(api_channel_audit_log_meta))
+        .route("/api/channel/audit_log/clear", post(api_channel_audit_log_clear))
         .route("/api/avatar/base.jpg", get(api_avatar_base))
         .route("/api/threat/latest", get(api_threat_latest))
         .route("/api/threat/test", post(api_threat_test))
@@ -775,6 +778,28 @@ async fn api_nvidia_models(State(_state): State<Arc<AppState>>) -> Json<Value> {
 
 async fn api_test_channel(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(crate::tg_channel::test_latest_channel_post(state).await)
+}
+
+async fn api_channel_audit_log_meta(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(crate::tg_channel::audit_log_meta(&state).await)
+}
+
+async fn api_channel_audit_log_clear() -> Json<Value> {
+    Json(crate::tg_channel::clear_audit_log().await)
+}
+
+async fn api_channel_audit_log_download() -> impl axum::response::IntoResponse {
+    use axum::http::{header, StatusCode};
+    let path = crate::tg_channel::audit_log_path();
+    let bytes = tokio::fs::read(&path).await.unwrap_or_default();
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"sky_watch_audit.jsonl\""),
+        ],
+        bytes,
+    )
 }
 
 async fn api_test_morning(State(state): State<Arc<AppState>>) -> Json<Value> {

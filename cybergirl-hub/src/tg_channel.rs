@@ -58,6 +58,85 @@ fn update_active_threat_state(sev: &str, threat_type: Option<(&'static str, &'st
     }
 }
 
+
+const AUDIT_LOG_FILENAME: &str = "sky_watch_audit.jsonl";
+const AUDIT_LOG_PREV_FILENAME: &str = "sky_watch_audit.prev.jsonl";
+const AUDIT_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+pub fn audit_log_path() -> std::path::PathBuf {
+    crate::config::data_dir().join(AUDIT_LOG_FILENAME)
+}
+
+pub async fn append_audit_event(state: &Arc<AppState>, mut event: Value) {
+    let enabled = state.config.read().await.tg_channel_audit_log_enabled;
+    if !enabled {
+        return;
+    }
+    if let Some(m) = event.as_object_mut() {
+        m.insert(
+            "ts".to_string(),
+            json!(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+        );
+    }
+    let line = match serde_json::to_string(&event) {
+        Ok(s) => format!("{}\n", s),
+        Err(_) => return,
+    };
+    let path = audit_log_path();
+    let _ = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() >= AUDIT_LOG_MAX_BYTES {
+                let prev = path.with_file_name(AUDIT_LOG_PREV_FILENAME);
+                let _ = std::fs::rename(&path, &prev);
+            }
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    })
+    .await;
+}
+
+pub async fn audit_log_meta(state: &Arc<AppState>) -> Value {
+    let enabled = state.config.read().await.tg_channel_audit_log_enabled;
+    let path = audit_log_path();
+    let path_str = path.to_string_lossy().to_string();
+    let (exists, bytes, lines) = tokio::task::spawn_blocking(move || {
+        match std::fs::read(&path) {
+            Ok(data) => {
+                let n_lines = data.iter().filter(|&&b| b == b'\n').count();
+                (true, data.len() as u64, n_lines)
+            }
+            Err(_) => (false, 0u64, 0usize),
+        }
+    })
+    .await
+    .unwrap_or((false, 0, 0));
+    json!({
+        "ok": true,
+        "enabled": enabled,
+        "exists": exists,
+        "bytes": bytes,
+        "lines": lines,
+        "path": path_str
+    })
+}
+
+pub async fn clear_audit_log() -> Value {
+    let path = audit_log_path();
+    let prev = path.with_file_name(AUDIT_LOG_PREV_FILENAME);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&prev);
+    })
+    .await;
+    json!({ "ok": true, "cleared": true })
+}
+
 fn should_suppress_duplicate_critical_voice(zone: &str, threat_kind: &str) -> bool {
     let now = chrono::Utc::now().timestamp();
     let key = format!("{}|{}", zone.trim().to_lowercase(), threat_kind.trim().to_lowercase());
@@ -1444,7 +1523,7 @@ pub fn enforce_summary_weapon_lock(
 async fn classify_threat_post(
     _client: &reqwest::Client,
     state: &Arc<AppState>,
-    _post: &ChannelPost,
+    post: &ChannelPost,
     thread: &ResolvedThread,
 ) -> Option<ClassifiedThreat> {
     let cfg = state.config.read().await.clone();
@@ -1485,6 +1564,15 @@ async fn classify_threat_post(
         if let Ok(parsed) = serde_json::from_str::<Value>(json_slice) {
             let notify = parsed.get("notify").and_then(|v| v.as_bool()).unwrap_or(false);
             if !notify {
+                append_audit_event(state, json!({
+                    "stage": "classify_llm_ignored",
+                    "reason": "notify_false",
+                    "post_id": post.id,
+                    "reply_to_id": post.reply_to_id,
+                    "raw_text": post.text,
+                    "thread_combined": thread.combined_text,
+                    "llm_raw": raw,
+                })).await;
                 return None;
             }
             let summary_raw = parsed
@@ -1494,6 +1582,15 @@ async fn classify_threat_post(
                 .trim()
                 .to_string();
             if summary_raw.is_empty() {
+                append_audit_event(state, json!({
+                    "stage": "classify_llm_ignored",
+                    "reason": "empty_summary",
+                    "post_id": post.id,
+                    "reply_to_id": post.reply_to_id,
+                    "raw_text": post.text,
+                    "thread_combined": thread.combined_text,
+                    "llm_raw": raw,
+                })).await;
                 return None;
             }
             let llm_sev = parsed
@@ -1544,6 +1641,26 @@ async fn classify_threat_post(
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
+            append_audit_event(state, json!({
+                "stage": "classify_result",
+                "source": "llm",
+                "post_id": post.id,
+                "reply_to_id": post.reply_to_id,
+                "raw_text": post.text,
+                "thread_combined": thread.combined_text,
+                "llm_raw": raw,
+                "llm_sev": llm_sev,
+                "llm_zone": llm_zone,
+                "rule_sev": rule_sev,
+                "rule_zone": rule_zone,
+                "final_sev": final_sev,
+                "final_zone": final_zone,
+                "threat_kind": threat_kind,
+                "threat_label": threat_label,
+                "threat_count": thread.count,
+                "summary_raw": summary_raw,
+                "summary": summary,
+            })).await;
             return Some(ClassifiedThreat {
                 severity: final_sev,
                 zone: final_zone,
@@ -1576,6 +1693,22 @@ async fn classify_threat_post(
     } else {
         short
     };
+    append_audit_event(state, json!({
+        "stage": "classify_result",
+        "source": "rule_fallback",
+        "post_id": post.id,
+        "reply_to_id": post.reply_to_id,
+        "raw_text": post.text,
+        "thread_combined": thread.combined_text,
+        "rule_sev": rule_sev,
+        "rule_zone": rule_zone,
+        "final_sev": rule_sev,
+        "final_zone": rule_zone,
+        "threat_kind": threat_kind,
+        "threat_label": threat_label,
+        "threat_count": thread.count,
+        "summary": summary,
+    })).await;
     Some(ClassifiedThreat {
         severity: rule_sev.to_string(),
         zone: rule_zone.to_string(),
@@ -1690,7 +1823,32 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                     "[ОТБОЙ ТРЕВОГИ]: {}",
                     uk_summary
                 );
+                let spoken_preview = crate::local_voice::try_format_fast_proactive_speech(&prompt)
+                    .map(|(s, _)| s)
+                    .unwrap_or_default();
+                append_audit_event(state, json!({
+                    "stage": "announced",
+                    "channel": channel,
+                    "severity": "clear",
+                    "zone": threat.zone,
+                    "summary": threat.summary,
+                    "voice_sent": true,
+                    "voice_suppressed": false,
+                    "proactive_prompt": prompt,
+                    "spoken_preview": spoken_preview,
+                })).await;
                 let _ = state.proactive_tx.send(prompt);
+            } else {
+                append_audit_event(state, json!({
+                    "stage": "announced",
+                    "channel": channel,
+                    "severity": "clear",
+                    "zone": threat.zone,
+                    "summary": threat.summary,
+                    "voice_sent": false,
+                    "voice_suppressed": true,
+                    "suppress_reason": "alert_was_not_active",
+                })).await;
             }
         }
         "warning" => {
@@ -1718,6 +1876,19 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                     &threat.zone,
                 )
                 .await;
+            append_audit_event(state, json!({
+                "stage": "announced",
+                "channel": channel,
+                "severity": "warning",
+                "zone": threat.zone,
+                "threat_kind": threat.threat_kind,
+                "threat_label": threat.threat_label,
+                "threat_count": threat.threat_count,
+                "summary": threat.summary,
+                "voice_sent": false,
+                "voice_suppressed": true,
+                "suppress_reason": "yellow_warning_visual_only",
+            })).await;
             // Intentionally NO proactive_tx voice spam for yellow oblast/transit warnings!
         }
         _ => {
@@ -1753,6 +1924,19 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
 
             if should_suppress_duplicate_critical_voice(&threat.zone, &threat.threat_kind) {
                 info!("Sky-Watch: suppressed duplicate critical voice within 75s ({} / {})", threat.zone, threat.threat_kind);
+                append_audit_event(state, json!({
+                    "stage": "announced",
+                    "channel": channel,
+                    "severity": "critical",
+                    "zone": threat.zone,
+                    "threat_kind": threat.threat_kind,
+                    "threat_label": threat.threat_label,
+                    "threat_count": threat.threat_count,
+                    "summary": threat.summary,
+                    "voice_sent": false,
+                    "voice_suppressed": true,
+                    "suppress_reason": "duplicate_critical_within_75s",
+                })).await;
                 return;
             }
             let uk_zone = normalize_threat_text_uk_tts(&threat.zone);
@@ -1762,6 +1946,23 @@ async fn announce_channel_threat(state: &Arc<AppState>, channel: &str, threat: &
                 "[СРОЧНО • ВОЗДУШНАЯ УГРОЗА • {} • {}]: {}",
                 uk_zone, uk_label, uk_summary
             );
+            let spoken_preview = crate::local_voice::try_format_fast_proactive_speech(&prompt)
+                .map(|(s, _)| s)
+                .unwrap_or_default();
+            append_audit_event(state, json!({
+                "stage": "announced",
+                "channel": channel,
+                "severity": "critical",
+                "zone": threat.zone,
+                "threat_kind": threat.threat_kind,
+                "threat_label": threat.threat_label,
+                "threat_count": threat.threat_count,
+                "summary": threat.summary,
+                "voice_sent": true,
+                "voice_suppressed": false,
+                "proactive_prompt": prompt,
+                "spoken_preview": spoken_preview,
+            })).await;
             let _ = state.proactive_tx.send(prompt);
         }
     }
@@ -1848,6 +2049,14 @@ pub fn spawn_channel_monitor(state: Arc<AppState>) {
                             for post in posts.into_iter().filter(|p| p.id > prev_id) {
                                 let thread = resolve_post_thread(&post, ch_cache);
                                 if !looks_like_threat_candidate(&thread.current_body, &thread.combined_text) {
+                                    append_audit_event(&state, json!({
+                                        "stage": "raw_post_skipped",
+                                        "channel": ch,
+                                        "post_id": post.id,
+                                        "reply_to_id": post.reply_to_id,
+                                        "raw_text": post.text,
+                                        "thread_combined": thread.combined_text,
+                                    })).await;
                                     continue;
                                 }
                                 if let Some(classified) = classify_threat_post(&client, &state, &post, &thread).await {

@@ -1018,6 +1018,15 @@ pub async fn run_local_voice_session(
                         if !t.is_empty() {
                             let cfg_now = state.config.read().await.clone();
                             if let Some((spoken, lang_override)) = try_format_fast_proactive_speech(&t) {
+                                if lang_override == Some("uk") {
+                                    crate::tg_channel::append_audit_event(&state, serde_json::json!({
+                                        "stage": "spoken",
+                                        "path": "device_ws",
+                                        "prompt": t,
+                                        "spoken_text": spoken,
+                                        "tts_lang": "uk",
+                                    })).await;
+                                }
                                 state.push_log("ai", &spoken).await;
                                 let spk = if cfg_now.silero_speaker.trim().is_empty() { "xenia".to_string() } else { cfg_now.silero_speaker.trim().to_string() };
                                 let spoken_c = spoken.clone();
@@ -1346,6 +1355,15 @@ pub fn spawn_phone_proactive_speaker(state: Arc<AppState>) {
                 continue;
             }
             if let Some((spoken, lang_override)) = try_format_fast_proactive_speech(t) {
+                if lang_override == Some("uk") {
+                    crate::tg_channel::append_audit_event(&state, serde_json::json!({
+                        "stage": "spoken",
+                        "path": "phone_fallback",
+                        "prompt": t,
+                        "spoken_text": spoken,
+                        "tts_lang": "uk",
+                    })).await;
+                }
                 state.push_log("ai", &spoken).await;
                 let spk = if cfg.silero_speaker.trim().is_empty() {
                     "xenia".to_string()

@@ -134,6 +134,8 @@ pub struct AppConfig {
     pub tg_channel_region_filter: String,
     #[serde(default = "default_tg_channel_llm_mode")]
     pub tg_channel_llm_mode: String,
+    #[serde(default = "default_true")]
+    pub tg_channel_audit_log_enabled: bool,
     // v53.251: Automatic Evening Closed-Loop Reflection (Thought -> Action -> Reality -> Outcome -> Lesson)
     #[serde(default = "default_true")]
     pub daily_reflection_enabled: bool,
@@ -382,6 +384,7 @@ impl Default for AppConfig {
             tg_channel_username: default_tg_channel(),
             tg_channel_region_filter: default_tg_channel_region(),
             tg_channel_llm_mode: default_tg_channel_llm_mode(),
+            tg_channel_audit_log_enabled: true,
             daily_reflection_enabled: true,
             daily_reflection_hour: default_daily_reflection_hour(),
             nightmare_api_url: String::new(),
