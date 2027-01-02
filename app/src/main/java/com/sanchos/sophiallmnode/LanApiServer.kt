@@ -1287,29 +1287,6 @@ class LanApiServer(
       put("ok", true)
       put("api_version", API_VERSION)
       put("rust_native_ffi", isRustNativeLlmActive())
-      if (isRustNativeLlmActive()) {
-        runCatching {
-          val conn = (java.net.URL("http://127.0.0.1:8787/api/litert/health").openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 800
-            readTimeout = 1000
-          }
-          if (conn.responseCode == 200) {
-            val txt = conn.inputStream.bufferedReader().use { it.readText() }
-            val ffi = JSONObject(txt)
-            val m = ffi.optString("loaded_model", "")
-            if (m.isNotEmpty()) put("loaded_model", m)
-            put("engine_loaded", ffi.optBoolean("engine_loaded", false))
-            put("backend", ffi.optString("backend", "npu") + " (rust-ffi)")
-            put("max_context_tokens", ffi.optInt("max_context_tokens", 0))
-            put("last_ttft_ms", ffi.optLong("last_ttft_ms", 0L))
-            put("last_prefill_tps", ffi.optDouble("last_prefill_tps", 0.0))
-            put("last_decode_tps", ffi.optDouble("last_decode_tps", 0.0))
-            put("kv_cache_hits", ffi.optLong("kv_cache_hits", 0L))
-            put("kv_cache_misses", ffi.optLong("kv_cache_misses", 0L))
-          }
-          conn.disconnect()
-        }
-      }
       put("loaded_model", activeModelName ?: JSONObject.NULL)
       put("backend", activeBackendName)
       put("max_context_tokens", activeMaxTokens)
@@ -1346,6 +1323,40 @@ class LanApiServer(
       put("recent_runs", recentRunsJson)
       put("last_init_error", lastInitError ?: JSONObject.NULL)
       put("available_models", arr)
+      if (isRustNativeLlmActive()) {
+        runCatching {
+          val conn = (java.net.URL("http://127.0.0.1:8787/api/litert/health").openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 600
+            readTimeout = 800
+          }
+          if (conn.responseCode == 200) {
+            val txt = conn.inputStream.bufferedReader().use { it.readText() }
+            val ffi = JSONObject(txt)
+            val m = ffi.optString("loaded_model", "")
+            if (m.isNotEmpty()) put("loaded_model", m)
+            put("engine_loaded", ffi.optBoolean("engine_loaded", false))
+            val b = ffi.optString("backend", "npu").ifEmpty { "npu" }
+            put("backend", "$b (rust-ffi)")
+            put("max_context_tokens", ffi.optInt("max_context_tokens", 0))
+            put("vision", ffi.optBoolean("vision_enabled", false))
+            put("audio", ffi.optBoolean("audio_enabled", false))
+            put("cached_turn_count", ffi.optInt("cached_turns", 0))
+            put("cached_tokens_used", ffi.optInt("cached_tokens_used", 0))
+            put("last_ttft_ms", ffi.optLong("last_ttft_ms", 0L))
+            put("last_elapsed_ms", ffi.optLong("last_elapsed_ms", 0L))
+            put("last_prefill_tps", Math.round(ffi.optDouble("last_prefill_tps", 0.0) * 100.0) / 100.0)
+            put("last_decode_tps", Math.round(ffi.optDouble("last_decode_tps", 0.0) * 100.0) / 100.0)
+            put("avg_prefill_tps", Math.round(ffi.optDouble("avg_prefill_tps", 0.0) * 100.0) / 100.0)
+            put("avg_decode_tps", Math.round(ffi.optDouble("avg_decode_tps", 0.0) * 100.0) / 100.0)
+            put("kv_cache_hits", ffi.optLong("kv_cache_hits", 0L))
+            put("kv_cache_misses", ffi.optLong("kv_cache_misses", 0L))
+            put("total_chat_requests", ffi.optLong("total_chat_requests", 0L))
+            val err = ffi.optString("last_init_error", "")
+            if (err.isNotEmpty()) put("last_init_error", err)
+          }
+          conn.disconnect()
+        }
+      }
     }
     writeJson(out, 200, "OK", resp.toString(), keepAlive)
   }

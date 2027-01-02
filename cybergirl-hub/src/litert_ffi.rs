@@ -760,13 +760,6 @@ unsafe fn ensure_engine_locked(
                 max_images: 4,
             },
             Attempt {
-                label: "NPU+NPU-vision+CPU-audio",
-                backend: "npu",
-                vision: Some("npu"),
-                audio: Some("cpu"),
-                max_images: 4,
-            },
-            Attempt {
                 label: "NPU+GPU-vision",
                 backend: "npu",
                 vision: Some("gpu"),
@@ -2030,10 +2023,11 @@ pub fn health_json() -> Value {
         .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
         .collect();
 
-    let (loaded, model_name, backend, max_tokens, vision, audio, cached_turns, cached_tokens, last_err) =
-        if let Ok(st) = engine_mutex().lock() {
-            (
+    let (loaded, busy, model_name, backend, max_tokens, vision, audio, cached_turns, cached_tokens, last_err) =
+        match engine_mutex().try_lock() {
+            Ok(st) => (
                 !st.engine.is_null(),
+                false,
                 st.model_name.clone().unwrap_or_default(),
                 st.backend_name.clone(),
                 st.max_tokens,
@@ -2042,9 +2036,19 @@ pub fn health_json() -> Value {
                 st.cached_turn_count,
                 st.cached_tokens_used,
                 st.last_init_error.clone().unwrap_or_default(),
-            )
-        } else {
-            (false, String::new(), "npu".to_string(), 0, false, false, 0, 0, String::new())
+            ),
+            Err(_) => (
+                false,
+                true,
+                String::new(),
+                "npu".to_string(),
+                0,
+                false,
+                false,
+                0,
+                0,
+                String::new(),
+            ),
         };
 
     let tel = telemetry();
@@ -2085,8 +2089,9 @@ pub fn health_json() -> Value {
     json!({
         "ok": available,
         "ffi_mode": "rust_c_api",
-        "api_version": "v2.17.0-rust-ffi",
+        "api_version": "v2.17.2-rust-ffi",
         "engine_loaded": loaded,
+        "engine_busy": busy,
         "loaded_model": model_name,
         "backend": backend,
         "max_context_tokens": max_tokens,
