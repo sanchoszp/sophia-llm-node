@@ -1017,27 +1017,11 @@ pub async fn run_local_voice_session(
                         let t = txt.trim().to_string();
                         if !t.is_empty() {
                             let cfg_now = state.config.read().await.clone();
-                            let is_sky_clear = t.starts_with("[ОТБОЙ ТРЕВОГИ")
-                                || (t.starts_with("[Дежурный по небу ") && t.contains("ОТБОЙ"));
-                            let is_sky_alert = t.starts_with("[СРОЧНО • ВОЗДУШНАЯ УГРОЗА")
-                                || t.starts_with("[СРОЧНО • Дежурный по небу")
-                                || t.starts_with("[Обновление из канала ");
-                            if is_sky_clear || is_sky_alert {
-                                let first_line = t.lines().next().unwrap_or(&t);
-                                let summary = first_line
-                                    .split_once("]:")
-                                    .map(|(_, r)| r.trim())
-                                    .unwrap_or(first_line);
-                                let spoken = if is_sky_clear {
-                                    format!("Саша, відбій! {}.", summary.trim_end_matches('.'))
-                                } else {
-                                    format!("Саша, обережно! {}.", summary.trim_end_matches('.'))
-                                };
+                            if let Some((spoken, lang_override)) = try_format_fast_proactive_speech(&t) {
                                 state.push_log("ai", &spoken).await;
                                 let spk = if cfg_now.silero_speaker.trim().is_empty() { "xenia".to_string() } else { cfg_now.silero_speaker.trim().to_string() };
                                 let spoken_c = spoken.clone();
-                                // Sky-Watch air-raid alerts speak native Ukrainian (<uk>) in Sophia's trained voice; all other speech stays Russian.
-                                if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k_lang(&spoken_c, &spk, Some("uk"))).await {
+                                if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || crate::silero_onnx::synthesize_pcm24k_lang(&spoken_c, &spk, lang_override)).await {
                                     let _ = stream_pcm24k_to_device(&state, pcm24k, true).await;
                                     mic_mute_until = std::time::Instant::now() + std::time::Duration::from_millis(700);
                                 }
@@ -1307,4 +1291,76 @@ mod native_audio_tests {
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 3200);
     }
+}
+
+/// Zero-LLM fast-path formatter for urgent proactive announcements:
+/// - Sky-Watch air-raid alerts / all-clear -> native Ukrainian (`Some("uk")`)
+/// - UserSide new task notifications -> native Russian (`None`)
+pub(crate) fn try_format_fast_proactive_speech(t: &str) -> Option<(String, Option<&'static str>)> {
+    let is_sky_clear = t.starts_with("[ОТБОЙ ТРЕВОГИ")
+        || (t.starts_with("[Дежурный по небу ") && t.contains("ОТБОЙ"));
+    let is_sky_alert = t.starts_with("[СРОЧНО • ВОЗДУШНАЯ УГРОЗА")
+        || t.starts_with("[СРОЧНО • Дежурный по небу")
+        || t.starts_with("[Обновление из канала ");
+    if is_sky_clear || is_sky_alert {
+        let first_line = t.lines().next().unwrap_or(t);
+        let summary = first_line
+            .split_once("]:")
+            .map(|(_, r)| r.trim())
+            .unwrap_or(first_line);
+        let spoken = if is_sky_clear {
+            format!("Саша, відбій! {}.", summary.trim_end_matches('.'))
+        } else {
+            format!("Саша, обережно! {}.", summary.trim_end_matches('.'))
+        };
+        return Some((spoken, Some("uk")));
+    }
+    if t.starts_with("[Новая заявка в Юзерсайд]") {
+        let first_line = t.lines().next().unwrap_or(t);
+        let details = first_line
+            .split_once("]:")
+            .map(|(_, r)| r.trim())
+            .unwrap_or(first_line);
+        let spoken = format!("Саша, новая заявка в Юзерсайд! {}.", details.trim_end_matches('.'));
+        return Some((spoken, None));
+    }
+    None
+}
+
+/// Phone-only fallback listener for urgent proactive alerts (Sky-Watch & UserSide)
+/// when no ESP32 / AiKoder WebSocket device is connected (`devices.is_empty()`).
+pub fn spawn_phone_proactive_speaker(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut rx = state.proactive_tx.subscribe();
+        while let Ok(prompt) = rx.recv().await {
+            let t = prompt.trim();
+            if t.is_empty() || t == "__REMOTE_WAKE__" {
+                continue;
+            }
+            // If an ESP32/AiKoder device is connected, web.rs handles proactive_tx — avoid duplicate speech.
+            if !state.devices.read().await.is_empty() {
+                continue;
+            }
+            let cfg = state.config.read().await.clone();
+            if !cfg.music_output.eq_ignore_ascii_case("phone") || cfg.gallery_llm_url.trim().is_empty() {
+                continue;
+            }
+            if let Some((spoken, lang_override)) = try_format_fast_proactive_speech(t) {
+                state.push_log("ai", &spoken).await;
+                let spk = if cfg.silero_speaker.trim().is_empty() {
+                    "xenia".to_string()
+                } else {
+                    cfg.silero_speaker.trim().to_string()
+                };
+                let spoken_c = spoken.clone();
+                if let Ok(Ok(pcm24k)) = tokio::task::spawn_blocking(move || {
+                    crate::silero_onnx::synthesize_pcm24k_lang(&spoken_c, &spk, lang_override)
+                })
+                .await
+                {
+                    let _ = stream_pcm24k_to_device(&state, pcm24k, true).await;
+                }
+            }
+        }
+    });
 }

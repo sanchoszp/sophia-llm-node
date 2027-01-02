@@ -1246,14 +1246,14 @@ pub async fn test_connection(cfg: &AppConfig) -> Result<String, String> {
 pub fn build_new_task_voice_prompt(task: &UserSideTask) -> String {
     let clean_desc = strip_zoe_power_block(&task.description);
     let short_desc: String = clean_desc.chars().take(160).collect();
-    let ru_type = task.type_name.as_str();
+    let ru_type: String = task.type_name.split_whitespace().collect::<Vec<_>>().join(" ");
     let raw_addr = if !task.address.trim().is_empty() {
         task.address.as_str()
     } else {
         task.customer.as_str()
     };
-    let ru_addr = raw_addr;
-    let ru_desc = short_desc.as_str();
+    let ru_addr: String = raw_addr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ru_desc: String = short_desc.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut details = format!("Заявка номер {}", task.id);
     if !ru_type.trim().is_empty() {
         details.push_str(&format!(", тип: {}", ru_type.trim()));
